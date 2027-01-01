@@ -138,7 +138,7 @@ async function main(): Promise<void> {
   }
 
   part("The deletion between any two commands of the writes");
-  for (let after = 1; after <= 4; after += 1) {
+  for (let after = 1; after <= 3; after += 1) {
     const store = await shop(), session = sessionId();
     let ran = 0, sent = 0;
     await through(async (commands) => {
@@ -184,7 +184,26 @@ async function main(): Promise<void> {
     const store = await shop(), session = sessionId();
     await keep(store, session);
     await real([suppressCommand(store.listId as string, BUYER)]);
-    is("not kept, and the earlier yes goes with its note", [await keep(store, session), await left(session)], ["closed", NOTHING]);
+    is("not kept, and the earlier yes goes with its note; its entry, with no address, waits", [await keep(store, session), await left(session)], ["closed", { ...NOTHING, queued: 1 }]);
+    is("and it sends nothing", [await due(store, session), emails], ["skip", []]);
+  }
+
+  part("The same checkout, before a deletion and after the person came back: the first, refused, takes nothing of the second's");
+  {
+    const store = await shop(), session = sessionId();
+    let came = 0;
+    const outcome = await through(async (commands) => {
+      if (!writesYes(commands) || came) return real(commands);
+      came = 1;
+      await erasePerson(store, BUYER, { kind: "team", who: OWNER, role: "owner" });
+      const refused = await real(commands);
+      await real([liftCommand(store.listId as string, BUYER)]);
+      is("the second is kept", await keep(store, session), "kept");
+      return refused;
+    }, () => keep(store, session));
+    const held = await left(session);
+    is("the first is not kept; the second's yes, note and entry stay", [outcome, String(held.yes).includes(BUYER), held.noted, held.queued], ["closed", true, 1, 1]);
+    is("and its email goes", [await due(store, session), emails], ["sent", [BUYER]]);
   }
 
   part("Five seconds between the note and the yes");
@@ -238,8 +257,7 @@ async function main(): Promise<void> {
     const odd: [string, typeof writesNote, number, unknown[]][] = [
       ["the note", writesNote, 0, [null, "1", 2, "OK"]],
       ["its three days", writesNote, 1, [null, "1", 0, "OK"]],
-      ["the yes", writesYes, 0, [null, "OK", 0, "1", 2, -1, [1], {}]],
-      ["the queue", writesYes, 1, [null, "1", 2, "OK"]],
+      ["the yes and its entry", writesYes, 0, [null, "OK", 0, "1", 2, -1, [1], {}]],
     ];
     const sent: string[] = [];
     for (const [what, which, i, answers] of odd) {
@@ -257,7 +275,7 @@ async function main(): Promise<void> {
     is("a yes that was written all the same is still noted, so a deletion takes it", (await real(sent.map((id) => ["EXISTS", `nl:assist:remind:${id}`]))).filter((v) => v !== 0), []);
     const whole: string[] = [];
     for (const which of [writesNote, writesYes]) {
-      for (const cut of [(r: unknown[]) => r.slice(0, 1), (r: unknown[]) => [...r, 1], () => [], () => null as unknown as unknown[]]) {
+      for (const cut of [(r: unknown[]) => r.slice(0, -1), (r: unknown[]) => [...r, 1], () => [], () => null as unknown as unknown[]]) {
         whole.push(await through(async (commands) => (which(commands) ? cut(await real(commands)) : real(commands)), () => keep(store, sessionId())));
       }
     }
@@ -287,38 +305,48 @@ async function main(): Promise<void> {
       await real([["ZREMRANGEBYSCORE", "nl:assist:remindq", "-inf", "+inf"]]);
       return { store, session };
     };
+    /** The job's next look, an hour after the checkout closed unpaid. */
+    const closes = later + 3 * 3_600_000;
+    const next = (at: { store: Store; session: string }) => {
+      sessions[at.session] = { ...sessions[at.session], status: "expired" };
+      return remindFromConsent(at.store, at.session, closes);
+    };
+    const yesOf = async (session: string) => real([["GET", `nl:assist:remind:${session}`], ["PEXPIRETIME", `nl:assist:remind:${session}`]]);
     const still = await open();
-    is("control, nobody erased: once more, the yes kept and queued", [await remindFromConsent(still.store, still.session, later), (await left(still.session)).queued, String((await left(still.session)).yes).includes('"r":1')], ["open", 1, true]);
-    const ended = await open();
-    const end = async () => (await real([["PEXPIRETIME", `nl:assist:remind:${ended.session}`]]))[0];
-    const before = await end();
+    const before = await yesOf(still.session);
     whileRead = async () => redis.advance(3_000);
-    await remindFromConsent(ended.store, ended.session, later);
-    is("and its end stays as it was", [typeof before, await end()], ["number", before]);
+    is("control, nobody erased: once more, queued for an hour after it closes", [await remindFromConsent(still.store, still.session, later), await real([["ZRANGE", "nl:assist:remindq", 0, -1, "WITHSCORES"]])], ["open", [[JSON.stringify([still.store.statsId, "racereminders", still.session, Math.floor(now / 1000) + 18_000]), String(Math.floor(now / 1000) + 18_000)]]]);
+    is("the yes and its end stay as they were", [String(before[0]).includes(BUYER), await yesOf(still.session)], [true, before]);
+    await real([["ZREMRANGEBYSCORE", "nl:assist:remindq", "-inf", "+inf"]]);
+    is("still open then: not put back a second time", [await remindFromConsent(still.store, still.session, closes), (await left(still.session)).queued], ["open", 0]);
+    is("closed: its email goes", [await next(still), emails], ["sent", [BUYER]]);
     const gone = await open();
     whileRead = () => erasePerson(gone.store, BUYER, { kind: "team", who: OWNER, role: "owner" });
-    is("the person deleted: not put back", await remindFromConsent(gone.store, gone.session, later), "skip");
-    is("no yes, no note and nothing queued", await left(gone.session), NOTHING);
+    await remindFromConsent(gone.store, gone.session, later);
+    is("the person deleted: no yes and no note come back", await left(gone.session), { ...NOTHING, queued: 1 });
+    is("and its entry sends nothing", [await next(gone), emails], ["skip", []]);
     const closed = await open();
-    whileRead = async () => real([["HSET", ERASING_KEY, await erasingField(storeRef(closed.store)), "1"], ["DEL", `nl:assist:remind:${closed.session}`]]);
-    is("the store being erased: not put back", await remindFromConsent(closed.store, closed.session, later), "skip");
-    const held = await left(closed.session);
-    is("no yes and nothing queued", [held.yes, held.queued], [null, 0]);
-    for (const [what, falls] of [["the queue", (c: Commands[number]) => c[0] === "ZADD"], ["the yes", (c: Commands[number]) => c[0] === "SET"]] as const) {
-      for (const lost of [false, true, "unread"] as const) {
-        const failed = await open();
-        let fell = 0;
-        const first = await through(async (commands) => {
-          if (fell || !commands.some(falls)) return real(commands);
-          fell += 1;
-          if (lost) await real(commands);
-          if (lost === "unread") return commands.map(() => "soon");
-          throw new Error("no answer");
-        }, () => remindFromConsent(failed.store, failed.session, later).catch(() => "thrown"));
-        await real([["ZREMRANGEBYSCORE", "nl:assist:remindq", "-inf", String(Math.floor(later / 1000))]]);
-        await remindFromConsent(failed.store, failed.session, later).catch(() => null);
-        is(`${what} fails once${lost === "unread" ? ", its answer unread" : lost ? ", its answer lost" : ""}: tried again, it is queued, once`, [first, fell, (await left(failed.session)).queued], ["thrown", 1, 1]);
-      }
+    whileRead = async () => real([["HSET", ERASING_KEY, await erasingField(storeRef(closed.store)), "1"]]);
+    await remindFromConsent(closed.store, closed.session, later);
+    is("the store being erased, stopped before the yes: nothing is sent", [typeof (await left(closed.session)).yes, await next(closed), emails], ["string", "skip", []]);
+    const odd = await open();
+    const asked = Object.keys(sessions).length;
+    for (const cut of [(r: unknown[]) => r.slice(0, 2), () => null as unknown as unknown[]]) {
+      is("what is kept does not read: tried again", await through(async (commands) => (commands[0][0] === "GET" && commands[1]?.[0] === "TTL" ? cut(await real(commands)) : real(commands)), () => remindFromConsent(odd.store, odd.session, later).catch(() => "thrown")), "thrown");
+    }
+    is("and nothing was queued or sent", [asked, (await left(odd.session)).queued, emails], [Object.keys(sessions).length, 0, []]);
+    for (const lost of [false, true, "unread"] as const) {
+      const failed = await open();
+      let fell = 0;
+      const first = await through(async (commands) => {
+        if (fell || !commands.some((c) => c[0] === "ZADD")) return real(commands);
+        fell += 1;
+        if (lost) await real(commands);
+        if (lost === "unread") return commands.map(() => "soon");
+        throw new Error("no answer");
+      }, () => remindFromConsent(failed.store, failed.session, later).catch(() => "thrown"));
+      await remindFromConsent(failed.store, failed.session, later);
+      is(`the queue fails once${lost === "unread" ? ", its answer unread" : lost ? ", its answer lost" : ""}: tried again, it is queued, once`, [first, fell, (await left(failed.session)).queued], ["thrown", 1, 1]);
     }
   }
 

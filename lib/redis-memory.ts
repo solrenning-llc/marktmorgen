@@ -448,8 +448,8 @@ export class MemoryRedis {
           return [gone, members.length];
         }
         // lib/assistant-reminder.ts KEEP_YES: a buyer's yes, only while their note names its checkout and no print stands.
-        if (key.startsWith("-- marktmorgen:assist-reminder-keep:v1\n") && args[0] === "3" && args.length === 8) {
-          const [, yes, who, prints, value, seconds, print, session] = args;
+        if (key.startsWith("-- marktmorgen:assist-reminder-keep:v1\n") && args[0] === "4" && args.length === 11) {
+          const [, yes, who, prints, queue, value, seconds, print, session, due, entry] = args;
           const call = (command: string[]) => {
             this.scriptCalls += 1;
             return this.run(command);
@@ -462,6 +462,7 @@ export class MemoryRedis {
           if (call(["SISMEMBER", who, session]) === 0) return 0;
           call(["SET", yes, value, "EX", seconds]);
           call(["EXPIRE", who, seconds]);
+          call(["ZADD", queue, due, entry]);
           return 1;
         }
         // lib/calendar-sync.ts KEEP_NEW_FEED_READING: a new feed's first reading, only while the settings still list it.
@@ -4541,7 +4542,7 @@ export class MemoryRedis {
         const endsAt = exat >= 0 ? Number(flags[exat + 1]) : NaN;
         if (Number.isFinite(seconds)) this.until.set(key, this.clock() + seconds * 1000);
         else if (Number.isFinite(endsAt)) this.until.set(key, endsAt * 1000);
-        else if (!flags.includes("KEEPTTL")) this.until.delete(key);
+        else this.until.delete(key);
         return "OK";
       }
       // Redis 7's options: NX only when the key has no expiry, XX only when it has one, GT/LT only a later/earlier

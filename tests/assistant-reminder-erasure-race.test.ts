@@ -23,6 +23,9 @@ import { forgetAssistReminderPerson, keepAssistReminder, remindFromConsent } fro
 import { erasePerson } from "@/lib/person-erasure";
 import { liftCommand, suppressCommand } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
+import { assistantUnit, evaluate } from "./margin-alignment-table";
+import { ADD_ON_ROOM_CENTS, assistantMonthWorst } from "@/lib/store-assistant-rules";
+import { ADD_ON_LINES, ASSIST_REMIND_YES, ASSIST_REMIND_YES_MONTH } from "./plan-cost-registry";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
 
@@ -403,6 +406,23 @@ async function main(): Promise<void> {
       return replies;
     }, () => keep(store, sessionId()));
     is("three trips to the database: the daily count (2), the note (2) and the yes (6)", [trips, billed], [3, 10]);
+    is("what the add-on's line prices for each (tests/plan-cost-registry.ts)", ASSIST_REMIND_YES.commands, billed);
+    const record = await ownerKey(OWNER);
+    const [raw] = await real([["GET", record]]);
+    const { listId, ...before } = JSON.parse(String(raw)) as Record<string, unknown>;
+    await real([["SET", record, JSON.stringify(before)]]);
+    billed = 0;
+    await through(async (commands) => {
+      const inside = redis.scriptCalls;
+      const replies = await real(commands);
+      billed += commands.length + redis.scriptCalls - inside;
+      return replies;
+    }, () => keep({ ...store, listId: null }, sessionId()));
+    is(`and the first yes of a store from before lists (${typeof listId})`, billed - ASSIST_REMIND_YES.commands, ASSIST_REMIND_YES.firstListCommands);
+    // The add-on's unit counts its replies: its month of yeses fits beside them, in the room that the add-on keeps.
+    const unit = evaluate(assistantUnit(false));
+    is(`its month of yeses ($${ASSIST_REMIND_YES_MONTH.toFixed(4)}) is inside the room that the add-on keeps`, unit.usageRoomCents - unit.usageCents - ASSIST_REMIND_YES_MONTH * 100 >= ADD_ON_ROOM_CENTS, true);
+    is("and is in what the add-on costs at most", ADD_ON_LINES.find((line) => line.id === "store-assistant")!.monthlyUsd() > ASSIST_REMIND_YES_MONTH + assistantMonthWorst().totalCents / 100 - 1e-9, true);
   }
 
   done();

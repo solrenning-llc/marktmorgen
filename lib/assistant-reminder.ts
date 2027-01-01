@@ -118,7 +118,7 @@ export type KeepOutcome = "kept" | "email" | "version" | "limited" | "closed";
 /**
  * Writes a buyer's yes only while their note still names its checkout and the store has no print of them (issue #4381).
  * A deletion takes the note, and only another yes of the same person for the same checkout puts the checkout back on it:
- * without one, a yes from before a deletion is refused even once the person came back and lifted the print. The note's
+ * without one, a yes noted before a deletion is refused even once the person came back and lifted the print. The note's
  * days begin again in the same step as the yes's, so while the address is kept, the note finds it. The reminder is queued
  * in that step too, so a yes refused queues nothing and takes nothing of another's away. KEYS[1] the yes, KEYS[2] the
  * note, KEYS[3] the store's prints, KEYS[4] the queue; ARGV[1] the yes, ARGV[2] its seconds, ARGV[3] the print, ARGV[4]
@@ -147,8 +147,9 @@ return 1`;
  * The person may be deleted from the store while this runs (issue #4381). A deletion writes the store's print of the
  * address first (lib/suppression.ts) and only then takes what their note names (forgetAssistReminderPerson). So the
  * checkout is noted first, and only once the note is confirmed is the yes, the one value that holds the address, written,
- * in one step with a look at both (KEEP_YES). A deletion that began before that step leaves no yes; one that begins
- * after it finds the note.
+ * in one step with a look at both (KEEP_YES). With the print there, or the note taken, no yes is written; a deletion that
+ * begins after that step finds the note. One case is left, as before: a deletion that is over before the note is written,
+ * and the person back, lifting the print, before that step (#6364).
  */
 export async function keepAssistReminder(input: { store: Store; session: string; email: unknown; version: unknown; now?: number }): Promise<KeepOutcome> {
   const { store } = input;

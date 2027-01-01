@@ -382,6 +382,24 @@ export class MemoryRedis {
         return to < from ? "" : new TextDecoder().decode(bytes.slice(from, to + 1));
       }
       case "EVAL": {
+        // lib/assistant-reminder.ts KEEP_YES: a buyer's yes, only while their note names its checkout and no print stands.
+        if (key.startsWith("-- marktmorgen:assist-reminder-keep:v1\n") && args[0] === "4" && args.length === 11) {
+          const [, yes, who, prints, queue, value, seconds, print, session, due, entry] = args;
+          const call = (command: string[]) => {
+            this.scriptCalls += 1;
+            return this.run(command);
+          };
+          if (call(["HEXISTS", prints, print]) === 1) {
+            call(["DEL", yes]);
+            call(["SREM", who, session]);
+            return 0;
+          }
+          if (call(["SISMEMBER", who, session]) === 0) return 0;
+          call(["SET", yes, value, "EX", seconds]);
+          call(["EXPIRE", who, seconds]);
+          call(["ZADD", queue, due, entry]);
+          return 1;
+        }
         if (key.startsWith("-- marktmorgen:contact-import:v1\n")) {
           if (args[0] !== "4" || args.length <= 5 || (args.length - 5) % 6 !== 0) throw new Error("invalid contact import");
           const [, contacts, erased, agreed, unsub, ...rows] = args;
@@ -446,24 +464,6 @@ export class MemoryRedis {
           for (const session of members) gone += Number(this.run(["DEL", prefix + session]));
           if (members.length) gone += Number(this.run(["DEL", who]));
           return [gone, members.length];
-        }
-        // lib/assistant-reminder.ts KEEP_YES: a buyer's yes, only while their note names its checkout and no print stands.
-        if (key.startsWith("-- marktmorgen:assist-reminder-keep:v1\n") && args[0] === "4" && args.length === 11) {
-          const [, yes, who, prints, queue, value, seconds, print, session, due, entry] = args;
-          const call = (command: string[]) => {
-            this.scriptCalls += 1;
-            return this.run(command);
-          };
-          if (call(["HEXISTS", prints, print]) === 1) {
-            call(["DEL", yes]);
-            call(["SREM", who, session]);
-            return 0;
-          }
-          if (call(["SISMEMBER", who, session]) === 0) return 0;
-          call(["SET", yes, value, "EX", seconds]);
-          call(["EXPIRE", who, seconds]);
-          call(["ZADD", queue, due, entry]);
-          return 1;
         }
         // lib/calendar-sync.ts KEEP_NEW_FEED_READING: a new feed's first reading, only while the settings still list it.
         if (key.startsWith("-- marktmorgen:calendar-new-feed-reading:v1\n") && args[0] === "3" && args.length === 8) {

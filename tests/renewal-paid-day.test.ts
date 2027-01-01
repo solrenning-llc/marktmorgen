@@ -53,7 +53,7 @@ async function main(): Promise<void> {
   ];
   const read = (await readSales(store, NOW))!.renewals!;
   is("made before it and paid in it: counted; paid before it: not", [read.d90.cents, read.d90.payments, read.partial], [321, 3, false]);
-  is("each on its own day", read.bySourceDay.newsletter, { [day(daysAgo(5))]: 1, [day(daysAgo(80))]: 20, [day(daysAgo(89))]: 300 });
+  is("each on its own day", read.bySourceDay?.newsletter, { [day(daysAgo(5))]: 1, [day(daysAgo(80))]: 20, [day(daysAgo(89))]: 300 });
 
   part("A store with eleven renewals a day for 152 days");
   held = Array.from({ length: 152 * 11 }, (_, n) => invoice(`in_many${n}`, daysAgo(0.05 + n / 11), daysAgo(0.05 + n / 11), 1));

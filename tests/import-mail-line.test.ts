@@ -5,7 +5,7 @@
  * Stripe and the sender are stand-ins for fetch.
  */
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setMailSettings, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import { addRows, finishUpload, reserveMoved, runImport, startImport } from "@/lib/imports";
+import { addRows, cancelImport, finishUpload, readJob, reserveMoved, runImport, startImport } from "@/lib/imports";
 import { mailDay } from "@/lib/mail";
 import { startRamp } from "@/lib/mail-health";
 import { store as redis } from "./redis-stub";
@@ -35,14 +35,14 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 }) as typeof fetch;
 
 /** A fresh store, with an import of the three people uploaded and ready to run. */
-async function uploaded(kind: "purchases" | "members"): Promise<string> {
+async function uploaded(kind: "purchases" | "members", tier?: "pro"): Promise<string> {
   redis.clear();
   asked = [];
   await claimHandle(OWNER, "lineshop", "Line Shop", "");
   await ensureStatsId(OWNER);
   await ensureListId(OWNER);
   await setStripeAccount(OWNER, "acct_1TestLine000001", true);
-  await setSubscription(OWNER, { customerId: "cus_LineOwner1", subscriptionId: "sub_LineOwner1", active: true, period: paidPeriod() });
+  await setSubscription(OWNER, { customerId: "cus_LineOwner1", subscriptionId: "sub_LineOwner1", active: true, ...(tier ? { tier } : {}), period: paidPeriod() });
   await setMailSettings(OWNER, { fromName: "Line Shop", address: "12 Harbor Lane, Portland, ME 04101, USA" });
   const sold = await addProduct(OWNER, "The Thing", "", "12", kind === "members" ? { interval: "month", trialDays: 0, payments: 0 } : null);
   if (!sold.ok) throw new Error("setup: no product");
@@ -92,9 +92,9 @@ async function failing(id: string, nth: number, landed: boolean): Promise<"befor
 async function main(): Promise<void> {
   const error = console.error;
   console.error = () => undefined;
-  for (const kind of ["purchases", "members"] as const) {
-    part(kind === "purchases" ? "Past buyers" : "Members");
-    const job = await finish(await uploaded(kind));
+  for (const [name, kind, tier] of [["Past buyers", "purchases", undefined], ["Past buyers, on a plan with monthly emails", "purchases", "pro"], ["Members", "members", undefined]] as const) {
+    part(name);
+    const job = await finish(await uploaded(kind, tier));
     is("nothing fails: each is emailed once", [job?.counts.mailed, job?.counts.unmailed, asked.slice().sort()], [3, 0, PEOPLE]);
     for (const landed of [false, true]) {
       const wrong: string[] = [];
@@ -102,7 +102,7 @@ async function main(): Promise<void> {
       let tried = 0;
       let later = 0;
       for (let nth = 1; nth < 60; nth += 1) {
-        const id = await uploaded(kind);
+        const id = await uploaded(kind, tier);
         const when = await failing(id, nth, landed);
         if (when === "never") break;
         if (when === "after") {
@@ -122,7 +122,7 @@ async function main(): Promise<void> {
       is("(setup: more than five were tried before it, and some after)", [tried > 5, later > 0], [true, true]);
     }
     // The email service asks to wait, and putting the people back is refused once.
-    const id = await uploaded(kind);
+    const id = await uploaded(kind, tier);
     refuse = 1;
     let back = false;
     redis.pipeline = (async (batch: Batch) => {
@@ -136,6 +136,29 @@ async function main(): Promise<void> {
     redis.pipeline = real;
     const later = await finish(id);
     is("asked to wait, and putting them back refused once: emailed once, later", [back, later?.counts.mailed, asked.slice().sort()], [true, 3, PEOPLE]);
+  }
+
+  part("Canceled while a pass that outlived its lock works on it");
+  for (const kind of ["purchases", "members"] as const) {
+    const id = await uploaded(kind);
+    let off = false;
+    let canceled = false;
+    redis.pipeline = (async (batch: Batch) => {
+      if (off && !canceled) {
+        canceled = true;
+        redis.pipeline = real;
+        await real([["DEL", `nl:import:${id}:lock`]]);
+        await cancelImport((await storeForEmail(OWNER))!, id);
+        throw new Error("no answer");
+      }
+      const answer = await real(batch);
+      off ||= takes(id)(batch);
+      return answer;
+    }) as typeof redis.pipeline;
+    await runImport(id, Date.now() + 30_000);
+    redis.pipeline = real;
+    await finish(id);
+    is(`${kind}: it stays canceled, and nobody is emailed`, [canceled, (await readJob(id))?.state, asked], [true, "canceled", []]);
   }
 
   part("The company's day, and the portion");
@@ -173,6 +196,27 @@ async function main(): Promise<void> {
     redis.pipeline = real;
     const ended = await finish(id);
     is("no room in the month, and a failure on the way: counted as not emailed once", [refused, ended?.counts.mailed, ended?.counts.unmailed, asked], [true, 0, 3, []]);
+  }
+  {
+    // The service asks to wait, and the portion is given back, its answer lost: it is not given back a second time.
+    const id = await uploaded("purchases");
+    const sid = (await storeForEmail(OWNER))!.sid;
+    await real([["SET", `nl:mail:ramp:${sid}`, JSON.stringify({ size: 100, left: 50, opens: 0 })]]);
+    refuse = 1;
+    let lost = false;
+    redis.pipeline = (async (batch: Batch) => {
+      const answer = await real(batch);
+      if (!lost && refuse === 0 && batch[0][0] === "SET" && batch[0][1] === `nl:mail:ramp:${sid}`) {
+        lost = true;
+        throw new Error("no answer");
+      }
+      return answer;
+    }) as typeof redis.pipeline;
+    await runImport(id, Date.now() + 30_000);
+    redis.pipeline = real;
+    is("given back with its answer lost: once", [lost, (await portionLeft(sid)).left], [true, 50]);
+    const ended = await finish(id);
+    is("and each is emailed later", [ended?.counts.mailed, asked.slice().sort()], [3, PEOPLE]);
   }
   {
     // What the members' emails hold is saved smaller, its answer lost, and giving the portion back is refused too.

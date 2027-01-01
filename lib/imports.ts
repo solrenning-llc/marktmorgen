@@ -1756,32 +1756,39 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
     if (!paused) await rampBack(job.sid, portion);
     throw new UnknownReplyError("the addresses an import took to email");
   }
-  // Whatever fails before the emails are handed to the service puts the same addresses back, and the import is saved
-  // as it was before this portion, so none is off the line with its email not sent and not counted (#6339). After that
-  // they may have gone, and never go back.
-  const before = { counts: { ...job.counts }, held: job.held?.n };
-  const send = { asked: false };
+  // Whatever fails before the emails are handed to the service puts the same addresses back and throws, the step left
+  // as it was, so none is off the line with its email not sent and not counted (#6339). Only after the save of a
+  // smaller hold, which may have landed, is the import saved again as it was before this portion ("retry"). Once the
+  // service was asked they may have gone, and never go back.
+  const held = job.held?.n;
+  const send = { asked: false, saved: false, back: false };
   try {
     return await mailPortion(job, store, emails, portion, paused, send);
   } catch (error) {
     if (send.asked) throw error;
     await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
-    job.counts = before.counts;
-    if (job.held && before.held !== undefined) job.held.n = before.held;
-    if (!paused) await rampBack(job.sid, portion).catch(() => undefined);
+    if (job.held && held !== undefined) job.held.n = held;
+    if (!paused && !send.back) await rampBack(job.sid, portion).catch(() => undefined);
+    if (!send.saved) throw error;
     console.error("an import's emails wait for a later pass", error);
     return "retry";
   }
 }
 
-/** Emails one portion of an import's people, taken off its line by mailStep. `send.asked`: they may have gone. */
-async function mailPortion(job: ImportJob, store: Store, emails: string[], portion: number, paused: boolean, send: { asked: boolean }): Promise<"more" | "retry"> {
+/**
+ * Emails one portion of an import's people, taken off its line by mailStep. `send.asked`: they may have gone.
+ * `send.saved`: a smaller hold may be saved. `send.back`: the portion was given back, or its answer lost, and is not twice.
+ */
+async function mailPortion(job: ImportJob, store: Store, emails: string[], portion: number, paused: boolean, send: { asked: boolean; saved: boolean; back: boolean }): Promise<"more" | "retry"> {
   if (paused) {
     job.counts.unmailed += emails.length;
     return "more";
   }
   /** What was taken from the portion and did not go is given back to it. */
-  const unsent = (n: number) => rampBack(job.sid, n);
+  const unsent = (n: number) => {
+    send.back = true;
+    return rampBack(job.sid, n);
+  };
   const members = job.kind === "members";
   // A member's email carries its store's stats id as well (moveTags), so a bounce for good or a spam report keeps
   // their no as the stop mark of that store's reminders, which their reminder reads (review of #3476, MEDIUM 2).
@@ -1859,13 +1866,14 @@ async function mailPortion(job: ImportJob, store: Store, emails: string[], porti
   const held = job.held;
   const room = held
     ? Math.min(messages.length, Math.max(0, held.n))
-    : await reserveMoved(store, messages.length).catch(async (error: unknown) => {
+    : await holdMoved(store, messages.length).catch(async (error: unknown) => {
         await releaseDay(messages.length, day);
         throw error;
       });
   const sending = messages.slice(0, room);
   if (held && room > 0) {
     held.n -= room;
+    send.saved = true;
     // That save confirmed in its exact shape before anything is sent (CX-123 rule 24; second review on #3384, LOW 1):
     // on any other reply nothing is sent, the addresses wait again, and the import is saved with its hold as it was.
     const saved = repliesFor(await redisPipeline([saveJob(job)]).catch(() => null), 1)?.[0];

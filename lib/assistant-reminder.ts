@@ -394,8 +394,9 @@ export async function remindFromConsent(store: Store, session: string, now = Dat
     // then it is past `closes`, so it is never put back a second time; a try after a failure queues the same entry.
     const due = closes + ASSIST_REMIND_AFTER_SECONDS;
     if (closes > seconds && due - seconds < Number(ttl)) {
-      // Only the entry, which holds no address: the yes is not written again. One whose person or store was erased during
-      // the read at Stripe finds no yes, or a store being erased, when it comes due, and is dropped.
+      // Only the entry, which holds no address: the yes is not written again. When it comes due, a person or a store
+      // erased during the read at Stripe has no yes, or a store being erased, and it is dropped, unless the person came
+      // back and asked again for this checkout.
       const queued = repliesFor(await redisPipeline([["ZADD", QUEUE, due, JSON.stringify([consent.s, store.handle, session, due])]]), 1);
       if (!queued || countOf(queued[0]) === null) throw new UnknownReplyError("a reminder put back in the queue");
     }

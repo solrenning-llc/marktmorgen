@@ -9,7 +9,8 @@
  *   - a yes kept first is taken by the deletion that follows;
  *   - a deletion, and then the person's own way back, between the note and the yes: the earlier yes is not written;
  *   - a note written some seconds before its yes does not end before it;
- *   - the person, or the store, erased while a checkout still open is read at Stripe: nothing is written back;
+ *   - the person, or the store, erased while a checkout still open is read at Stripe: the yes is not written again, and
+ *     the entry put back in the queue, which holds no address, sends nothing;
  *   - a note that fails: the yes is never sent to be written;
  *   - a deleted person who checks the box again: no email while the store's print of them stands, one once they lifted it;
  *   - an answer that does not read, for each command, and two failures in a row: not said to be kept, nothing thrown;
@@ -36,6 +37,8 @@ const emails: string[] = [];
 const sessions: Record<string, unknown> = {};
 /** What happens while a checkout is read at Stripe, once. */
 let whileRead: (() => Promise<unknown>) | null = null;
+/** How many times a checkout was read at Stripe. */
+let checkoutReads = 0;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
@@ -46,6 +49,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   const one = sessions[url.pathname.split("/").at(-1) ?? ""];
   if (one) {
+    checkoutReads += 1;
     const during = whileRead;
     whileRead = null;
     await during?.();
@@ -330,11 +334,11 @@ async function main(): Promise<void> {
     await remindFromConsent(closed.store, closed.session, later);
     is("the store being erased, stopped before the yes: nothing is sent", [typeof (await left(closed.session)).yes, await next(closed), emails], ["string", "skip", []]);
     const odd = await open();
-    const asked = Object.keys(sessions).length;
+    const asked = checkoutReads;
     for (const cut of [(r: unknown[]) => r.slice(0, 2), (r: unknown[]) => [r[0], r[1], 0], () => null as unknown as unknown[]]) {
       is("what is kept does not read: tried again", await through(async (commands) => (commands[0][0] === "GET" && commands[1]?.[0] === "TTL" ? cut(await real(commands)) : real(commands)), () => remindFromConsent(odd.store, odd.session, later).catch(() => "thrown")), "thrown");
     }
-    is("and nothing was queued or sent", [asked, (await left(odd.session)).queued, emails], [Object.keys(sessions).length, 0, []]);
+    is("and Stripe was not asked, nothing was queued or sent", [checkoutReads - asked, (await left(odd.session)).queued, emails], [0, 0, []]);
     for (const lost of [false, true, "unread"] as const) {
       const failed = await open();
       let fell = 0;

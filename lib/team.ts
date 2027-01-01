@@ -240,19 +240,27 @@ export async function readTeam(sid: string): Promise<Team> {
  * owner's two-step requirement is read back here and kept unless the change
  * itself says otherwise: a member joining or leaving never switches it off.
  * A record read in an unknown shape throws before anything is written.
+ *
+ * True when it was written, and it throws when it was not (#4188). False when neither is known: what a caller does then is
+ * its own matter, for undoing its other half after a write that was made is worse than going on (#6369).
  */
-async function saveTeam(sid: string, team: Team): Promise<void> {
+async function saveTeam(sid: string, team: Team): Promise<boolean> {
   let required = team.requireTwoStep;
   if (required === undefined) {
     // Unreadable, nothing is written: the rule is never switched off by a save that could not read it.
     required = parseTeam(await teamRecord(sid)).requireTwoStep === true;
   }
   const kept: Team = { members: team.members, invites: team.invites, ...(required ? { requireTwoStep: true } : {}) };
-  // Kept only on an exact "OK" (#4188). After any other answer the record is read back, still under the lock: not the
-  // one just sent, it throws, so nobody is told of a change, the two-step rule above all, that was not written.
+  // After a reply that came and is not exactly "OK", the record is read back, still under the lock: another one there, or
+  // none, says that this one was not written.
   const record = JSON.stringify(kept);
   const written = repliesFor(await redisPipeline([["SET", teamKey(sid), record]]), 1);
-  if (written?.[0] !== "OK" && (await teamRecord(sid)) !== record) throw new UnknownReplyError("a team's record write");
+  if (written?.[0] === "OK") return true;
+  const found = await teamRecord(sid).catch(() => undefined);
+  if (found === record) return true;
+  if (found === null || typeof found === "string") throw new UnknownReplyError("a team's record write");
+  console.error("a team's record write is not known, nor its reading back", sid);
+  return false;
 }
 
 /**
@@ -355,7 +363,8 @@ export async function setRequireTwoStep(store: Store, on: boolean, by: string): 
   const sid = store.sid;
   await withTeam(sid, async () => {
     const team = await readTeam(sid);
-    await saveTeam(sid, { ...team, requireTwoStep: on });
+    // Said, and logged, only when it was surely written: a rule taken for on while it is off lets a teammate in without it.
+    if (!(await saveTeam(sid, { ...team, requireTwoStep: on }))) throw new UnknownReplyError("the team's two-step rule");
   });
   await logTeam(sid, { who: by, role: "owner", what: on ? "Required two-step sign-in for the team" : "Stopped requiring two-step sign-in for the team" });
   return true;

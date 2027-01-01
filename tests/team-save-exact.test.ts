@@ -4,7 +4,8 @@
  * teammate who signs in by the emailed link was let in. Synthetic store, in-memory Redis; the answers are changed here.
  */
 import { claimHandle, ensureStatsId, ensureStoreId, storeForEmail } from "@/lib/store";
-import { putMember, readTeam, setMemberRole, setRequireTwoStep, teamTwoStepBlocks } from "@/lib/team";
+import { keyStates, makeKey } from "@/lib/api-keys";
+import { putMember, readTeam, removeMember, setMemberRole, setRequireTwoStep, teamTwoStepBlocks } from "@/lib/team";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -12,10 +13,17 @@ import { done, is, part } from "./check";
 type Commands = (string | number)[][];
 const original = redis.pipeline.bind(redis);
 
-/** The team record's SET answered `answer`, not written unless `made`, while `work` runs. */
-async function setAnswered<T>(sid: string, answer: unknown[], work: () => Promise<T>, made = false): Promise<T> {
+/** The team record's SET answered `answer`, not written unless `made`, and its next reading answered `back` when given, while `work` runs. */
+async function setAnswered<T>(sid: string, answer: unknown[], work: () => Promise<T>, made = false, back?: unknown[]): Promise<T> {
+  let asked = false;
   redis.pipeline = (async (commands: Commands) => {
-    if (commands.length !== 1 || commands[0][0] !== "SET" || commands[0][1] !== `nl:team:${sid}`) return original(commands);
+    if (commands.length !== 1 || commands[0][1] !== `nl:team:${sid}`) return original(commands);
+    if (commands[0][0] === "GET" && asked && back) {
+      asked = false;
+      return back;
+    }
+    if (commands[0][0] !== "SET") return original(commands);
+    asked = true;
     if (made) await original(commands);
     return answer;
   }) as typeof redis.pipeline;
@@ -55,6 +63,26 @@ async function main(): Promise<void> {
   const lines = await logLines(store.sid);
   is("read back, so said as done, and logged once", [await setAnswered(store.sid, [null], () => setRequireTwoStep(store, true, OWNER), true), (await readTeam(store.sid)).requireTwoStep, await logLines(store.sid) - lines], [true, true, 1]);
   await setRequireTwoStep(store, false, OWNER);
+
+  part("Neither the write nor its reading back is known");
+  for (const back of [[], [7], ["a", "b"]]) {
+    for (const made of [true, false]) {
+      const before = await logLines(store.sid);
+      const rule = await setAnswered(store.sid, [null], () => setRequireTwoStep(store, true, OWNER), made, back).then(() => "said done", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+      is(`the two-step rule, ${made ? "written" : "not written"}, read back as ${JSON.stringify(back)}: never said as done, nor logged`, [rule, (await logLines(store.sid)) - before], ["unknown", 0]);
+      await setRequireTwoStep(store, false, OWNER);
+    }
+  }
+
+  // Their other half is not undone after a write that may have been made (#4188): the keys paused for a smaller role stay so.
+  const key = await makeKey(store.sid, "From before makers were recorded");
+  if (!key.ok) throw new Error("no key");
+  const states = async () => (await keyStates(store.sid, [key.made.id])).get(key.made.id);
+  await setMemberRole(store, MATE, "admin");
+  is("(control) a key that nobody is recorded as making works", await states(), "live");
+  const down = await setAnswered(store.sid, [null], () => setMemberRole(store, MATE, "support"), true, []);
+  is("a role made smaller: it goes on, and the key stays paused", [down.ok, (await readTeam(store.sid)).members[0]?.role, await states()], [true, "support", "paused"]);
+  is("somebody taken off the team: what follows is done, and they are off it", [await setAnswered(store.sid, [null], () => removeMember(store, MATE), true, []), (await readTeam(store.sid)).members], [true, []]);
 
   part("Control: an exact answer");
   is("turned on, and read back on", [await setRequireTwoStep(store, true, OWNER), (await readTeam(store.sid)).requireTwoStep], [true, true]);

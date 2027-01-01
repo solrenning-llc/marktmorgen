@@ -22,7 +22,7 @@ import { randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, listSlots, repliesFor, scanPage, stringList } from "@/lib/redis-reply";
-import { HASH_SWAP_IF } from "@/lib/redis-take";
+import { HASH_SWAP_ZREM_IF } from "@/lib/redis-take";
 import { RECOVER_TRACE_BYTES } from "@/lib/checkout-recovery";
 import type { Listing, Product, Store } from "@/lib/store";
 import { readListing, readProduct } from "@/lib/catalog";
@@ -378,11 +378,11 @@ export async function noteKept(store: Store, email: string, productId: string, n
   if (!replies || (raw !== null && typeof raw !== "string")) throw new UnknownReplyError("a moved member's invitation");
   const invite = parseInvite(raw);
   if (!invite || invite.kept || typeof raw !== "string") return;
-  // Written only over the invitation as read (HASH_SWAP_IF, #4668): a person's erasure that deleted it while this
-  // waited (forgetInvitesPerson) leaves it deleted, never written back with their address and link. Its place in
-  // the reminders' line is left: when it is due, the job finds the invitation kept, sends nothing and takes it off
-  // (lib/imports.ts sendMoveReminders). Taken off here, in a second step, it could be a newer invitation's.
-  const swapped = repliesFor(await redisPipeline([["EVAL", HASH_SWAP_IF, 1, invitesKey(store.statsId), field, raw, JSON.stringify({ ...invite, kept: Math.floor(now / 1000) })]]), 1);
+  // Written only over the invitation as read (HASH_SWAP_ZREM_IF, #4668), its reminder taken off the line in the same
+  // step: a person's erasure that deleted it while this waited (forgetInvitesPerson) leaves it deleted, never written
+  // back with their address and link, and a newer invitation in its place keeps its own reminder.
+  const marked = JSON.stringify({ ...invite, kept: Math.floor(now / 1000) });
+  const swapped = repliesFor(await redisPipeline([["EVAL", HASH_SWAP_ZREM_IF, 2, invitesKey(store.statsId), DUE_KEY, field, raw, marked, `${store.sid}|${field}`]]), 1);
   const wrote = swapped ? countOf(swapped[0]) : null;
   if (wrote !== 0 && wrote !== 1) throw new UnknownReplyError("marking a moved member's invitation kept");
 }

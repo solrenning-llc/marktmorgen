@@ -3,8 +3,9 @@
  * (lib/move-members.ts noteKept), which reads the invitation and writes it back with `kept`. A person's erasure
  * (forgetInvitesPerson) that deletes the invitation while that write waits must leave it deleted: the old row holds the
  * buyer's address, their link token and the membership, with no expiry (#4668, Codex L). The write is made only over
- * the invitation as read (HASH_SWAP_IF), and is the only one: the reminder of an invitation kept is dropped by the job
- * when it is due, unsent. Controls: a live invitation is marked kept; one already kept is left alone. Every store, person and identifier here is a synthetic stand-in.
+ * the invitation as read, and the reminder is taken off its line in that same step (HASH_SWAP_ZREM_IF). Controls: a live
+ * invitation is marked kept; one already kept is left alone. Every store, person and identifier here is a synthetic
+ * stand-in.
  */
 import { claimHandle, ensureListId, ensureStatsId, ensureStoreId, setMailSettings, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { forgetInvitesPerson, inviteField, noteKept, readInvite } from "@/lib/move-members";
@@ -127,7 +128,7 @@ async function main(): Promise<void> {
     is("the newer one is not kept, and its reminder is still due", [(await readInvite(store.statsId!, field))?.kept, (await due(store, field)) !== null], [0, true]);
   }
 
-  part("a live invitation is marked kept, also when the answer is lost, and its reminder is dropped unsent when due");
+  part("a live invitation is marked kept and its reminder leaves the line, also when the answer is lost");
   {
     const store = await shop();
     const field = await invited(store);
@@ -143,10 +144,9 @@ async function main(): Promise<void> {
     redis.pipeline = pipeline as typeof redis.pipeline;
     is("one read and one write", sent, ["HGET", "EVAL"]);
     is("kept is the time it was marked", (await readInvite(store.statsId!, field))?.kept, 1_800_000_000);
-    const when = Number(await due(store, field)) * 1000;
-    is("its reminder was due", when > Date.now(), true);
-    is("the job sends nothing for it", [await sendMoveReminders(Date.now() + 60_000, when + 1_000), asked], [{ sent: 0, kept: 0 }, 0]);
-    is("and takes it off the line", await due(store, field), null);
+    is("its reminder is off the line", await due(store, field), null);
+    const late = Date.now() + 4 * 86_400_000;
+    is("the job has nothing to do for it", [await sendMoveReminders(Date.now() + 60_000, late), asked], [{ sent: 0, kept: 0 }, 0]);
     const other = await invited(store);
     await sendMoveReminders(Date.now() + 60_000, Number(await due(store, other)) * 1000 + 1_000);
     is("one that is not kept: the job goes on and asks Stripe", asked > 0, true);

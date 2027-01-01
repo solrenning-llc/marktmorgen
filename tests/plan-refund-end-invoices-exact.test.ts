@@ -3,7 +3,7 @@
  * deletes its drafts, so nothing of the refunded plan is left payable. A page of invoices that does not read (its
  * `data` not a list, a row with no id, a row of another status than the one asked for) proved nothing about what is
  * still open, yet the plan was taken as ended with no invoice voided (Claude 2 nuvem A's reading of the refund code,
- * 12/11/2026; rule 24). It is unknown now: false, so the note stays for the daily job. Synthetic Stripe only.
+ * 12/11/2026; rule 24). It is unknown now: null, so the note stays for the daily job. Synthetic Stripe only.
  */
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -37,7 +37,7 @@ async function main(): Promise<void> {
   part("Control: a page that reads, with one open invoice");
   openPage = { object: "list", data: [{ id: "in_Open00000001", object: "invoice", status: "open" }], has_more: false };
   calls.length = 0;
-  is("ended, its open invoice voided", [await endPlanNow(store, SUB), voids()], [true, 1]);
+  is("ended, its open invoice voided", [(await endPlanNow(store, SUB)) !== null, voids()], [true, 1]);
 
   part("A page of open invoices that does not read is unknown: not ended");
   const bad: [string, unknown][] = [
@@ -49,7 +49,7 @@ async function main(): Promise<void> {
   for (const [what, page] of bad) {
     openPage = page;
     calls.length = 0;
-    is(`${what}: not taken as ended, nothing voided`, [await endPlanNow(store, SUB), voids()], [false, 0]);
+    is(`${what}: not taken as ended, nothing voided`, [(await endPlanNow(store, SUB)) !== null, voids()], [false, 0]);
   }
   done();
 }

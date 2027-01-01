@@ -15,6 +15,7 @@ import {
   bookingsWork, codeMakeWork, codeStopWork, codesWork, eventsWork, keptNumbersWork, listPageMost, membershipsWork, numbersWork, productsPageWork, scannedPageWork, studentsPageWork,
 } from "@/lib/api-read-rules";
 import { BOOK_STRIPE_PAGES } from "@/lib/affiliates";
+import { DISPUTE_READS_PER_READING, LOOKBACK_DAYS as BOOKINGS_LOOKBACK_DAYS } from "@/lib/calls";
 import { MAX_CODES } from "@/lib/discount";
 
 /** What each reading that reads more than a page counts as, from the code that takes it (lib/api-read-rules.ts). */
@@ -117,8 +118,9 @@ export default function DevelopersPage() {
         <p>
           Every answer is JSON. A list comes as <code className="font-mono">data</code>, and a long list comes a page at a
           time with <code className="font-mono">next</code>: send it back as <code className="font-mono">?cursor=</code> for
-          the next page, until it is <code className="font-mono">null</code>. A cursor a list did not give is answered 400{" "}
-          <code className="font-mono">invalid_cursor</code>: start again without one.
+          the next page, until it is <code className="font-mono">null</code>. A cursor that such a list
+          did not give, or sent twice, is answered 400{" "}
+          <code className="font-mono">invalid_cursor</code>: send it once, or start again without one.
           {` A page holds about ${API_PAGE} rows. Products never has more; your list, your members and a course's students can have a few more on a page, and a page can come back empty before the last one, so keep asking until next is null. Times are ISO 8601, in UTC. Amounts are in the currency's smallest unit — cents for dollars.`}
         </p>
         <p>
@@ -525,7 +527,13 @@ export default function DevelopersPage() {
           its new time.
         </Endpoint>
         <p>
-          {`With your Stripe account connected, it reads up to ${n(BOOKINGS_READ)} bookings from it, so it counts as ${n(BOOKINGS_COUNT)} of your API requests, however many you have. Without Stripe connected, it counts as one.`}
+          {`With your Stripe account connected, it reads your newest ${n(BOOKINGS_READ)} completed checkouts of the last ${n(BOOKINGS_LOOKBACK_DAYS)} days, whatever they sold, so it counts as ${n(BOOKINGS_COUNT)} of your API requests, however many you have. Without Stripe connected, it counts as one and reads no checkout: the list is empty, and `}
+          <code className="font-mono">has_more</code> is not in the answer. With Stripe connected,{" "}
+          <code className="font-mono">has_more</code> is true when those days had more checkouts than that, so the list may not
+          have every booking. {`A booking made more than ${n(BOOKINGS_LOOKBACK_DAYS)} days ago is never in the list, whatever `}
+          <code className="font-mono">has_more</code> says. You can see its checkout in your Stripe dashboard, with the time
+          first booked. The list also leaves out a booking refunded in full, and one whose payment went back to the buyer
+          in a dispute. {`Each read asks Stripe about ${DISPUTE_READS_PER_READING} disputes at most: past that, or if Stripe does not answer, the disputed booking stays in the list.`}
         </p>
         <Code>{`{
   "data": [
@@ -543,7 +551,8 @@ export default function DevelopersPage() {
       "currency": "usd",
       "answers": [{ "label": "What should we cover?", "value": "Pricing my first course" }]
     }
-  ]
+  ],
+  "has_more": false
 }`}</Code>
       </LegalSection>
 
@@ -716,7 +725,7 @@ export default function DevelopersPage() {
         </p>
         <p>
           A <code className="font-mono">cursor</code> this list did not give, or sent twice, is answered 400{" "}
-          <code className="font-mono">invalid_cursor</code>: start again without one. If Stripe is busy with your account,
+          <code className="font-mono">invalid_cursor</code>: send it once, or start again without one. If Stripe is busy with your account,
           the answer is 503 with <code className="font-mono">Retry-After</code>. If Stripe&apos;s answer cannot be read
           whole, the answer is 502 <code className="font-mono">unavailable</code>, never a page with guessed amounts.
         </p>

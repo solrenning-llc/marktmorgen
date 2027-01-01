@@ -27,7 +27,7 @@ import { memberPage } from "@/lib/community";
 import { readCourseExact } from "@/lib/course";
 import { studentPage } from "@/lib/learn";
 import { BOOK_STRIPE_PAGES, type Book, bookSizes, readBook } from "@/lib/affiliates";
-import { paidCalls } from "@/lib/calls";
+import { paidCallsRead } from "@/lib/calls";
 import { productLink } from "@/lib/checkout-recovery";
 import {
   type ReadWork, API_PAGE_ROWS, addWork, apiReadUnits, bookWork, bookingsWork, EVENTS_PROBE_MOST, eventsSentMost, eventsWork, listPageMost, numbersWork, productsPageWork, scannedPageWork, settledUnits,
@@ -83,8 +83,20 @@ export function storeInfo(store: Store) {
 }
 
 /**
+ * The one `cursor` a list request sent, read from its query: none, or exactly one value, which the list then checks
+ * (listCursor). Sent twice (a query builder repeating it, a checkpoint added to a URL that had one) is not one cursor
+ * the list gave: answered 400 invalid_cursor before any further request is taken or any row is read, as /api/v1/sales does (lib/api-sales.ts,
+ * cursorOf), never the first value taken in silence (#4363).
+ */
+export function sentCursor(params: URLSearchParams): { ok: true; cursor: string | null } | { ok: false; refused: Response } {
+  const sent = params.getAll("cursor");
+  if (sent.length <= 1) return { ok: true, cursor: sent[0] ?? null };
+  return { ok: false, refused: apiError(400, "invalid_cursor", "Send cursor once: the next value of the page before, or leave cursor out to start from the first page.") };
+}
+
+/**
  * A list's cursor as it was sent: none (absent or empty) starts the list, one this list could have given is read, and
- * anything else is answered 400 invalid_cursor before anything is read or taken, as /api/v1/sales does, never a
+ * anything else is answered 400 invalid_cursor before any further request is taken or any row is read, as /api/v1/sales does, never a
  * silent first page that a sync would loop on (tests/api-cursor-invalid.test.ts).
  */
 function listCursor(cursor: string | null, given: RegExp): { ok: true; cursor: string | null } | { ok: false; refused: Response } {
@@ -408,12 +420,15 @@ export async function numbersUnits(store: Store, also: Partial<ReadWork> = {}): 
  * many there are is known only once Stripe has answered, so the further
  * requests its most (lib/api-read-rules.ts, bookingsWork) are taken before;
  * a store without Stripe connected reads nothing and takes none.
+ * Completed checkouts created within LOOKBACK_DAYS only (lib/calls.ts, paidCallsRead). `hasMore` reports a page cut
+ * within that window; false says nothing about bookings made before it (issue #4049). It is left out when Stripe is not connected: nothing
+ * was read, and an empty list is not a whole one.
  */
-export async function bookings(store: Store, charge: Charge): Promise<Record<string, unknown>[] | Response> {
+export async function bookings(store: Store, charge: Charge): Promise<{ rows: Record<string, unknown>[]; hasMore?: boolean } | Response> {
   const refused = await charge(apiReadUnits(bookingsWork(Boolean(store.stripeAccountId))));
   if (refused) return refused;
-  const rows = await paidCalls(store);
-  return rows.map((c) => ({
+  const { paid, partial } = await paidCallsRead(store);
+  const rows = paid.map((c) => ({
     id: c.session,
     product_id: c.product,
     title: c.title,
@@ -428,4 +443,5 @@ export async function bookings(store: Store, charge: Charge): Promise<Record<str
     currency: c.currency || store.currency,
     answers: c.answers,
   }));
+  return store.stripeAccountId ? { rows, hasMore: partial } : { rows };
 }

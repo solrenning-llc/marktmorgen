@@ -1506,7 +1506,9 @@ export const HIT_FIELDS_MAX_BYTES = (HIT_TEXT_FIELDS.length + 1) * HIT_FIELD_MAX
  * look for ("" for none) and HIT_FIELD_MAX_BYTES. As the whole record is read (parseStore):
  *   - a lone surrogate, which JSON.stringify writes as an escape (a text cut in an emoji's middle, as a name kept to
  *     60 characters can be) and Redis's cjson refuses, is read as U+FFFD first, so the record still decodes (Claude
- *     2's independent review: without it the store would not be counted at all);
+ *     2's independent review: without it the store would not be counted at all). One escape is taken at a time, a pair
+ *     of backslashes as one, so the time grows with the record and no more: nothing else in the database is answered
+ *     while this runs;
  *   - a link is known as parseStoreLinks keeps it (lib/store-link.ts, the first MAX_STORE_LINKS kept);
  *   - a product as productIdFor names it (lib/catalog.ts, parseCatalog: the items of a catalog with its own id, or the
  *     old products list of a record from before catalogs; the first of each id, MAX_PRODUCTS at most);
@@ -1518,8 +1520,8 @@ export const STORE_FOR_HIT = `-- marktmorgen:store-for-hit:v1
 local raw = redis.call('GET', KEYS[1])
 if not raw then return false end
 local bs = string.char(92)
-raw = (string.gsub(raw, '(' .. bs .. '+)u([dD][89a-fA-F]%x%x)', function(slashes, hex)
-  if #slashes % 2 == 1 then return string.sub(slashes, 1, -2) .. bs .. 'ufffd' end
+raw = (string.gsub(raw, bs .. '(.[dD]?[89a-fA-F]?%x?%x?)', function(e)
+  if #e == 5 and string.sub(e, 1, 1) == 'u' then return bs .. 'ufffd' end
   return nil
 end))
 local ok, r = pcall(cjson.decode, raw)
@@ -3083,6 +3085,38 @@ async function closingUnderway(store: Store): Promise<boolean> {
 const SETTLE_MOVE_COPY = '-- marktmorgen:move-copy-settle:v1\nif redis.call("GET", KEYS[1]) ~= ARGV[1] or redis.call("GET", KEYS[2]) ~= ARGV[2] then return 0 end\nif redis.call("GET", KEYS[3]) ~= ARGV[3] or redis.call("GET", KEYS[4]) ~= ARGV[3] or redis.call("GET", KEYS[5]) ~= ARGV[4] then return 0 end\nreturn redis.call("DEL", KEYS[5])';
 
 /**
+ * Deletes a move's copy at the new address only while it is still exactly what the move wrote, the move still holds
+ * the store's lock, and the store's address and id still lead to the old address: all asked in the step that deletes,
+ * so a delete that reaches Redis late never takes the store of a move made since. True only when it is known gone.
+ */
+async function takeCopyBack(held: Held, store: Store, from: string, key: string, copy: string): Promise<boolean> {
+  return repliesFor(await redisPipeline([["EVAL", SETTLE_MOVE_COPY, 5,
+    held.key, held.key, handleKey(store.handle), storeIdKey(store.sid), key,
+    held.token, held.token, from, copy,
+  ]]).catch(() => null), 1)?.[0] === 1;
+}
+
+/** One of an account's other stores in a move: as it was, as it is written, and its lock. */
+type MovedStore = { before: Store; next: Store; lock: Held };
+
+/**
+ * Writes one of a stopped move's other stores back as it was. True only when its record is known to name the old
+ * address: written back, or read there. One whose write was not confirmed (`landed` false) is read first and written
+ * only when it names the new address: a record the move never changed is left as it is, with any field that this
+ * version does not know.
+ */
+async function putBack(one: MovedStore, landed: boolean): Promise<boolean> {
+  const key = await ownerKey(storeRef(one.before));
+  const owner = async () => parseStore(repliesFor(await redisPipeline([["GET", key]]).catch(() => null), 1)?.[0])?.email.toLowerCase();
+  const home = one.before.email.toLowerCase();
+  if (!landed) {
+    const now = await owner();
+    if (now !== one.next.email.toLowerCase()) return now === home;
+  }
+  return (await setIfHeld(one.lock, key, recordJson(one.before)).catch(() => false)) || (await owner()) === home;
+}
+
+/**
  * A move that wrote the store at its new address and could not take it off
  * the old one leaves it on both (lib/move-repair.ts). With both stores' locks
  * held: the address the store's handle points to (written in the same step
@@ -3172,10 +3206,12 @@ export async function moveAccount(
     // A store in its closing keeps its address until its records are erased, or its plan runs again and its members are let go; one with a break set, until the break is taken back or over (closingUnderway).
     if (await closingUnderway(store)) return { ok: false, reason: "closing" };
     // The address it is moving to must not already own a store of its own.
+    const named = STORE_ID_PATTERN.test(store.sid) ? [["GET", storeIdKey(store.sid)]] : [];
     const read = repliesFor(await redisPipeline([
       ["GET", await ownerKey(to)],
       ["SCARD", await accountKey(to)],
-    ]), 2);
+      ...named,
+    ]), 2 + named.length);
     // A count that does not read is unknown (rule 24), never NaN passed as "it owns no store".
     const theirs = read ? countOf(read[1]) : null;
     if (!read || theirs === null) throw new UnknownReplyError("the stores of the address moved to");
@@ -3183,6 +3219,9 @@ export async function moveAccount(
     if ((typeof existing === "string" && existing) || theirs > 0) {
       return { ok: false, reason: "taken" };
     }
+    // The store's id was saved and the id's own key was not (ensureStoreId): written before anything else, as a copy
+    // is taken back, and a stopped move repaired, only while that key leads to the store.
+    if (read[2] === null && !(await setIfHeld(held, storeIdKey(store.sid), from, { absent: true }))) throw new StoreBusyError();
 
     // The account's other stores go with it. Their keys do not contain the
     // address, so only the owner written inside each one changes — each read
@@ -3210,18 +3249,38 @@ export async function moveAccount(
       for (const lock of [held, ...moved.map((one) => one.lock)]) {
         if (!(await holdLock(lock))) throw new StoreBusyError();
       }
-      if (!(await setIfHeld(held, await ownerKey(to), recordJson(next), { absent: true }))) {
+      const copyKey = await ownerKey(to);
+      const copy = recordJson(next);
+      if (!(await setIfHeld(held, copyKey, copy, { absent: true }))) {
+        // Refused, or written with its answer lost: this move's own copy is never left behind, nor read as a store
+        // that was there. Whose record it is decides; one that does not read is unknown (rule 24). This same store,
+        // changed there since, is on both addresses, and the route keeps the move marked for a repair.
+        if (await takeCopyBack(held, store, from, copyKey, copy)) throw new StoreBusyError();
+        const there = repliesFor(await redisPipeline([["GET", copyKey]]), 1);
+        if (!there) throw new UnknownReplyError("the address moved to, after its record was not confirmed written");
+        if (there[0] === null) throw new StoreBusyError();
+        const other = parseStore(there[0]);
+        if (!other) throw new UnknownReplyError("the record at the address moved to");
+        if (other.sid === store.sid && other.createdAt === store.createdAt) throw new StoreBusyError();
         return { ok: false, reason: "taken" };
       }
       const written: typeof moved = [];
       for (const one of moved) {
         if (!(await setIfHeld(one.lock, await ownerKey(storeRef(one.before)), recordJson(one.next)))) {
           // Everything written so far is taken back, so the account is not
-          // left half at each address.
-          for (const done of written) {
-            await setIfHeld(done.lock, await ownerKey(storeRef(done.before)), recordJson(done.before)).catch(() => false);
+          // left half at each address: this one too, whose write may have landed with its answer lost. One not known
+          // to be back at the old address would be on no list of this account (accountStores reads each one's owner),
+          // so the copy stays and the move waits for a repair, which writes every one of them again.
+          let back = true;
+          for (const done of [...written, one]) back = (await putBack(done, done !== one)) && back;
+          if (!back) {
+            console.error("a stopped move's other stores were not all taken back; the move waits for a repair");
+            throw new StoreBusyError();
           }
-          await redisPipeline([["DEL", await ownerKey(to)]]).catch(() => {});
+          // The copy goes only while it is still exactly what this move wrote (#4341, #4343): it is not under the new
+          // address's own lock, so a change saved there meanwhile is kept, never deleted. The record is then on both
+          // addresses, and the route keeps the move marked for a repair (app/api/auth/move, lib/move-repair.ts).
+          if (!(await takeCopyBack(held, store, from, copyKey, copy))) console.error("a stopped move's copy is not known to be taken back: it was changed since, or the answer was lost");
           throw new StoreBusyError();
         }
         written.push(one);

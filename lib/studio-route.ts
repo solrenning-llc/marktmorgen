@@ -184,7 +184,9 @@ export async function studioAccess(
   action = "",
   /** How many of the studio's requests this one is counted as (guardStoreWrite's `units`). */
   units = 1,
-): Promise<{ ok: true; access: Access } | { ok: false; reason: Refusal; store?: Store; message?: string; why?: "used" | "unknown" | "pool" | "daily" }> {
+  /** A refusal of the route's own, given once the role is known and before anything of the store is counted or logged. */
+  refuse?: (access: Access) => Response | null,
+): Promise<{ ok: true; access: Access } | { ok: false; reason: Refusal; store?: Store; message?: string; why?: "used" | "unknown" | "pool" | "daily"; answer?: Response }> {
   const session = request.cookies.get(SESSION_COOKIE)?.value;
   const email = await emailForSession(session);
   if (!email) return { ok: false, reason: "signed_out" };
@@ -202,6 +204,8 @@ export async function studioAccess(
   );
   if (!result.ok) return result;
   const { access } = result;
+  const answer = refuse?.(access);
+  if (answer) return { ok: false, reason: "forbidden", store: access.store, answer };
   // Every request the studio makes for a store is one of its window's
   // (lib/store-allowance-rules.ts). Moving to a larger plan, cancelling,
   // deleting the store, downloading its data and leaving a team are never
@@ -328,7 +332,7 @@ export function refusedJson(reason: Refusal, message = ""): Response {
 export async function creatorFrom(
   request: NextRequest,
   need: Need,
-  options: { checkOrigin?: boolean } = {},
+  options: { checkOrigin?: boolean; refuse?: (access: Access) => Response | null } = {},
 ): Promise<Creator | Response> {
   const origin = originFrom(request);
 
@@ -336,8 +340,9 @@ export async function creatorFrom(
     return new Response("forbidden", { status: 403 });
   }
 
-  const result = await studioAccess(request, need);
+  const result = await studioAccess(request, need, "", 1, options.refuse);
   if (!result.ok) {
+    if (result.answer) return result.answer;
     if (result.reason === "signed_out") return away(origin, "/signin?status=expired");
     if (result.reason === "no_store") return away(origin, "/studio?stripe=nostore");
     if (result.reason === "gone") return away(origin, "/studio?team=gone");

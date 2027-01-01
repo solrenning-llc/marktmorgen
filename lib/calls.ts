@@ -121,7 +121,7 @@ import {
 } from "@/lib/team-booking";
 
 /** How far back Stripe is read for paid bookings. Longer than any horizon. */
-const LOOKBACK_DAYS = 120;
+export const LOOKBACK_DAYS = 120;
 const MAX_PAGES = 5;
 
 /**

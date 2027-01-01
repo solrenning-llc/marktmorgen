@@ -31,7 +31,7 @@ export const HELP_DATES: Readonly<Record<string, HelpDates>> = {
   "how-do-i-send-a-proposal-or-an-agreement-to-sign": { created: "2026-10-18", updated: "2026-10-18", digest: "dc532f803f74" },
   "how-do-i-ask-one-person-to-pay-me-a-custom-amount": { created: "2026-10-17", updated: "2026-10-17", digest: "3c19b17e55a2" },
   "when-am-i-paid": { created: "2026-09-18", updated: "2026-09-18", digest: "1085b2dc19e8" },
-  "can-i-see-everything-one-buyer-has-bought-from-me": { created: "2026-10-12", updated: "2026-11-11", digest: "f20ac77a34eb" },
+  "can-i-see-everything-one-buyer-has-bought-from-me": { created: "2026-10-12", updated: "2026-12-28", digest: "b3dcbb612734" },
   "can-i-give-a-countdown-offer-to-people-who-download-my-freebie": { created: "2026-10-13", updated: "2026-10-13", digest: "5d1f635adb2b" },
   "how-do-i-know-if-my-numbers-are-good": { created: "2026-10-13", updated: "2026-10-13", digest: "0b5ab10d14e9" },
   "can-i-make-a-short-link-for-a-post": { created: "2026-10-13", updated: "2026-10-13", digest: "f50d96b1f1f8" },

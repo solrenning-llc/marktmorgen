@@ -99,7 +99,7 @@ async function main(): Promise<void> {
       return at >= 0 && page.slice(Math.max(0, at - 260), at + 40).includes(HIDE);
     };
     is("the whole lesson area is inside the focus wrapper", /<LessonFocus words=\{\{ focusOn: w\.focusOn, focusOff: w\.focusOff, focusOnSaid: w\.focusOnSaid, focusOffSaid: w\.focusOffSaid \}\}>[\s\S]*<article[\s\S]*<aside[\s\S]*<LessonComments[\s\S]*<\/LessonFocus>/.test(page), true);
-    is("the trail to the course is hidden", hiddenAround(/<Link href=\{base\} className="st-footer-link font-semibold">\{product\.title\}/), true);
+    is("the trail to the course is hidden", hiddenAround(/<Link href=\{base\} className="st-footer-link [^"]*font-semibold">\{product\.title\}/), true);
     is("the course outline is hidden", /<aside className="[^"]*group-data-\[focus=on\]\/focus:hidden"/.test(page), true);
     is("the notes are hidden", hiddenAround(/<LessonNotes/), true);
     is("the comments are hidden", hiddenAround(/<LessonComments/), true);

@@ -46,7 +46,7 @@ import { dataBytes } from "@/lib/store-data-rules";
 import { HASH_TAKE_ALL, takenPairs } from "@/lib/redis-take";
 import { exactReplies, replyCount } from "@/lib/redis-exact";
 import { onAccount } from "@/lib/stripe-account";
-import { isSettled } from "@/lib/instant-pay";
+import { isSettledSale } from "@/lib/instant-pay";
 import { saleChannel } from "@/lib/stats";
 import { type Store, saleHandles } from "@/lib/store";
 import { listingFinder } from "@/lib/catalog";
@@ -504,7 +504,7 @@ export async function buyerProfile(store: Store, rawEmail: string): Promise<Buye
         for (const session of rowsOf(listed)) {
           const id = str(session.id);
           const meta = (session.metadata ?? {}) as Record<string, string>;
-          if (!id || sessions.has(id) || !handles.has(meta.store ?? "") || !isSettled(session)) continue;
+          if (!id || sessions.has(id) || !handles.has(meta.store ?? "") || !isSettledSale(session)) continue;
           sessions.set(id, session);
         }
       }

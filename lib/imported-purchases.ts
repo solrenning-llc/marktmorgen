@@ -35,7 +35,8 @@ import { createHash } from "node:crypto";
 import { normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { type DataStore, giveData, needData } from "@/lib/store-data";
-import { fieldReleaseBytes, orderWrite, releaseOrderData } from "@/lib/order-data";
+import { MAX_BUNDLE_ITEMS } from "@/lib/bundle-rules";
+import { fieldReleaseBytes, orderWrite, orderWriteIfSame, releaseOrderData } from "@/lib/order-data";
 import { HASH_DEL_IF, HASH_TAKE_ALL, takenPairs } from "@/lib/redis-take";
 import { exactReplies, replyCount } from "@/lib/redis-exact";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
@@ -382,6 +383,26 @@ export async function grantImportedOutcomes(
     if (back > 0) await giveData(room, [{ slot: IMPORTED_SLOT, bytes: back }]);
   }
   return grants.map((_, i) => (list?.[i] === 1 ? "taken" : list?.[i] === 0 ? "exists" : "unknown"));
+}
+
+/**
+ * Adds to the purchase that an earlier PayPal payment wrote for the same bundle the products that this payment bought
+ * and it does not list, up to the twenty that a purchase can list (#4351): the purchase is written only once
+ * (grantImported), so without this a bundle bought again after it changed never gives what was added. Written only over
+ * the text that it read; changed meanwhile, or read as anything else, throws, and the order stays owed (rule 24). One
+ * read when there is nothing to add.
+ */
+export async function addPaidItems(statsId: string, sid: string, email: string, productId: string, items: string[]): Promise<void> {
+  const key = importedKey(statsId, email);
+  const raw = repliesFor(await redisPipeline([["HGET", key, productId]]), 1)?.[0];
+  if (raw === null) return;
+  const held = parse(productId, raw);
+  if (!held || typeof raw !== "string") throw new UnknownReplyError("a purchase paid for again");
+  const all = [...new Set([...(held.items ?? []), ...items])].slice(0, MAX_BUNDLE_ITEMS);
+  if (!held.job.startsWith("paypal:") || all.length === (held.items ?? []).length) return;
+  const same = { key, field: productId, sha1: createHash("sha1").update(raw).digest("hex") };
+  const wrote = await orderWriteIfSame({ sid, statsId }, [same], [["HSET", key, productId, JSON.stringify({ ...json(raw), items: all })]]);
+  if (wrote === null) throw new UnknownReplyError("a purchase changed while what was paid for again was added to it");
 }
 
 /**

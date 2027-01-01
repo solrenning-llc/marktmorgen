@@ -43,7 +43,7 @@
  * lib/paypal-delivery.ts).
  */
 import { CONSENT_META, type DigitalConsent, consentMetaValue, deliversDigitally, validConsent } from "@/lib/digital-consent";
-import { MAX_BUNDLE_ITEMS } from "@/lib/bundle-rules";
+import { MAX_BUNDLE_ITEMS, MIN_BUNDLE_ITEMS } from "@/lib/bundle-rules";
 import { consentEmailLines } from "@/lib/digital-consent-email";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { fairOff } from "@/lib/fair-price";
@@ -55,7 +55,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { releaseLock } from "@/lib/redis-lock";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { EMAIL_PATTERN } from "@/lib/auth";
-import { addressHash, grantImported, importedKey } from "@/lib/imported-purchases";
+import { addPaidItems, addressHash, grantImportedOutcomes, importedKey } from "@/lib/imported-purchases";
 import { plainAmount, formatMoney } from "@/lib/money";
 import { saleOff, salePrice } from "@/lib/store-sale";
 import { sendEmailPinned } from "@/lib/email";
@@ -807,8 +807,9 @@ export function insideOrder(paid: Pick<Paid, "b">, product: Pick<Listing, "bundl
   const items = paid.b ?? product.bundle ?? [];
   return items.length ? items : null;
 }
-/** Whether a kept record's products inside read: absent, or a list as an order is opened with. Anything else is unknown, never an order from before they were kept. */
-const insideReads = (b: unknown) => b === undefined || (Array.isArray(b) && b.length > 0 && b.length <= MAX_BUNDLE_ITEMS && b.every((id) => typeof id === "string" && PAID_PRODUCT_ID.test(id)));
+/** Whether a kept record's products inside read: absent, or a list as an order is opened with, two to twenty products, each once. Anything else is unknown, never an order from before they were kept. */
+const insideReads = (b: unknown) =>
+  b === undefined || (Array.isArray(b) && b.length >= MIN_BUNDLE_ITEMS && b.length <= MAX_BUNDLE_ITEMS && new Set(b).size === b.length && b.every((id) => typeof id === "string" && PAID_PRODUCT_ID.test(id)));
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
   /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). */
@@ -1362,7 +1363,8 @@ export async function deliverPayPal(input: {
   const { store, paid, product, base } = input;
   if (!store.statsId) return false;
   const items = insideOrder(paid, product);
-  await grantImported(store.statsId, `paypal:${paid.order}`, [{ email: paid.email, productId: product.id, items }], paid.at, store.sid);
+  const [gave] = await grantImportedOutcomes(store.statsId, `paypal:${paid.order}`, [{ email: paid.email, productId: product.id, items }], paid.at, store.sid);
+  if (gave === "exists" && items) await addPaidItems(store.statsId, store.sid, paid.email, product.id, items);
   if (!store.pastBuyers) await setPastBuyers(storeRef(store));
   for (const id of [product.id, ...(items ?? [])]) await input.recordStart(paid.email, id, paid.at);
   const go = !input.mayEmail || (await input.mayEmail());

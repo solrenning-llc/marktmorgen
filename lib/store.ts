@@ -2325,15 +2325,13 @@ export async function moveAllStores(deadline: number): Promise<MoveCounts> {
 /**
  * Whether the files of another store, one that moved to another address and still exists, are in the folders named from
  * this one (#6025). `left` is this address's leftKey as read. Two stores never share those folders: closing one empties
- * them, and the other would lose its files. A list or a record that does not read throws, never "free" (rule 24).
+ * them, and the other would lose its files. A store exists while its id has a key, which goes with its record. A list
+ * that does not read throws, and an answer about an id that does not read is not "gone" (rule 24).
  */
 async function heldByAnother(left: unknown, sid = ""): Promise<boolean> {
   const stores = stringList(left);
   if (!stores?.every((one) => STORE_ID_PATTERN.test(one))) throw new UnknownReplyError("the stores that moved away from an address");
-  for (const one of stores) {
-    // Asked twice: a move that ends between the two reads inside storeForIdExact leaves nothing where the first looked.
-    if (one !== sid && ((await storeForIdExact(one)) ?? (await storeForIdExact(one)))) return true;
-  }
+  for (const one of stores) if (one !== sid && !(await storeIdGone(one))) return true;
   return false;
 }
 

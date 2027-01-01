@@ -72,18 +72,13 @@ async function main(): Promise<void> {
   for (const answer of [null, "OK", 2]) is(`leaving, written down with the answer ${JSON.stringify(answer)}: the store stays`, [await answering(answer, () => move(OLD, NEW)), await where(OLD), await where(NEW)], ["unknown", "first-maker", null]);
   is("the list names it, and it is still there: it moves", await move(OLD, NEW), "moved");
   const sid = (await storeForEmail(NEW))!.sid;
-  const kept = await one("GET", await ownerKey(NEW));
-  await one("SET", await ownerKey(NEW), "{");
-  is("the record of the store that left does not read", await start(OLD, "second-maker"), "unknown");
-  await one("SET", await ownerKey(NEW), String(kept));
-
-  {
-    // A move that ends between the two reads: the id still led to the old address, and the record is no longer there.
-    let stale = true;
-    redis.pipeline = async (batch: (string | number)[][]) => (await pipe(batch)).map((reply, i) => (stale && batch[i][1] === `nl:store:id:${sid}` ? ((stale = false), OLD) : reply));
-    is("the store that left is found at its new address when the first look misses it", [await start(OLD, "second-maker"), stale], ["left", false]);
-    redis.pipeline = pipe;
-  }
+  // The move's last step half written: the id still leads to the old address, where there is no record any more.
+  await one("SET", `nl:store:id:${sid}`, OLD);
+  is("a store whose id leads nowhere still exists", await start(OLD, "second-maker"), "left");
+  await one("SET", `nl:store:id:${sid}`, NEW);
+  redis.pipeline = async (batch: (string | number)[][]) => (await pipe(batch)).map((reply, i) => (batch[i][0] === "EXISTS" && batch[i][1] === `nl:store:id:${sid}` ? null : reply));
+  is("whether it exists does not read: not taken as gone", await start(OLD, "second-maker"), "left");
+  redis.pipeline = pipe;
 
   part("Once the store that left is gone, the address is free");
   const gone = (await storeForEmail(NEW))!;

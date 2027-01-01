@@ -4054,7 +4054,7 @@ export const MOVES_MONTH_KEPT = MOVE_BROKEN_OPEN_MOST * (2 * MOVE_BROKEN_RECORD_
 export const MOVES_MONTH_COST = MOVES_PER_MONTH * MOVE_TAP_COST + MOVES_MONTH_KEPT;
 /** What MOVES_MONTH_COST does not bound, each open, never zero: while any is, the fixed-cost line's reviewed ceiling stays unknown. */
 export const MOVE_COST_UNKNOWNS: readonly string[] = [
-  "Addresses left: what a move writes of the address it left (MOVE_LEFT_BYTES, nl:store:left:) stays while the store exists, so a month also keeps those of the months before; no count of the open stores bounds them. Priced with the month's own.",
+  "Addresses left: what a move writes of the address it left (MOVE_LEFT_BYTES, nl:store:left:) stays while the store exists, so a month also keeps those of the months before; no count of the open stores bounds them. The walk of a closing reads each of those sets too, two commands a set. Priced with the month's own.",
   "Sessions: the tap logs out every session of both addresses (lib/auth.ts endAllSessions: one SMEMBERS, then two DEL a session); no count of an account's sessions bounds them. Priced with the one session the move was asked from.",
   "Memberships: each team the address is on (lib/team.ts moveMemberships) takes its team's lock (4 s), reads and writes the team, copies its pipeline access and moves its API keys (lib/api-key-pause.ts movedMaker); no count bounds the teams one address may be on. Priced with none.",
   "Phone devices: lib/phone-alerts.ts movePhoneDevices reads every store of the account and every store the address helps run, with up to four compare-and-set tries of each one's device list; the lists' bytes are not bounded here and the member stores are counted with the memberships. Priced with no device lists.",

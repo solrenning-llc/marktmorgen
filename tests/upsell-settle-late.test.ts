@@ -189,7 +189,7 @@ async function main(): Promise<void> {
         const from = emails.length;
         ahead = 5 * 60_000;
         await unwritten(state, how, job);
-        is(`${ends}, the write ${how}: still waiting, on the list, and nothing sent`, [...(await standing(session)), emails.length - from], ["pending", true, 0]);
+        is(`${ends}, the write ${how}: still waiting, on the list`, [...(await standing(session)), emails.length - from], ["pending", true, state === "paid" && how === "refused" ? 1 : 0]);
         ahead = 3 * 60 * 60_000;
         await job();
         is("the next look writes it down and hands over what was paid, once", [...(await standing(session)), emails.length - from], [state, false, state === "paid" ? 1 : 0]);
@@ -237,6 +237,22 @@ async function main(): Promise<void> {
         is("opened again: written down, and off the list", await standing(session), [state, false]);
       }
     }
+    // Written, with an answer that is not Redis's "OK": handed over all the same, and nobody looks at it again.
+    const landed = `cs_test_settlelate0000${(n += 1)}`;
+    ahead = 0;
+    nextCharge = "processing";
+    sessions[landed] = paidCheckout(landed, front, browser.fingerprint);
+    await take(landed, "kit001", "yes");
+    made[made.length - 1].status = "succeeded";
+    const from = emails.length;
+    ahead = 5 * 60_000;
+    redis.pipeline = async (list: (string | number)[][]) => {
+      const reply = await plain(list);
+      return list[0]?.[0] === "SET" && String(list[0][2]).startsWith('{"state":"paid"') ? [null] : reply;
+    };
+    await job();
+    redis.pipeline = plain;
+    is("written, and not said so: off the list, and the confirmation goes, once", [...(await standing(landed)), emails.length - from], ["paid", false, 1]);
     // Past the second day, a look whose write is refused is no answer: the offer is not let go on it.
     for (const [ends, state] of [["succeeded", "paid"], ["canceled", "failed"], ["nowhere", "failed"]] as const) {
       const late = `cs_test_settlelate0000${(n += 1)}`;

@@ -831,14 +831,14 @@ async function settleOne(
     if (meta?.parent !== session || (meta?.step ?? "") !== slot) return null;
     const id = typeof pi.id === "string" ? pi.id : record.pi;
     if (pi.status === "succeeded") {
-      // Off the job's watch only once it is written down (#4658). Not written, as far as is known, this look ends here,
-      // and the job looks again and hands the purchase over then.
-      if (!(await writeUpsell(session, slot, { ...record, pi: id, state: "paid" }))) return UNREAD;
-      await unwatchPending(store, session, slot);
+      // Off the job's watch only once it is written down (#4658); until then the job looks again.
+      const written = await writeUpsell(session, slot, { ...record, pi: id, state: "paid" });
+      if (written) await unwatchPending(store, session, slot);
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       if (target) await afterPaid(store, session, slot, target, pi, email);
       else await creditCharge(store, session, slot, pi);
+      if (!written) return UNREAD;
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
       if (!(await writeUpsell(session, slot, { ...record, pi: id, state: "failed" }))) return UNREAD;
       await unwatchPending(store, session, slot);

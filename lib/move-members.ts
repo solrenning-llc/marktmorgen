@@ -379,12 +379,12 @@ export async function noteKept(store: Store, email: string, productId: string, n
   const invite = parseInvite(raw);
   if (!invite || invite.kept || typeof raw !== "string") return;
   // Written only over the invitation as read (HASH_SWAP_IF, #4668): a person's erasure that deleted it while this
-  // waited (forgetInvitesPerson) leaves it deleted, never written back with their address and link. The reminder
-  // goes only when this marked it kept; an erased invitation's reminder went with it.
+  // waited (forgetInvitesPerson) leaves it deleted, never written back with their address and link. Its place in
+  // the reminders' line is left: when it is due, the job finds the invitation kept, sends nothing and takes it off
+  // (lib/imports.ts sendMoveReminders). Taken off here, in a second step, it could be a newer invitation's.
   const swapped = repliesFor(await redisPipeline([["EVAL", HASH_SWAP_IF, 1, invitesKey(store.statsId), field, raw, JSON.stringify({ ...invite, kept: Math.floor(now / 1000) })]]), 1);
   const wrote = swapped ? countOf(swapped[0]) : null;
   if (wrote !== 0 && wrote !== 1) throw new UnknownReplyError("marking a moved member's invitation kept");
-  if (wrote === 1) await redisPipeline([["ZREM", DUE_KEY, `${store.sid}|${field}`]]);
 }
 
 /** What a member's page and emails say about the payments: the first one here, and the price as it goes on. */

@@ -84,4 +84,5 @@ const rule = (selector: string, property: string) => {
 };
 is("its words keep 7:1 at rest, under the pointer and on the place the person is in", [contrast(rule("[data-studio-menu]", "color"), rule("[data-studio-menu]", "background")), ...[".sm-link:hover", ".sm-link[aria-current]"].map((of) => contrast(rule(of, "color"), rule(of, "background")))].every((ratio) => ratio >= 7), true);
 
+is("the two longest buttons of the studio take a second line beside the menu, with letters spaced out (1.4.12)", ["components/funnel-starter-gallery.tsx", "components/email-studio.tsx"].map((file) => readFileSync(file, "utf8").split("max-w-full whitespace-normal py-2 leading-snug").length - 1), [1, 1]);
 done();

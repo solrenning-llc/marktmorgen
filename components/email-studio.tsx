@@ -681,7 +681,7 @@ function ListCard({
         <form action="/api/store/leads" method="get" className="mt-4">
           <StoreField />
           <input type="hidden" name="who" value="agreed" />
-          <button type="submit" className="btn btn-secondary btn-sm">Download the people you can write to</button>
+          <button type="submit" className="btn btn-secondary btn-sm max-w-full whitespace-normal py-2 leading-snug">Download the people you can write to</button>
         </form>
       ) : null}
       {canImport ? (

@@ -389,9 +389,10 @@ async function main() {
       return { first, wait: out.wait, left: out.left };
     };
     const one = await press();
-    is("the first page is all of members not asked yet", [one.first.includes(SUB), one.wait, one.left], [false, REFUNDS_PER_REQUEST, 2]);
+    is("the first page is all of members not asked yet, and one asked before is said to wait", [one.first.includes(SUB), one.wait, one.left], [false, REFUNDS_PER_REQUEST + 1, 1]);
     const two = await press();
     is("the next one begins with the member past it, then the one asked longest ago", two.first.slice(0, 2), [other(REFUNDS_PER_REQUEST), SUB]);
+    is("and all of them are said to wait, with nobody left to press for", [two.wait, two.left], [REFUNDS_PER_REQUEST + 2, 0]);
     is("none is settled", (await unusedRows(run.shop, DAY)).length, REFUNDS_PER_REQUEST + 2);
   }
 

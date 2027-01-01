@@ -361,7 +361,7 @@ export function staysOpenLetter(input: { store: string; storeUrl: string; contac
 }
 
 /** In both letters below: a refund can go out in part, when an invoice was paid in more than one payment or when what is owed is in doubt (#4451). */
-const ABOUT_THE_REST = "If part of your refund was already sent to you, this email is about the rest. The amount above may include a part that is still on its way to you.";
+const ABOUT_THE_REST = "If part of your refund was already sent to you, this email is about the rest. Part of the amount above may still be on its way to you: a refund can take 5 to 10 business days to arrive. Check what arrived before you ask the store for the rest.";
 
 /**
  * The email to a member whose refund the store's balance did not cover. `amount` is the most still to give: the creator

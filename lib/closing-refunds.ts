@@ -434,7 +434,9 @@ export async function giveBackUnused(
       rows = rows.filter((r) => wanted.has(r.sub));
     }
     if (options.mark !== undefined && options.mark !== reviewMark(rows)) return "changed";
-    const out: Settled = { done: [], short: [], unmade: [], pending: 0, disputed: 0, none: 0, over: 0, failed: 0, wait: 0, partly: [], left: Math.max(0, rows.length - REFUNDS_PER_REQUEST), errors: [], answered: false };
+    const out: Settled = { done: [], short: [], unmade: [], pending: 0, disputed: 0, none: 0, over: 0, failed: 0, wait: 0, partly: [], left: 0, errors: [], answered: false };
+    // Past this page: one an earlier press left for the closing day is waiting, and no press is needed for it.
+    for (const row of rows.slice(REFUNDS_PER_REQUEST)) out[row.paid.w && !options.final ? "wait" : "left"] += 1;
     rows = rows.slice(0, REFUNDS_PER_REQUEST);
     if (!rows.length) return out;
     let funds: Map<string, number>;

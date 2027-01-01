@@ -24,7 +24,7 @@ const sum = (rows: Money[]) => {
 };
 
 function refusal(code: unknown): string {
-  if (code === "changed") return "Something changed at Stripe since this page was drawn, so nothing was refunded. Reload the page to see the amounts as they are now.";
+  if (code === "changed") return "Something changed since this page was drawn, so nothing was refunded. Reload the page to see the amounts as they are now.";
   if (code === "busy") return "Refunds for this store are already being made. Wait a minute, then reload the page.";
   if (code === "not_closing") return "Your store is no longer closing, so nothing was refunded.";
   if (code === "signed_out") return "Sign in again, then come back to this page. Nothing was refunded.";

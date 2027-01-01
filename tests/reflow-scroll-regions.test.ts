@@ -43,7 +43,7 @@ async function main() {
   is("both wrap their words", buttons.map((b) => b.includes("btn-wrap")), [true, true]);
   const css = readFileSync("app/globals.css", "utf8");
   const wrap = css.match(/\n\.btn-wrap\s*\{([^}]*)\}/)?.[1] ?? "";
-  is(".btn-wrap lets the text wrap inside the button", [/white-space:\s*normal/.test(wrap), /max-width:\s*100%/.test(wrap)], [true, true]);
+  is(".btn-wrap lets the text wrap inside the button", [/white-space:\s*normal/.test(wrap), /max-width:\s*100%/.test(wrap), /overflow-wrap:\s*anywhere/.test(wrap)], [true, true, true]);
 
   part("The leaderboard's rule for points stays under 80 characters a line");
   const board = readFileSync("app/[handle]/community/leaderboard/page.tsx", "utf8");

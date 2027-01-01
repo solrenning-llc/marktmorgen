@@ -685,7 +685,7 @@ export const FAMILIES: Record<string, Family> = {
   // key, its token and what Redis adds to one, inside KEY (tests/discord-check-after-erasure.test.ts).
   "nl:dc:mlock:@lib/discord-access.ts": {
     what: "One join, check or deletion at a time of a buyer and of each Discord account of theirs, six minutes at the most",
-    parts: [per("request", 1, 3 * KEY, "A join's at the most: the buyer, this account and the one brought in before."), capped(DISCORD_DUE_PER_RUN * KEY, "One run's checks, every one of this store's people.", src("lib/discord-store.ts", "DISCORD_DUE_PER_RUN"))],
+    parts: [per("request", 1, 3 * KEY, "A join's at the most: the buyer, this account and the one brought in before."), per("studio", 1, 2 * KEY, "A deletion's at the most, which takes a studio request at the least: the person, whoever they are, and their account."), capped(DISCORD_DUE_PER_RUN * KEY, "One run's checks, every one of this store's people.", src("lib/discord-store.ts", "DISCORD_DUE_PER_RUN"))],
   },
   "nl:dc:prod:@lib/discord-store.ts": { what: "The roles a product gives: counted with its product (PRODUCT_SIDE_BYTES)", room: ["lib/store.ts"] },
   "nl:dc:srv:@lib/discord-store.ts": { what: "The creator's server", parts: [capped(2 * KB, "One a store.")] },

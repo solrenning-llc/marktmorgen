@@ -169,6 +169,20 @@ async function keepJoined(store: Store, room: string, serverId: string, userId: 
   return server ? "failed" : "off";
 }
 
+/**
+ * Takes back roles just given to an account whose row was not written, or not known to be: those that the row there now
+ * does not name, since no check, deletion or later join would ever take them. Answers the ones that Discord kept. A row
+ * that cannot be read throws, with nothing taken.
+ */
+async function takeUnwritten(room: string, serverId: string, userId: string, roles: string[]): Promise<string[]> {
+  const there = await readMember(room, userId);
+  const kept: string[] = [];
+  for (const role of roles.filter((one) => !there?.r.includes(one))) {
+    if ((await takeRole(serverId, userId, role, "Marktmorgen: access ended")) === "failed") kept.push(role);
+  }
+  return kept;
+}
+
 /** Whether a member's row is this address's: the last buyer to join with a Discord account has its row. */
 const isOf = (member: Member | null, email: string): boolean => normaliseEmail(member?.e ?? "") === normaliseEmail(email);
 
@@ -229,7 +243,22 @@ async function placeMember(input: {
   }
   const at = Math.floor((input.now ?? Date.now()) / 1000);
   // A role no longer held whose take failed stays in `r`, as checkMember keeps it, so the next check takes it back.
-  const left = await keepJoined(store, room, server.id, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
+  const row: Member = { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at };
+  let left: Awaited<ReturnType<typeof keepJoined>>;
+  try {
+    left = await keepJoined(store, room, server.id, user.id, row, input.now);
+  } catch (error) {
+    // Not known to be written: what was given goes back before the buyer and their account are let go, so a deletion
+    // waiting for them has nothing left to find. A role that Discord keeps is written once more, for it to find.
+    console.error(`a Discord join's record was not written (store ${sid})`, error);
+    try {
+      const stays = await takeUnwritten(room, server.id, user.id, given);
+      if (stays.length) await keepJoined(store, room, server.id, user.id, { ...row, r: given.filter((role) => stays.includes(role) || mine?.r.includes(role)) }, input.now);
+    } catch (again) {
+      console.error(`roles given in that Discord join may have no record left: up to ${given.length} (store ${sid})`, again);
+    }
+    return { ok: false, reason: "failed" };
+  }
   if (left !== "kept") return { ok: false, reason: left };
   // Somebody else's account until now: their address no longer leads to it. Left there, their deletion drops it.
   if (mine && !isOf(mine, email)) await forgetMember(room, sid, user.id, mine.e, true).catch((error) => console.error("a Discord account's earlier address was not forgotten", error));
@@ -351,10 +380,7 @@ async function checkHeld(store: Store, room: string, sid: string, userId: string
     const added = diff.add.filter((role) => given.includes(role));
     if (added.length) {
       try {
-        const there = await readMember(room, userId);
-        for (const role of added.filter((one) => !there?.r.includes(one))) {
-          if ((await takeRole(server.id, userId, role, "Marktmorgen: access ended")) === "failed") console.error(`a Discord role given while its member was deleted or joined again could not be taken back (store ${sid})`);
-        }
+        for (const role of await takeUnwritten(room, server.id, userId, added)) console.error(`a Discord role given while its member was deleted or joined again could not be taken back (store ${sid})`);
       } catch (error) {
         // Never thrown on: the check is over, with nobody left to check again.
         console.error(`a Discord role given while its member was deleted or joined again was not checked (store ${sid})`, error);

@@ -11,7 +11,8 @@
 import { emailKey, storeKey } from "@/lib/learn";
 import * as access from "@/lib/discord-access";
 import { checkMember, forgetDiscordPerson, joinServer, sweepDiscord } from "@/lib/discord-access";
-import { forgetServer } from "@/lib/discord-store";
+import { DISCORD_DUE_PER_RUN, forgetServer } from "@/lib/discord-store";
+import { ORDER_KEY_BYTES } from "@/lib/order-data";
 import { MAX_DISCORD_PRODUCTS } from "@/lib/discord-rules";
 import { erasePerson } from "@/lib/person-erasure";
 import { addProduct } from "@/lib/store";
@@ -24,6 +25,7 @@ import { OWNER, makeWorld } from "./erasure-world";
 import { RELEASE } from "@/lib/redis-lock";
 import { done, is, part } from "./check";
 import { DISCORD_CHECK_COMMANDS } from "./plan-cost-registry";
+import { FAMILIES, type Part } from "./store-data-registry";
 
 /** Every role given (PUT) or taken back (DELETE), and what happens while one is being given. */
 const roles: string[] = [];
@@ -227,6 +229,47 @@ async function main(): Promise<void> {
   const unsure = await join().finally(() => { redis.pipeline = original as typeof redis.pipeline; });
   is("the answer to the write that kept them is lost: to try again, and a deletion finds them", [unsure.ok, await erase(), await kept(), roles], [false, [], NONE, [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
 
+  part("a role given by a join whose record does not reach the store goes back, while the deletion waits");
+  /** The join with its record's first `fails` writes never made, and the person deleted while the role is given. */
+  const unkept = async (fails: number, refuses = false) => {
+    await nobody();
+    if (refuses) refused = ROLE;
+    let left = fails;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (left && commands.some((c) => c[0] === "EVAL" && c.includes(memberKey) && c.includes("HSET"))) {
+        left -= 1;
+        throw new Error("synthetic: it never got there");
+      }
+      return original(commands);
+    }) as typeof redis.pipeline;
+    whileGiven = async () => { whileGiven = null; after = erase(); };
+    try { return [await join(), await after, await kept(), [...roles]]; } finally { redis.pipeline = original as typeof redis.pipeline; refused = ""; }
+  };
+  const retry = { ok: false, reason: "failed" };
+  is("they are asked to try again, and the deletion finds nothing of theirs", await unkept(1), [retry, [], NONE, [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
+  is("Discord does not take it back: it is written then, and the deletion says so to the creator", await unkept(1, true), [retry, ["discord-roles"], NONE, [`PUT ${ROLE}`, `DELETE ${ROLE}`, `DELETE ${ROLE}`]]);
+  is("nor can that be written: to try again all the same", (await unkept(2, true))[0], retry);
+  await there();
+  redis.pipeline = (async (commands: Command[]) => {
+    if (commands.some((c) => c[0] === "EVAL" && c.includes(memberKey) && c.includes("HSET"))) throw new Error("synthetic: it never got there");
+    return original(commands);
+  }) as typeof redis.pipeline;
+  const back = await join().finally(() => { redis.pipeline = original as typeof redis.pipeline; });
+  is("a role that the record already names stays theirs", [back, roles, (await kept()).member], [retry, [`PUT ${ROLE}`], true]);
+  const BESIDE = "423456789012345678";
+  await there();
+  await original([["HSET", `nl:dc:prod:${room}`, productId, JSON.stringify([ROLE, BESIDE])]]);
+  refused = BESIDE;
+  let once = true;
+  redis.pipeline = (async (commands: Command[]) => {
+    if (once && commands.some((c) => c[0] === "EVAL" && c.includes(memberKey) && c.includes("HSET"))) { once = false; throw new Error("synthetic: it never got there"); }
+    return original(commands);
+  }) as typeof redis.pipeline;
+  await join().finally(() => { redis.pipeline = original as typeof redis.pipeline; refused = ""; });
+  const written = JSON.parse(String((await original([["HGET", memberKey, USER]]))[0])) as { r: string[] };
+  is("beside one that Discord keeps: both are written", [written.r, roles], [[ROLE, BESIDE], [`PUT ${ROLE}`, `PUT ${BESIDE}`, `DELETE ${BESIDE}`]]);
+  await original([["HSET", `nl:dc:prod:${room}`, productId, JSON.stringify([ROLE])]]);
+
   part("a join that brings in another account holds the earlier one too");
   const OTHER = "523456789012345678";
   // The earlier account's role is taken back inside the join; a check of it asked for then is told to come later.
@@ -298,15 +341,20 @@ async function main(): Promise<void> {
     try { await work(); } finally { redis.pipeline = original as typeof redis.pipeline; }
     const left = (await original([...locks.keys()].map((key) => ["EXISTS", key]))).filter((there) => there === 1).length;
     await original([["DEL", ...locks.keys()]]);
-    return { left, named: [...locks.keys()].some((key) => key.includes(USER) || key.includes(OTHER) || key.includes(EMAIL)), fits: [...locks.values()].every((bytes) => bytes + 96 <= 256) };
+    return { left, named: [...locks.keys()].some((key) => key.includes(USER) || key.includes(OTHER) || key.includes(EMAIL)), bytes: [...locks.values()].reduce((sum, bytes) => sum + bytes + ORDER_KEY_BYTES, 0) };
   };
+  const parts = (FAMILIES["nl:dc:mlock:@lib/discord-access.ts"] as { parts: Part[] }).parts;
+  const [joins, deletions, checks] = parts.map((one) => ("capped" in one ? one.capped("creator") : "per" in one ? one.bytes : 0));
+  const counted = async (most: number, work: () => Promise<unknown>) => { const { bytes, ...rest } = await unreleased(work); return { ...rest, fits: bytes <= most }; };
   await ready();
-  is("a deletion's: two", await unreleased(async () => is("it says that it is done", (await erasePerson(store, EMAIL, { kind: "person" })).ok, true)), { left: 2, named: false, fits: true });
+  is("a deletion's: two", await counted(deletions, async () => is("it says that it is done", (await erasePerson(store, EMAIL, { kind: "person" })).ok, true)), { left: 2, named: false, fits: true });
   await ready();
-  is("a check's: one", await unreleased(() => checkMember(store.sid, USER)), { left: 1, named: false, fits: true });
+  is("a check's: one", await counted(checks / DISCORD_DUE_PER_RUN, () => checkMember(store.sid, USER)), { left: 1, named: false, fits: true });
   await ready();
-  is("a join's that brings in another account: three", await unreleased(async () => is("it is done", (await joinServer({ store, email: EMAIL, accessToken: "t", user: { id: OTHER, name: "other" } })).ok, true)), { left: 3, named: false, fits: true });
+  is("a join's that brings in another account: three", await counted(joins, async () => is("it is done", (await joinServer({ store, email: EMAIL, accessToken: "t", user: { id: OTHER, name: "other" } })).ok, true)), { left: 3, named: false, fits: true });
   await original([["HDEL", memberKey, OTHER]]);
+  await nobody();
+  is("the deletion of somebody who never joined: one", await counted(deletions, erase), { left: 1, named: false, fits: true });
 
   part("what one check bills, as the cost registry says (DISCORD_DUE_PER_RUN)");
   /** With `products` that give the role, each answer kept; `linked`, whether their address and their place in the line are there. */

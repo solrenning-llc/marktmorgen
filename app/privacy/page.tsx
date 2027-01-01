@@ -32,7 +32,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="December 31, 2026">
+    <LegalPage title="Privacy Policy" lastUpdated="January 1, 2027">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -784,7 +784,10 @@ export default function PrivacyPage() {
           three years after your last purchase. When you ask for your library,
           we email a link that opens it for 24 hours, only if that address
           bought something, and the page says the same either way. The
-          creators do not see it.
+          creators do not see it. In the same way we note which stores&apos;
+          lists you joined, and a store that deleted only part of what it kept
+          about you, until the rest is deleted. That note is only for finding
+          you when you ask to be deleted, and it ends after about three years.
         </p>
         <p id="affiliate-page">
           <strong className="text-black">Your affiliate programs.</strong> So
@@ -2401,9 +2404,8 @@ export default function PrivacyPage() {
           </p>
           <p>
             What is kept, and why: a one-way fingerprint of your address, under
-            that store, so it never emails you again, no import brings you
-            back, and you can ask us for your deletion there again (only you can
-            lift it, by joining that store&apos;s list again yourself);
+            that store, so it never emails you again and no import brings you
+            back, which only you can lift by joining its list again yourself;
             a one-way mark of you under that store, so none of its companies
             (the businesses the creator keeps notes on) takes you again, kept
             401 days or until you join its list again yourself;

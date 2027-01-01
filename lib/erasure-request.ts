@@ -6,9 +6,7 @@
  * that address is known there — on its list, as a buyer, or as having joined
  * it — a link is emailed to it; the page says the same whether or not it is,
  * so the form cannot be used to learn who buys from whom, and nothing is
- * sent to an address the stores do not know. A store that deleted it once
- * knows it by the fingerprint it keeps, so they can ask again when that
- * deletion did not finish (#4601). The link works for an hour and
+ * sent to an address the stores do not know. The link works for an hour and
  * opens a page that says what will be deleted and what is kept; pressing
  * the button there deletes them (lib/person-erasure.ts), and each store's
  * owner is told it was done. Nobody is asked to approve it.
@@ -41,8 +39,6 @@ import { storeForIdExactly } from "@/lib/store-exact";
 import { leadsKey } from "@/lib/contacts";
 import { storesKnownFor } from "@/lib/buyer-library";
 import { erasePerson } from "@/lib/person-erasure";
-import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
-import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { allowanceWindow } from "@/lib/allowance-window";
 import { allowancesUsedStrict } from "@/lib/store-allowance";
 import { allowanceFor, askedCeiling } from "@/lib/store-allowance-rules";
@@ -93,19 +89,12 @@ export const nextWholeDay = (ms: number) => Math.ceil(ms / DAY_MS) * DAY_MS;
 
 const sooner = (a: number, b: number) => (a && b ? Math.min(a, b) : a || b);
 
-/**
- * Whether this store holds the address: on its list, as a buyer or a joiner it noted, or by the fingerprint it keeps of
- * one it was asked to delete. A deletion that could not finish has already taken the first three, and what it left
- * stayed for good: they asked again and no link came (#4601). The fingerprint does not say whether that deletion
- * finished, so one that did is emailed a link too when they ask: it finds nothing more to delete.
- */
+/** Whether this store holds the address: on its list, or as a buyer or a joiner it noted. */
 async function knows(store: Store, email: string, known: Set<string>): Promise<boolean> {
   if (store.sid && known.has(store.sid)) return true;
   if (!store.listId) return false;
-  const replies = repliesFor(await redisPipeline([["HEXISTS", leadsKey(store.listId), email], ["HEXISTS", suppressedKey(store.listId), suppressionPrint(store.listId, email)]]), 2);
-  // An answer that does not read is never "not known": it goes to the log (afterAnswer), as any other failure here.
-  if (!replies || replies.some((reply) => reply !== 0 && reply !== 1)) throw new UnknownReplyError("whether a store knows an address");
-  return replies.includes(1);
+  const [held] = await redisPipeline([["HEXISTS", leadsKey(store.listId), email]]);
+  return Number(held) === 1;
 }
 
 /** The same, as the status alone. */

@@ -102,6 +102,7 @@ import { forgetReviewsPerson } from "@/lib/reviews";
 import { dropReviewQuotes, keepStoreQuotes } from "@/lib/store-quotes";
 import { forgetVoicePerson } from "@/lib/customer-voice";
 import { forgetLibraryPerson } from "@/lib/buyer-library";
+import { joinedCommands } from "@/lib/joined-stores";
 import { forgetNoted } from "@/lib/erasure-index";
 import { forgetRequestsPerson } from "@/lib/payment-request-store";
 import { forgetAgreementsPerson } from "@/lib/agreement-store";
@@ -124,7 +125,8 @@ export type ErasureNote = "discord-roles" | "email-platform";
 /**
  * Every eraser, in the order they run. The list's own row goes last, after
  * the modules that read it to find what they keep (the key of a person's
- * links, their place in a sequence).
+ * links, their place in a sequence). One waits for all the rest, and runs only
+ * when nothing is left (LAST).
  */
 export const ERASERS: Eraser[] = [
   { module: "lib/order-confirmation-outbox.ts", run: (s) => forgetOrderConfirmationMail(s.statsId, s.email) },
@@ -238,6 +240,9 @@ export const ERASERS: Eraser[] = [
   { module: "lib/erasure-index.ts", run: (s) => forgetNoted(s.statsId, s.email) },
   { module: "lib/contacts.ts", after: ["lib/mail-clicks.ts"], run: (s) => forgetContactPerson(s.listId, s.email, s.store) },
 ];
+
+/** Which stores know an address: how the person is found when they ask for a link again (lib/erasure-request.ts). */
+const LAST = "lib/buyer-library.ts";
 
 export type ErasureResult =
   | { ok: true; parts: ErasedPart[]; records: number; notes: ErasureNote[] }
@@ -403,7 +408,7 @@ export async function erasePerson(
   const files: string[] = [];
   const notes = new Set<ErasureNote>();
   for (const eraser of ERASERS) {
-    if (eraser.only && eraser.only !== by.kind) continue;
+    if ((eraser.only && eraser.only !== by.kind) || eraser.module === LAST) continue;
     if (eraser.after?.some((module) => failed.includes(module))) {
       failed.push(eraser.module);
       continue;
@@ -449,6 +454,18 @@ export async function erasePerson(
       const gone = await redisPipeline([["SREM", pendingKey, ...unique]]).then((replies) => repliesFor(replies, 1), () => null);
       const count = gone ? countOf(gone[0]) : null;
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
+    }
+  }
+  // With a part left, the store stays noted for the person, also one who was only on its list, so that they are emailed
+  // another link when they ask (#4601): the list's row, the other way to find them, is gone by now.
+  if (failed.length) {
+    await redisPipeline(joinedCommands(scope.sid, email)).catch((error) => console.error("noting the store of an unfinished deletion failed", error));
+  } else {
+    try {
+      parts.push({ module: LAST, records: await forgetLibraryPerson(scope.sid, email) });
+    } catch (error) {
+      console.error(`deleting a person: ${LAST} could not finish`, error);
+      failed.push(LAST);
     }
   }
   const records = parts.reduce((sum, p) => sum + p.records, 0);

@@ -3,8 +3,7 @@
  *
  * A deletion link is emailed only for a store that knows the address. A deletion that could not finish had already taken
  * the person's row on the list and the store in their library, so once the link's hour ran out they asked again, no link
- * came, and what was left stayed for good. Now the store knows an address by the fingerprint that it keeps of one that it
- * was asked to delete.
+ * came, and what was left stayed for good. Now which stores know them is deleted last, once nothing else is left.
  *
  * On the in-memory Redis, with the real form, link and deletion; one Redis request of the deletion fails.
  */
@@ -15,7 +14,6 @@ import { importContacts, leadsKey } from "@/lib/contacts";
 import { fileContact } from "@/lib/inbox";
 import { confirmErasure, requestErasureLink } from "@/lib/erasure-request";
 import { erasePerson } from "@/lib/person-erasure";
-import { suppressedKey } from "@/lib/suppression";
 import { paidPeriod } from "./billing-period-fixture";
 import { afterEnded } from "./erasure-timing-after-world";
 import { advance, store as redis } from "./redis-stub";
@@ -38,14 +36,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 type Which = (command: (string | number)[]) => boolean;
 /** The Redis request that fails, while it is set: any that holds a command it names. */
 let fails: Which | null = null;
-/** The command whose answer comes back as another one, a text if none is said, while it is set. */
-let bends: Which | null = null;
-let bentTo: unknown = "1";
 const answer = redis.pipeline.bind(redis);
 redis.pipeline = async (commands: (string | number)[][]) => {
   if (fails && commands.some(fails)) throw new Error("synthetic Redis timeout");
-  const replies = await answer(commands);
-  return bends ? replies.map((reply, i) => (bends?.(commands[i]) ? bentTo : reply)) : replies;
+  return answer(commands);
 };
 const quiet = console.error;
 
@@ -104,11 +98,11 @@ async function main(): Promise<void> {
   const HOUR = 3_600_000;
   const wrote = async (email: string) => is(`${email} wrote to the store`, [await fileContact({ store, email, name: "A person", text: "Where is my order?" }), (await inbox(email)) > 0], [true, true]);
   /** One press that leaves the inbox behind. */
-  const stops = async (token: string, email: string) => {
-    fails = inboxDelete;
+  const stops = async (token: string, email: string, also: Which = () => false) => {
+    fails = (command) => inboxDelete(command) || also(command);
     is(`${email}: the deletion is not finished`, [Boolean(token), (await confirmErasure(token)).state, (await inbox(email)) > 0], [true, "more", true]);
     fails = null;
-    is(`${email}: neither the list nor the library knows them any more`, [await onList(store, email), await inLibrary(store, email)], [false, false]);
+    is(`${email}: off the list, and the store still noted for them`, [await onList(store, email), await inLibrary(store, email)], [false, true]);
   };
 
   part("On the list: the link's hour is over, and they ask the store again");
@@ -118,7 +112,7 @@ async function main(): Promise<void> {
   await stops(await ask(dana, HANDLE), dana);
   advance(HOUR + 1_000);
   const second = await ask(dana, HANDLE);
-  is("a new link is emailed, and finishes it", [Boolean(second), (await confirmErasure(second)).state, await inbox(dana)], [true, "done", 0]);
+  is("a new link is emailed, and finishes it", [Boolean(second), (await confirmErasure(second)).state, await inbox(dana), await inLibrary(store, dana)], [true, "done", 0, false]);
 
   part("A buyer, stopped twice: each new link is another try, and the earlier one ends with its hour");
   const bea = "bea@example.com";
@@ -128,7 +122,8 @@ async function main(): Promise<void> {
   await stops(first, bea);
   advance(HOUR + 1_000);
   is("the link's hour is over", (await confirmErasure(first)).state, "gone");
-  await stops(await ask(bea, HANDLE), bea);
+  const noting: Which = (command) => command[0] === "SADD" && String(command[1]).startsWith("nl:lib:joined:");
+  await stops(await ask(bea), bea, noting);   // asked for every store; the note fails too, and the purchase still finds them
   advance(HOUR + 1_000);
   const third = await ask(bea, HANDLE);
   is("the third finishes it", [Boolean(third), (await confirmErasure(third)).state, await inbox(bea)], [true, "done", 0]);
@@ -145,25 +140,20 @@ async function main(): Promise<void> {
 
   part("Who is emailed");
   is("somebody the store never knew: nobody", await ask("stranger@example.com", HANDLE), "");
-  const after = await ask(eve, HANDLE);
-  is("somebody it deleted who asks again: a link, which finds nothing more", [Boolean(after), (await confirmErasure(after)).state], [true, "done"]);
-  const gail = "gail@example.com";
-  await joinList(store, gail);
-  for (const [what, key] of [["list", leadsKey(store.listId as string)], ["fingerprints", suppressedKey(store.listId as string)]] as const) {
-    for (const odd of [null, "1", 2]) {
-      bends = (command) => command[0] === "HEXISTS" && command[1] === key;
-      bentTo = odd;
-      let logged = 0;
-      console.error = () => void (logged += 1);
-      is(`the answer about its ${what} does not read (${JSON.stringify(odd)}): no email on a guess, and it is logged`, [await ask(`gail${what}${String(odd)}@example.com`, HANDLE), logged], ["", 1]);
-      console.error = () => {};
-      bends = null;
-    }
-  }
-  is("control: on the list, a link", Boolean(await ask(gail, HANDLE)), true);
+  is("somebody it deleted who asks again: nobody, from the store's page and for every store", [await ask(eve, HANDLE), await ask(eve)], ["", ""]);
   const hugo = "hugo@example.com";
   await importContacts(store.listId as string, [hugo], store);
   is("control: on the list only, put there by the creator, a link", [await inLibrary(store, hugo), Boolean(await ask(hugo, HANDLE))], [false, true]);
+
+  part("Which stores know them cannot be deleted: not finished, and they can ask again");
+  const ivy = "ivy@example.com";
+  await rememberBuyers(store.sid as string, [ivy]);
+  fails = (command) => command[0] === "SREM" && String(command[1]).startsWith("nl:lib:");
+  const ivys = await ask(ivy, HANDLE);
+  is("it is said as not finished", (await confirmErasure(ivys)).state, "more");
+  fails = null;
+  const again = await ask(ivy, HANDLE);
+  is("and the next link finishes it", [Boolean(again), (await confirmErasure(again)).state, await inLibrary(store, ivy)], [true, "done", false]);
 
   console.error = quiet;
   done();

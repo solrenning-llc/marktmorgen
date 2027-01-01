@@ -1758,7 +1758,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   }
   // Whatever fails before the emails are handed to the service puts the same addresses back and throws, the step left
   // as it was, so none is off the line with its email not sent and not counted (#6339). A smaller hold saved on the way
-  // is saved as it was before, only while the import is still the one that save wrote. Once the service was asked they
+  // is then saved as it was before, only while the import is still the one that save wrote. Once the service was asked they
   // may have gone, and never go back.
   const held = job.held?.n;
   const send = { asked: false, saved: "", back: false };

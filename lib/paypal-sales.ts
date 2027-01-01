@@ -43,6 +43,7 @@
  * lib/paypal-delivery.ts).
  */
 import { CONSENT_META, type DigitalConsent, consentMetaValue, deliversDigitally, validConsent } from "@/lib/digital-consent";
+import { MAX_BUNDLE_ITEMS } from "@/lib/bundle-rules";
 import { consentEmailLines } from "@/lib/digital-consent-email";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { fairOff } from "@/lib/fair-price";
@@ -698,7 +699,7 @@ type Opened = {
   via?: { aff: string; rate: number };
   off?: number;
   sale?: number;
-  /** A bundle's products as they were offered (#4351): what the buyer paid for, whatever the bundle holds later. Absent on any other product, and on orders opened before it was kept. */
+  /** A bundle's products as the page offered them (#4351): what the buyer paid for, whatever the bundle holds later. Absent on any other product, and on orders opened before it was kept. */
   b?: string[];
 };
 
@@ -708,6 +709,8 @@ export type OrderExtras = {
   via?: { aff: string; rate: number } | null;
   /** The buyer's yes to start access at once (lib/digital-consent.ts): everything PayPal sells here is handed over digitally, so it is needed. */
   digitalConsent?: DigitalConsent | null;
+  /** A bundle's products that can be handed over now (lib/bundle-rules.ts deliverableItems): all that the page offers. */
+  inside?: string[];
 };
 
 const META_KEY = /^[a-z_]{1,40}$/;
@@ -760,7 +763,7 @@ export async function openOrder(store: Store, product: Listing, origin: string, 
       // The yes first, so the cap on kept fields can never leave it out.
       meta: cleanMeta(digital && extras.digitalConsent ? { [CONSENT_META]: consentMetaValue(extras.digitalConsent, "digital"), ...fairNote, ...extras.meta } : { ...fairNote, ...extras.meta }),
       ...(extras.via && /^[a-z0-9]{12}$/.test(extras.via.aff) ? { via: { aff: extras.via.aff, rate: Math.max(0, Math.min(100, Number(extras.via.rate) || 0)) } } : {}),
-      ...(product.bundle?.length ? { b: product.bundle } : {}),
+      ...(product.bundle?.length ? { b: extras.inside ?? product.bundle } : {}),
       ...(salePercent > 0 ? { off: Math.max(0, product.priceCents - cents), sale: salePercent } : fairPercent > 0 ? { off: Math.max(0, product.priceCents - cents) } : {}),
     };
     await redisPipeline([["SET", orderKey(order), JSON.stringify(opened), "EX", PAYPAL_OPEN_ORDER_SECONDS]]);
@@ -796,14 +799,16 @@ export type Paid = {
   b?: string[];
 };
 /**
- * The products inside what a PayPal order bought: every one its bundle held when the order was opened. (A card checkout
- * writes them on its session too, less any that had nothing to hand over: lib/store-checkout.ts.) An order opened before
- * they were kept has the bundle as it is now; null for a product that is no bundle.
+ * The products inside what a PayPal order bought: those its bundle offered when the order was opened, as a card checkout
+ * writes on its session. An order opened before they were kept has the bundle as it is now; null for a product that is
+ * no bundle.
  */
 export function insideOrder(paid: Pick<Paid, "b">, product: Pick<Listing, "bundle">): string[] | null {
-  const items = Array.isArray(paid.b) ? paid.b : (product.bundle ?? []);
+  const items = paid.b ?? product.bundle ?? [];
   return items.length ? items : null;
 }
+/** Whether a kept record's products inside read: absent, or a list as an order is opened with. Anything else is unknown, never an order from before they were kept. */
+const insideReads = (b: unknown) => b === undefined || (Array.isArray(b) && b.length > 0 && b.length <= MAX_BUNDLE_ITEMS && b.every((id) => typeof id === "string" && PAID_PRODUCT_ID.test(id)));
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
   /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). */
@@ -894,7 +899,8 @@ function paidFrom(raw: unknown, order: string): Paid | null | "unknown" {
     !r.store ||
     !Number.isSafeInteger(r.cents) ||
     (r.cents as number) < 0 ||
-    !matches("currency", /^[A-Za-z]{3}$/)
+    !matches("currency", /^[A-Za-z]{3}$/) ||
+    !insideReads(r.b)
   ) {
     return "unknown";
   }
@@ -951,7 +957,7 @@ function openedFrom(raw: unknown): Opened | null | "unknown" {
   if (typeof raw !== "string") return "unknown";
   try {
     const opened = JSON.parse(raw) as Opened | null;
-    return opened && typeof opened === "object" && typeof opened.s === "string" ? opened : "unknown";
+    return opened && typeof opened === "object" && typeof opened.s === "string" && insideReads(opened.b) ? opened : "unknown";
   } catch {
     return "unknown";
   }

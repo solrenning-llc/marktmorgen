@@ -6,16 +6,21 @@
  * session; now a PayPal order keeps them too, and the purchase, the courses, the webhook event and a deleted person's
  * take-back all read them. Synthetic only: PayPal is a stand-in for fetch, Redis is lib/redis-memory.ts.
  */
-import { TEST_CONSENT } from "./digital-consent-fixture";
+import { NextRequest } from "next/server";
+import { POST as payPayPal } from "@/app/api/store/paypal/checkout/route";
+import { TEST_CONSENT, withConsent } from "./digital-consent-fixture";
+import { MAX_BUNDLE_ITEMS } from "@/lib/bundle-rules";
 import { readListing } from "@/lib/catalog";
 import { editCourse, emptyCourse, saveCourse } from "@/lib/course";
 import { importedKey } from "@/lib/imported-purchases";
 import { emailKey, storeKey } from "@/lib/learn";
 import { handOverPayPal } from "@/lib/paypal-delivery";
-import { type Paid, captureOrder, openOrder } from "@/lib/paypal-sales";
+import { type Paid, captureOrder, openOrder, paidKey, readPaidExact } from "@/lib/paypal-sales";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setPayPalSeller, setProductBundle, setProductCourse, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
 import { ownErasureField, suppressedKey } from "@/lib/suppression";
 import { addEndpoint, recentMessages, setSendHooksForTests } from "@/lib/webhooks";
+import { channelCookieName, nextChannelCookie } from "@/lib/visit-channel";
+import { FAMILIES } from "./store-data-registry";
 import { paidPeriod } from "./billing-period-fixture";
 import { ROOM } from "./data-room";
 import { done, is, part } from "./check";
@@ -76,6 +81,7 @@ async function main(): Promise<void> {
   await setSubscription(OWNER, { customerId: "cus_PayPalBundle1", subscriptionId: "sub_PayPalBundle1", active: true, period: paidPeriod() });
   await setPayPalSeller(OWNER, SELLER);
   const [a, b, c] = [await product("Guide", false), await product("Bread course", true), await product("Cake course", true)];
+  const d = await product("Notes", false);
   const added = await addProduct(OWNER, "The pack", "", "49", null);
   if (!added.ok) throw new Error("no pack");
   const pack = added.product.id;
@@ -132,6 +138,68 @@ async function main(): Promise<void> {
   await redis.pipeline([["HSET", suppressedKey(listId), ownErasureField(listId, "erased@example.com"), String(erased.at)]]);
   await handOverPayPal(await fresh(), erased);
   is("after it, in none, with no purchase", [await courses("erased@example.com"), await granted("erased@example.com")], [[], "none"]);
+
+  /** Presses the page's own button, as a browser sends it, with everything the visit may carry at its longest. */
+  const press = async (email: string, id: string): Promise<string> => {
+    payer = email;
+    const store = await fresh();
+    const long = (letter: string) => letter.repeat(80);
+    const earlier = nextChannelCookie(undefined, { source: long("f").slice(0, 60), medium: "", campaign: "" }, Date.now() / 1000);
+    await payPayPal(new NextRequest("https://marktmorgen.com/api/store/paypal/checkout", {
+      method: "POST",
+      headers: {
+        host: "marktmorgen.com",
+        origin: "https://marktmorgen.com",
+        "content-type": "application/x-www-form-urlencoded",
+        "x-vercel-ip-country": "US",
+        cookie: `${channelCookieName(store.handle)}=${earlier}`,
+        referer: `https://marktmorgen.com/@${store.handle}/p/${id}?utm_source=${long("s")}&utm_medium=${long("m")}&utm_campaign=${long("c")}&utm_content=${long("t")}`,
+      },
+      body: withConsent(new URLSearchParams({ handle: store.handle, product: id, billing_country: "US" })).toString(),
+    })).catch((error) => {
+      // Outside Next's request scope, the visit's count that the route leaves for after its answer throws; the order is open by then.
+      if (!/outside a request scope/.test(String(error))) throw error;
+    });
+    return `5O190127TN36473${String(made).padStart(2, "0")}`;
+  };
+  const record = async (key: string) => String((await redis.pipeline([["GET", key]]))[0]);
+
+  part("A product that the page left out is not handed over, though it is whole again later");
+  await hold([a, b, d]);
+  await setProductLink(OWNER, d, "");
+  const offered = await press("offered@example.com", pack);
+  await setProductLink(OWNER, d, "https://example.com/notes");
+  const bought = await captureOrder(await fresh(), offered);
+  if (bought.ok) await handOverPayPal(await fresh(), bought.paid);
+  is("the buyer has the two offered", [bought.ok, await granted("offered@example.com")], [true, [a, b]]);
+
+  part("Products that do not read are unknown, never an order from before they were kept");
+  await hold([a, b]);
+  for (const [what, kept] of [["text", "damaged"], ["null", null], ["empty", []], ["a number among them", [a, 7]], ["no id", [a, "a b"]], ["too many", Array.from({ length: 21 }, (_, i) => `id${i}`)]] as const) {
+    const order = await press("damaged@example.com", pack);
+    const opened = JSON.parse(await record(`nl:ppsell:o:${order}`)) as Record<string, unknown>;
+    await redis.pipeline([["SET", `nl:ppsell:o:${order}`, JSON.stringify({ ...opened, b: kept })]]);
+    is(`${what}: PayPal is not asked for the money`, await captureOrder(await fresh(), order), { ok: false, reason: "unknown" });
+    const paidOnce = JSON.parse(await record(paidKey(offered))) as Record<string, unknown>;
+    await redis.pipeline([["SET", paidKey(order), JSON.stringify({ ...paidOnce, order, b: kept })]]);
+    is(`${what}, on a paid order: unknown`, await readPaidExact(order), "unknown");
+  }
+
+  part("The records at their heaviest are inside what the registry prices");
+  {
+    const many: string[] = [];
+    for (let i = 0; i < MAX_BUNDLE_ITEMS; i += 1) many.push(await product(`Part ${i + 1}`, false));
+    await hold(many);
+    const order = await press(`${"e".repeat(64)}@${"d".repeat(185)}.com`, pack);
+    const paid = await captureOrder(await fresh(), order);
+    is("an order for twenty products", [paid.ok, paid.ok && paid.paid.b?.length], [true, MAX_BUNDLE_ITEMS]);
+    for (const [family, key] of [["nl:ppsell:o:", `nl:ppsell:o:${order}`], ["nl:ppsell:paid:", paidKey(order)]] as const) {
+      const bytes = Buffer.byteLength(key) + Buffer.byteLength(await record(key));
+      const priced = ((FAMILIES[`${family}@lib/paypal-sales.ts`] as { parts: { bytes: number }[] }).parts).map((one) => one.bytes);
+      is(`${family} ${bytes} bytes, priced at ${priced.join(" and ")}`, priced.every((most) => bytes <= most), true);
+    }
+    await hold([a, b]);
+  }
 
   part("Controls");
   await hold([a, b]);

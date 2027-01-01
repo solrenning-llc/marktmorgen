@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
   let status = "error";
   let lead = "";
   try {
-    const result = await confirmJoin(token, store);
+    const result = await confirmJoin(token, store, grant);
     status = result.ok ? "joined" : result.reason;
     if (result.ok) {
       // The creator's welcome sequence, when they have one for people who join,

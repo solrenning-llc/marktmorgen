@@ -14,7 +14,8 @@ import { readFileSync } from "node:fs";
 import { CONTACT_COMMANDS_MOST, CONTACT_FENCED_WRITE_CALLS, CONTACT_FENCED_WRITE_IF, CONTACT_WRITE_CALLS, CONTACT_WRITE_IF, leadsKey, noteProduct, takeBackClicks, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
 import { store as redis } from "./redis-stub";
 import { ROOM } from "./data-room";
-import { COMMAND, ORDER_CONTACT_WRITE } from "./plan-cost-registry";
+import { COMMAND, DB_BYTE, ORDER_CONTACT_WRITE, PER_EMAIL, TAKE_COMMANDS, UNIT_COST } from "./plan-cost-registry";
+import { PATH_LEAD_COMMANDS } from "@/lib/path-lead";
 import { COMMANDS } from "./traffic-cost";
 import { done, is, part } from "./check";
 
@@ -69,6 +70,8 @@ async function main() {
     is("CONTACT_FENCED_WRITE_CALLS is the most redis.call a run of CONTACT_FENCED_WRITE_IF makes (the INCR/DECR pair counted once)", CONTACT_FENCED_WRITE_CALLS, fenced - 1);
     // Merge of main into #4026 (16 November 2026): the fenced script lifts the companies' mark with the print too.
     is("and it is CONTACT_WRITE_CALLS with the fence's PTTL and TIME (#4268): eleven, the companies' lifted mark included (#4026)", CONTACT_FENCED_WRITE_CALLS, 11);
+    // The press of a sign-up's link takes no public request, so what its fence adds is in the email that carried it.
+    is("the access email pays for it", UNIT_COST.transactional - PER_EMAIL - (6 + PATH_LEAD_COMMANDS + TAKE_COMMANDS) * COMMAND >= 2 * COMMAND + CONTACT_FENCED_WRITE_IF.length * DB_BYTE - 1e-12, true);
   }
 
   part("the worst case of each path, scripts counted by what they run");

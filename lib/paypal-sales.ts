@@ -1051,12 +1051,14 @@ const ORDER_CHANGED = 1_000_000;
 /**
  * Closes an order whose bundle changed, before any try to take its payment: its count is written past every try only
  * while there is none, in one command, so a return that comes at the same moment either was counted first (false: it may
- * be taking the payment) or finds the order closed and never asks PayPal. Until thirty days from its opening, as the count.
+ * be taking the payment) or finds the order closed and never asks PayPal. The count is read after it, for one that another
+ * return closed is closed too. Until thirty days from its opening, as the count.
  */
 async function closeChanged(order: string, opened: Opened): Promise<boolean> {
-  const replies = repliesFor(await redisPipeline([["SET", tryKey(order), String(ORDER_CHANGED), "EXAT", String(keptUntil(opened)), "NX"]]), 1);
-  if (!replies || (replies[0] !== "OK" && replies[0] !== null)) throw new UnknownReplyError("closing a PayPal order whose bundle changed");
-  return replies[0] === "OK";
+  const replies = repliesFor(await redisPipeline([["SET", tryKey(order), String(ORDER_CHANGED), "EXAT", String(keptUntil(opened)), "NX"], ["GET", tryKey(order)]]), 2);
+  const count = replies?.[1];
+  if (typeof count !== "string" || !/^[0-9]{1,15}$/.test(count)) throw new UnknownReplyError("closing a PayPal order whose bundle changed");
+  return Number(count) >= ORDER_CHANGED;
 }
 
 /**

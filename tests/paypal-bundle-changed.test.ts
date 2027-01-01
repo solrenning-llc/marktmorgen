@@ -196,6 +196,26 @@ async function main(): Promise<void> {
     other = await back(order);
   }), refused);
   is("the other said so too", other, refused);
+  await hold([a, b]);
+  order = await press(pack);
+  await hold([a, c]);
+  is("both find the change, and the other closed the order first: nobody is taking the payment", await meanwhile(order, ["SET", "nl:ppsell:try:"], async () => {
+    other = await back(order);
+  }), refused);
+  is("the other said the same", other, refused);
+  const left = Number(redis.run(["TTL", `nl:ppsell:try:${order}`])) - 30 * 86_400;
+  is("a closed order is kept for thirty days from its opening, as its count would be", left <= 0 && left > -30, true);
+  for (const odd of [null, 7, "x", ""]) {
+    await hold([a, b]);
+    order = await press(pack);
+    await hold([a, c]);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await plain(commands);
+      return commands[0]?.[0] === "SET" && String(commands[0][1]).startsWith("nl:ppsell:try:") ? [replies[0], odd] : replies;
+    }) as typeof redis.pipeline;
+    is(`closing it answers ${JSON.stringify(odd)}: nothing is said of the money`, await back(order), { said: "paypal-error", asked: 0, given: "nothing" });
+    redis.pipeline = plain;
+  }
 
   part("An order from before, and a product that is no bundle, are paid as before");
   await hold([a, b]);

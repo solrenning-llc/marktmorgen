@@ -87,13 +87,21 @@ async function main(): Promise<void> {
   await fresh();
   await move(OLD, NEW);
   await start(OTHER, "other-maker");
-  const tapped = async (broken: boolean) => {
-    const asking = await openSession(OTHER);
-    const token = hex(`address-left-${broken}`);
-    await pipe([["SET", `nl:auth:move:${hex(`nimbus-auth-move:${token}`).slice(0, 40)}`, JSON.stringify({ from: OTHER, to: OLD, session: asking }), "EX", 900]]);
+  const [KEYED, ASKING] = ["keyed@example.test", "asking@example.test"];
+  let down = false;
+  const tapped = async (broken: boolean, from = OTHER, to = OLD) => {
+    const asking = await openSession(from);
+    const token = hex(`address-left-${broken}-${to}`);
+    await pipe([["SET", `nl:auth:move:${hex(`nimbus-auth-move:${token}`).slice(0, 40)}`, JSON.stringify({ from, to, session: asking }), "EX", 900]]);
     let refused = false;
     redis.pipeline = async (batch: (string | number)[][]) => {
       if (batch.some((command) => command[1] === list)) refused = true;
+      // The other address gets its own way in once the move began: it had none when the route asked.
+      if (to === KEYED && !refused && batch.some((command) => command.some((word) => String(word).startsWith("nl:auth:move-broken:")))) {
+        refused = true;
+        await pipe([["SET", `nl:pk:drop:${hex(`nimbus-passkey-drop:${to}`).slice(0, 40)}`, JSON.stringify({ ids: ["cred-gone"], at: Date.now() + 86_400_000, told: 0 })]]);
+      }
+      if (down && batch.some((command) => command[0] === "EVAL" && String(command[1]).includes("fenced-set:v1") && command.some((word) => String(word).startsWith("nl:pk:cred:")))) throw new Error("down for a while");
       // From the refusal on, the old address's sessions cannot be read, so they are not logged out.
       if (broken && refused && batch.some((command) => command[0] === "SMEMBERS" && String(command[1]).startsWith("nl:auth:sessions:"))) throw new Error("down for a while");
       return pipe(batch);
@@ -104,8 +112,21 @@ async function main(): Promise<void> {
     return new URL(answer.headers.get("location") ?? "").searchParams.get("status");
   };
   is("everything back: said as another store's address", await tapped(false), "move-left");
+  // An address with its own passkeys (here, a removal waiting) refuses the ways in before the store is looked at.
+  await start(ASKING, "asking-maker");
+  const keyed = `nl:pk:drop:${hex(`nimbus-passkey-drop:${KEYED}`).slice(0, 40)}`;
+  is("an address with its own ways in, everything back", await tapped(false, ASKING, KEYED), "move-has-login");
+  is("(they were there only once the move began)", await one("DEL", keyed), 1);
+  is("the same, and not everything back", await tapped(true, ASKING, KEYED), "move-busy");
   is("not everything back: an account in the middle of a move", await tapped(true), "move-busy");
   is("its store stays", await where(OTHER), "other-maker");
+  // A passkey that began to move and could not be put back (lib/passkeys.ts MoveSplitError), everything else in its place.
+  const SPLIT = "split@example.test";
+  await start(SPLIT, "split-maker");
+  await pipe([["SET", `nl:pk:${hex(`nimbus-passkeys:${SPLIT}`).slice(0, 40)}`, JSON.stringify([{ id: "cred-split", publicKey: "p", counter: 0, transports: ["internal"], name: "Key", createdAt: new Date(0).toISOString(), lastUsedAt: new Date(0).toISOString(), synced: true }])]]);
+  down = true;
+  is("a passkey that could not be put back: an account in the middle of a move", await tapped(false, SPLIT, "split-new@example.test"), "move-busy");
+  down = false;
 
   part("Many stores that left and closed are asked for in one command");
   await fresh();

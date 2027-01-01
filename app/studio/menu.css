@@ -27,9 +27,6 @@
   cursor: pointer;
   transition: background-color 150ms, color 150ms;
 }
-.sm-link > svg {
-  flex: none;
-}
 .sm-link:hover {
   background: var(--sm-tint);
   color: var(--sm-strong);

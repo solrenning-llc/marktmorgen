@@ -68,6 +68,15 @@ async function main(): Promise<void> {
   store = (await storeForEmail(OWNER))!;
   is("with no account, none of the ones before", await keptMembersCopy(store), null);
 
+  part("A copy that names nobody, and one that is not a report");
+  store = await fresh();
+  const named = (value: string, then: number) => keptReading(store, "sales", async () => value, then, false, { listId: null, names: () => ["buyer@example.com"], without: (it) => `${it}, unnamed` }).then((each) => each?.value);
+  is("kept for account A", [await named("of A", NOW), await named("again", NOW + 1000)], ["of A, unnamed", "of A, unnamed"]);
+  store = await at(B);
+  is("and read again on B", await named("of B", NOW + 2000), "of B, unnamed");
+  await redis.run(["SET", `nl:dun:report:${store.statsId}:v2`, "null"]);
+  is("is still unknown, never read as of another account", await recoveryReport(store, false, NOW).then(() => "read", (error: Error) => error.message), "Recovered payment figures could not be confirmed");
+
   part("With the day's readings used");
   store = await fresh();
   await keptReading(store, "earnings", async () => "of A", NOW);

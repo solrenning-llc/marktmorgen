@@ -102,6 +102,31 @@ async function main(): Promise<void> {
     is("its reminder is still due", (await due(store, field)) !== null, true);
   }
 
+  part("an invitation written anew just after the first is marked kept: its reminder stays");
+  {
+    const store = await shop();
+    const field = await invited(store);
+    const pipeline = redis.pipeline.bind(redis);
+    const sent: string[] = [];
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const answers = await pipeline(commands);
+      sent.push(...commands.map((command) => String(command[0])));
+      if (commands[0]?.[0] === "EVAL") {
+        redis.pipeline = pipeline as typeof redis.pipeline;
+        await invited(store);
+        redis.pipeline = (async (after: (string | number)[][]) => {
+          sent.push(...after.map((command) => String(command[0])));
+          return pipeline(after);
+        }) as typeof redis.pipeline;
+      }
+      return answers;
+    }) as typeof redis.pipeline;
+    await noteKept(store, BUYER, PRODUCT);
+    redis.pipeline = pipeline as typeof redis.pipeline;
+    is("one read and one write", sent, ["HGET", "EVAL"]);
+    is("the newer one is not kept, and its reminder is still due", [(await readInvite(store.statsId!, field))?.kept, (await due(store, field)) !== null], [0, true]);
+  }
+
   part("a live invitation is marked kept, also when the answer is lost, and its reminder is dropped unsent when due");
   {
     const store = await shop();

@@ -57,7 +57,7 @@ export function ClosingRefundsConfirm({ mark, label, back }: { mark: string; lab
       const given = Array.isArray(data.given) ? (data.given as Money[]) : [];
       const short = Array.isArray(data.short) ? (data.short as Money[]) : [];
       const lines: string[] = [];
-      lines.push(given.length ? `Refunded: ${given.length} ${given.length === 1 ? "member" : "members"}, ${sum(given)} in all.` : "Nothing was refunded.");
+      lines.push(given.length ? `Refunded: ${given.length} ${given.length === 1 ? "member" : "members"}, ${sum(given)} in all.` : Number(data.failed) > 0 ? "No refund was finished." : "Nothing was refunded.");
       if (short.length) lines.push(`Not refunded yet: ${short.length} (${sum(short)}). Your Stripe balance did not cover them. Add funds in Stripe, then reload this page and press the button again. On the closing day they are tried once more.`);
       if (Number(data.pending) > 0) lines.push(`Waiting at Stripe: ${data.pending}. Stripe sends them as soon as it can.`);
       if (Number(data.disputed) > 0) lines.push(`Not refunded because the payment is disputed: ${data.disputed}.`);

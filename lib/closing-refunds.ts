@@ -238,7 +238,7 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
     const id = idOf(objectOf(row.payment)?.payment_intent);
     if (typeof id === "string" && INTENT_ID.test(id)) {
       if (!paid.includes(id)) paid.push(id);
-      if (row.amount_paid === undefined || row.amount_paid === null) continue;
+      if (row.amount_paid == null) continue;
       if (!Number.isSafeInteger(row.amount_paid) || (row.amount_paid as number) < 0) throw new Error("what a payment paid toward this invoice did not read");
       shares.set(id, (shares.get(id) ?? 0) + (row.amount_paid as number));
       continue;
@@ -535,7 +535,7 @@ export async function giveBackUnused(
       // Even a full payment list can leave an unpaid part: a partial dispute does not make the rest of its charge
       // refundable, and the other charges may not cover what is left. Keep trying before closing, then report only
       // the unpaid remainder through the existing notice for refunds that could not be made automatically.
-      if (left > 0 && !pending) {
+      if (left > 0) {
         if (ops.final) {
           await ops.settle("over", left);
           out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });

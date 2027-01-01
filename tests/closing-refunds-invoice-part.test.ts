@@ -26,6 +26,8 @@ type Charge = { amount: number; share?: unknown; dispute?: { amount: number; sta
 let charges = new Map<string, Charge>();
 let made: Refund[] = [];
 let posts: [string, number][] = [];
+/** What Stripe says of a refund just asked for. */
+let answers = "succeeded";
 const refunded = (pi: string) => made.filter((r) => r.pi === pi && r.status !== "failed").reduce((sum, r) => sum + r.amount, 0);
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -54,8 +56,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const amount = Number(body.get("amount"));
     posts.push([pi, amount]);
     if (amount > charges.get(pi)!.amount - refunded(pi)) return Response.json({ error: { type: "invalid_request_error", code: "charge_exceeds_refundable", message: "too much" } }, { status: 400 });
-    made.push({ pi, amount, inv: String(body.get("metadata[closing_refund]")), status: "succeeded" });
-    return Response.json({ id: `re_closeshare${made.length}`, object: "refund", amount, currency: "usd", payment_intent: pi, status: "succeeded", metadata: { closing_refund: body.get("metadata[closing_refund]") } });
+    made.push({ pi, amount, inv: String(body.get("metadata[closing_refund]")), status: answers });
+    return Response.json({ id: `re_closeshare${made.length}`, object: "refund", amount, currency: "usd", payment_intent: pi, status: answers, metadata: { closing_refund: body.get("metadata[closing_refund]") } });
   }
   if (path === "/refunds") {
     const pi = url.searchParams.get("payment_intent");
@@ -104,8 +106,12 @@ async function main() {
   is("a payment listed twice for this invoice paid the sum of its parts", posts, [[A, 1000], [B, 4000]]);
   run = await closing({ charges: [[A, { amount: 8000, share: "1000" }], SPLIT[1]] });
   is("a part that does not read: nothing is sent, and the member is tried again", [posts, run.saved.r ?? null, run.out.failed], [[], null, 1]);
-  run = await closing({ charges: [[A, { amount: 1000 }], SPLIT[1]] });
-  is("a list that does not say the part: the whole payment, as before", posts, [[A, 1000], [B, 4000]]);
+  run = await closing({ charges: [[A, { amount: 8000, share: -1000 }], SPLIT[1]] });
+  is("nor a part below zero", [posts, run.out.failed], [[], 1]);
+  for (const [how, share] of [["a list that does not say the part", undefined], ["or says null", null], ["or more than the payment took", 9000]] as const) {
+    run = await closing({ charges: [[A, { amount: 1000, share }], SPLIT[1]] });
+    is(`${how}: the whole payment, as before`, posts, [[A, 1000], [B, 4000]]);
+  }
 
   part("Ours under this invoice is taken off");
   run = await closing({ charges: SPLIT, made: [refund(A, 1000, INVOICE)] });
@@ -129,6 +135,15 @@ async function main() {
   is("A gives its $10, and the member is tried again for the rest", [posts, run.saved.r ?? null, run.out.failed], [[[A, 1000]], null, 1]);
   run = await closing({ charges: held, final: true });
   is("on the closing day the member is told of the $40", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], [[[A, 1000]], "over", 4000, [4000]]);
+
+  answers = "pending";
+  run = await closing({ charges: held });
+  is("the same while Stripe still processes the $10: never settled as waiting for that alone", [posts, run.saved.r ?? null, run.out.failed, run.out.pending], [[[A, 1000]], null, 1, 0]);
+  run = await closing({ charges: held, final: true });
+  is("nor on the closing day", [run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], ["over", 4000, [4000]]);
+  run = await closing({ charges: SPLIT });
+  is("all of it on its way is settled as waiting, as before", [posts, run.saved.r, run.saved.back], [[[A, 1000], [B, 4000]], "pending", 5000]);
+  answers = "succeeded";
 
   part("As before");
   run = await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]] });

@@ -90,10 +90,6 @@ export async function POST(request: NextRequest) {
         await endSession(id);
         return Response.json({ ok: false, error: "not_recognised" }, { status: 401 });
       }
-      // As with the emailed link: whatever session this browser held before
-      // is closed, and only the new one is kept.
-      const previous = request.cookies.get(SESSION_COOKIE)?.value;
-      if (previous && previous !== id) await endSession(previous);
       // A passkey is the second step: a pending request to turn two-step login off is called off, and what
       // the recovery address opened is closed (lib/two-step.ts). Not by a passkey that is itself set to be
       // removed (owner C3-88): whoever holds it may not be its owner, so it calls off nothing at all, not its
@@ -105,11 +101,22 @@ export async function POST(request: NextRequest) {
       // Checked again under the account's lock, held while it runs (lib/passkeys.ts unlessSetToGo).
       const doomed = signed.doomed || waiting?.ids.includes(signed.id) === true;
       if (!doomed) {
-        await unlessSetToGo(email, signed.id, async () => {
-          await cancelReset(email, "login").catch(() => console.error("calling off a two-step reset failed"));
-          await endRecoveryAccess(email).catch(() => console.error("closing a recovery login failed"));
-        }).catch(() => console.error("calling off a two-step reset failed"));
+        try {
+          await unlessSetToGo(email, signed.id, async () => {
+            await cancelReset(email, "login");
+            await endRecoveryAccess(email).catch(() => console.error("closing a recovery login failed"));
+          });
+        } catch (error) {
+          // Not confirmed is not done (#4355): a request still waiting would turn two-step login off on its day although
+          // its owner logged in. The session just opened is closed, and the next login, with its proof, tries again.
+          await endSession(id).catch(() => console.error("closing a passkey session whose second step was not applied failed"));
+          throw error;
+        }
       }
+      // As with the emailed link: whatever session this browser held before
+      // is closed, and only the new one is kept.
+      const previous = request.cookies.get(SESSION_COOKIE)?.value;
+      if (previous && previous !== id) await endSession(previous);
       const response = Response.json({ ok: true, next: "/studio" });
       response.headers.append("Set-Cookie", sessionCookie(id));
       response.headers.append("Set-Cookie", `${PASSKEY_COOKIE}=; Path=/api/auth/passkey; Max-Age=0; HttpOnly; SameSite=Strict${secure}`);

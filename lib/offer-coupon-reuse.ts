@@ -29,7 +29,7 @@ export async function couponStillFits(store: Store, coupon: string, percent: num
     if (error instanceof StripeError && error.status === 404) return false;
     throw error;
   }
-  if (!read || read.id !== coupon || read.object !== "coupon" || read.valid !== true || read.deleted === true) return false;
+  if (!read || read.id !== coupon || read.valid !== true || read.deleted === true) return false;
   if (read.percent_off !== percent || (read.amount_off !== undefined && read.amount_off !== null)) return false;
   if (months === 1) return read.duration === "once";
   return read.duration === "repeating" && read.duration_in_months === months;

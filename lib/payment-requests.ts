@@ -58,7 +58,7 @@ const MIN_OPEN_SECONDS = 31 * 60;
 /**
  * How long a request's page at Stripe stays open at most; the request's own page opens another. Two hours less than the
  * day of checkouts that the five-minute sweep reads (lib/checkout-sweep.ts), so one paid at its last moment by a buyer
- * who never comes back is still read by a later run when a run could not (#4729).
+ * who never comes back is still read when the sweep is back at the store within those two hours (#4729).
  */
 export const LINK_OPEN_MS = 22 * 3_600_000;
 

@@ -118,7 +118,7 @@ async function twoStores(): Promise<{ only: Store; request: string }> {
 async function main(): Promise<void> {
   process.env.STRIPE_SECRET_KEY = "sk_test_sweep_index_only_a_stand_in";
 
-  part("The list of stores with open payment requests not read: no store is passed over");
+  part("The list of stores with open payment requests not read: said as failed, and the store that only takes requests waits for the next run");
   for (const [label, reply] of UNREAD) {
     const { only, request } = await twoStores();
     const { said, read, asked } = await run(reply);

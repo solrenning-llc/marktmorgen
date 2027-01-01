@@ -882,7 +882,7 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
   });
   // The stores with open payment requests, read once a run. Not read, they are not "none" (#4729): the run says that it
   // failed, the other stores are swept, and a store that only takes requests stays on that list for the next time that
-  // the sweep reaches it. Its links close two hours before the day that is read here ends (lib/payment-requests.ts).
+  // the sweep reaches it. A request's page at Stripe closes two hours before the day read here ends (lib/payment-requests.ts).
   const requesting = await storesWithRequests().catch((error: unknown) => {
     counts.failed += 1;
     console.error("the list of stores with open payment requests did not read; those that only take requests wait for another run", describe(error));

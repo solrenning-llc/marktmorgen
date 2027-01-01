@@ -1,0 +1,168 @@
+/**
+ * #6277: an import of products that stops between adding a step's drafts and writing their descriptions goes on where
+ * it stopped: every draft is made once, with its description, and counted. Each write of the step is refused once, and
+ * landed once with its answer lost, and then every second one after it. Synthetic.
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { addRows, finishUpload, runImport, startImport } from "@/lib/imports";
+import { readAbout, writeAbout } from "@/lib/product-about";
+import { claimHandle, ensureListId, ensureStatsId, removeProduct, setProductAbout, storeForEmail } from "@/lib/store";
+import { readAllListings } from "@/lib/catalog";
+import { dataUsed, noteData } from "@/lib/store-data";
+import { contentRoomFor } from "@/lib/store-data-rules";
+import { store as redis } from "./redis-stub";
+
+const OWNER = "import-stopped@example.com";
+/** A text of two lines is a description of its own; a short one of one line is the product's summary. */
+const ROWS = [
+  ["2", "First guide", "19", "What the first guide holds.\nMore of it.", "", ""],
+  ["3", "Second guide", "0", "What the second guide holds.\nMore of it.", "", ""],
+  ["4", "Third guide", "29", "", "", ""],
+];
+type Batch = (string | number)[][];
+type Made = { title: string; about: string };
+
+async function started(rows = ROWS): Promise<string> {
+  redis.clear();
+  await claimHandle(OWNER, "importstopped", "Import Stopped", "");
+  await ensureStatsId(OWNER);
+  await ensureListId(OWNER);
+  const store = (await storeForEmail(OWNER))!;
+  const start = await startImport(store, OWNER, "products", { expected: rows.length, file: "products.csv", source: "csv" });
+  assert.ok(start.ok);
+  await addRows(store, start.job.id, rows);
+  await finishUpload(store, start.job.id);
+  return start.job.id;
+}
+
+async function made(): Promise<Made[]> {
+  const store = (await storeForEmail(OWNER))!;
+  return Promise.all((await readAllListings(store)).map(async (p) => ({ title: p.title, about: await readAbout(store.statsId, p.id) })));
+}
+
+/** Runs the import with the sends `fails` names refused, or landed with the answer lost; says how many were sent. */
+async function runWith(id: string, fails: (n: number) => boolean, landed: boolean): Promise<number> {
+  const plain = redis.pipeline;
+  const error = console.error;
+  let sent = 0;
+  console.error = () => undefined;
+  redis.pipeline = (async (batch: Batch) => {
+    sent += 1;
+    const fail = fails(sent);
+    if (fail && !landed) throw new Error("refused");
+    const answer = await plain(batch);
+    if (fail) throw new Error("answer lost");
+    return answer;
+  }) as typeof redis.pipeline;
+  try {
+    await runImport(id, Date.now() + 30_000).catch(() => null);
+  } finally {
+    redis.pipeline = plain;
+    console.error = error;
+  }
+  return sent;
+}
+
+async function finish(id: string) {
+  // A lock kept by a run that could not let it go ends on its own.
+  redis.advance(10 * 60_000);
+  for (let i = 0; i < 5; i += 1) {
+    const job = await runImport(id, Date.now() + 30_000);
+    if (job?.state === "done") return job;
+  }
+  return null;
+}
+
+const WHOLE: Made[] = ROWS.map((row) => ({ title: row[1], about: row[3] }));
+
+test("an import that is not stopped makes each draft once, with its description", async () => {
+  const id = await started();
+  const job = await finish(id);
+  assert.deepEqual([job?.counts.added, job?.counts.already, await made()], [3, 0, WHOLE]);
+});
+
+test("stopped at any one send, or at two, and run again: no draft twice, no description lost, the count whole", async () => {
+  const total = await runWith(await started(), () => false, false);
+  assert.ok(total > 10, `${total} sends`);
+  for (const landed of [false, true]) {
+    for (let at = 1; at <= total; at += 1) {
+      for (const again of [0, 2, 5, 9, 12]) {
+        const id = await started();
+        await runWith(id, (n) => n === at, landed);
+        redis.advance(10 * 60_000);
+        if (again) await runWith(id, (n) => n === again, landed);
+        const job = await finish(id);
+        const said = `send ${at}, then ${again}, ${landed ? "answer lost" : "refused"}`;
+        assert.deepEqual([job?.counts.added, job?.counts.already, await made()], [3, 0, WHOLE], said);
+      }
+    }
+  }
+});
+
+/** Stops the import at its first description's write, with the drafts added and noted as added. */
+async function stoppedAtDescription(): Promise<string> {
+  const id = await started();
+  const plain = redis.pipeline;
+  const error = console.error;
+  console.error = () => undefined;
+  redis.pipeline = (async (batch: Batch) => {
+    if (batch.some((command) => String(command[1]).startsWith("-- marktmorgen:about-write-live"))) throw new Error("refused");
+    return plain(batch);
+  }) as typeof redis.pipeline;
+  const job = await runImport(id, Date.now() + 30_000);
+  redis.pipeline = plain;
+  console.error = error;
+  assert.notEqual(job?.state, "done", "setup: the import is not over");
+  assert.deepEqual(await made(), WHOLE.map(({ title }) => ({ title, about: "" })), "setup: drafts there, no description");
+  return id;
+}
+
+test("what the creator did to the drafts meanwhile stays: their own words, none, or a draft deleted", async () => {
+  const id = await stoppedAtDescription();
+  const [first, second, third] = await readAllListings((await storeForEmail(OWNER))!);
+  const store = (await storeForEmail(OWNER))!;
+  await writeAbout(store.statsId!, first.id, "The creator's own words.", store);
+  await setProductAbout(OWNER, second.id, false);
+  await removeProduct(OWNER, third.id);
+  const job = await finish(id);
+  assert.equal(job?.counts.added, 3);
+  assert.deepEqual(await made(), [{ title: "First guide", about: "The creator's own words." }, { title: "Second guide", about: "" }]);
+});
+
+test("out of room for a description: the import ends, says why, and counts the drafts that it made", async () => {
+  const id = await started();
+  const store = (await storeForEmail(OWNER))!;
+  const plain = redis.pipeline;
+  // The store fills up once the drafts are added.
+  redis.pipeline = (async (batch: Batch) => {
+    if (!batch.some((command) => String(command[1]).startsWith("-- marktmorgen:about-write-live"))) return plain(batch);
+    redis.pipeline = plain;
+    await noteData(store, [{ slot: "test:full", bytes: contentRoomFor(store) - (await dataUsed(store))!.used }]);
+    return plain(batch);
+  }) as typeof redis.pipeline;
+  const job = await runImport(id, Date.now() + 30_000);
+  assert.deepEqual([job?.state, job?.counts.added, job?.counts.errors, (await made()).map((p) => p.about.length > 0)], ["failed", 3, 1, [true, false, false]]);
+});
+
+test("a row marked by a run from before the ids is done", async () => {
+  const id = await started();
+  await redis.pipeline([["HSET", `nl:import:${id}:seen`, "m:2", "1", "m:3", "1", "m:4", "1"]]);
+  const job = await finish(id);
+  assert.deepEqual([job?.counts.added, await made()], [3, []]);
+});
+
+test("an unknown answer about the rows worked on makes nothing", async () => {
+  for (const wrong of [null, ["1"], [1, null, null], ["", null, null]]) {
+    const id = await started();
+    const plain = redis.pipeline;
+    const error = console.error;
+    console.error = () => undefined;
+    redis.pipeline = (async (batch: Batch) => (batch[0][0] === "HMGET" && String(batch[0][2]).startsWith("m:") ? [wrong] : plain(batch))) as typeof redis.pipeline;
+    const job = await runImport(id, Date.now() + 30_000);
+    redis.pipeline = plain;
+    console.error = error;
+    assert.deepEqual([job?.state === "done", await made()], [false, []], JSON.stringify(wrong));
+    assert.equal((await finish(id))?.counts.added, 3);
+  }
+});

@@ -293,7 +293,8 @@ export async function moveToMonthly(store: Store, customer: string, subscription
         // invoice read, a void that failed) may still apply the move: the year waits, with no retry, for the daily job.
         if (latestId && latest?.status === "open") {
           const voided = await onAccount("POST", account, `/invoices/${encodeURIComponent(latestId)}/void`, new URLSearchParams(), v).then(
-            () => true,
+            // Only Stripe's word that this invoice is void: about another, or one still open, the move may yet be paid (#4739).
+            (reply) => isOwnReply(reply, latestId) && reply.status === "void",
             (error) => {
               console.error("voiding a declined monthly move failed; the year waits for the daily job", error);
               return false;

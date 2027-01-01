@@ -20,6 +20,10 @@ let product = "";
 let actualPrice = "price_IdemMonthly0001", actualConsent = "";
 /** What the fake Stripe does with the next charging update that it runs. */
 let mode: "applied" | "lost response" | "in flight" | "known rejection" | "declined" = "applied";
+/** What Stripe answers about the invoice of a declined switch (#4739): named "void" when Stripe says it is. */
+let voidReply: "void" | "void before" | "no answer" | "still open" | "another invoice" | "refused" | "no invoice" | "only its name" | "no id" | "paid" = "void";
+/** The invoice as Stripe holds it, which it refuses to void twice. */
+let invoiceVoid = false;
 /** Charging updates Stripe actually ran: each one is a charge. */
 let executions = 0;
 /** The Idempotency-Key header of every charging update sent, "" when none. */
@@ -40,7 +44,7 @@ const invoice = { id: "in_IdemPaid0001", status: "paid", total: 1000, amount_pai
 function run(body: URLSearchParams): { status: number; reply: string; lost: boolean } {
   executions++;
   if (mode === "known rejection") return { status: 400, reply: JSON.stringify({ error: { type: "invalid_request_error", message: "Synthetic refusal, no change applied" } }), lost: false };
-  if (mode === "declined") return { status: 200, reply: JSON.stringify({ ...row(), pending_update: { expires_at: now + 100 }, latest_invoice: { ...invoice, id: "in_IdemDeclined0001", status: "open" } }), lost: false };
+  if (mode === "declined") return { status: 200, reply: JSON.stringify({ ...row(), pending_update: { expires_at: now + 100 }, latest_invoice: voidReply === "no invoice" ? null : voidReply === "only its name" ? "in_IdemDeclined0001" : { ...invoice, id: voidReply === "no id" ? undefined : "in_IdemDeclined0001", status: voidReply === "void before" ? "void" : voidReply === "paid" ? "paid" : "open" } }), lost: false };
   // "in flight": Stripe has started it and has not finished; the member's subscription still reads as before.
   if (mode === "in flight") return { status: 0, reply: "", lost: true };
   actualPrice = body.get("items[0][price]")!;
@@ -78,7 +82,13 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     if (done.lost) throw new TypeError("Synthetic connection lost after the update was sent");
     return new Response(done.reply, { status: done.status });
   }
-  if (method === "POST" && path.startsWith("/invoices/") && path.endsWith("/void")) return json({ id: "in_IdemDeclined0001", status: "void" });
+  if (method === "POST" && path === "/invoices/in_IdemDeclined0001/void") {
+    if (invoiceVoid || voidReply === "refused") return json({ error: { type: "invalid_request_error", message: "Synthetic: this invoice is not open" } }, 400);
+    invoiceVoid = voidReply === "void" || voidReply === "no answer";
+    if (voidReply === "no answer") throw new TypeError("Synthetic connection lost after the void was sent");
+    return json({ id: voidReply === "another invoice" ? "in_IdemSomethingElse1" : "in_IdemDeclined0001", status: voidReply === "still open" ? "open" : "void" });
+  }
+  if (method === "GET" && path === "/invoices/in_IdemDeclined0001") return json({ id: "in_IdemDeclined0001", status: invoiceVoid ? "void" : "paid" });
   throw new Error(`Missing synthetic response ${method} ${path}`);
 }) as typeof fetch;
 
@@ -150,6 +160,7 @@ async function main() {
       return flow === "tier" ? switchTier(store, token, subscription, b.product.id, at, consent) : switchYearly(store, token, subscription, at, consent);
     };
     const reset = async (next: typeof mode) => {
+      invoiceVoid = false;
       mode = next; executions = 0; keysSent.length = 0; kept.clear(); emails.length = 0;
       actualPrice = "price_IdemMonthly0001"; actualConsent = "";
       await lockRunsOut();
@@ -164,6 +175,18 @@ async function main() {
       is(`${flow}: control ${control} — result and charges as before`, [reasonOf(result), executions], [control === "applied" ? "applied" : control === "known rejection" ? "error" : "declined", 1]);
       is(`${flow}: control ${control} — sent once with the stable key`, keysSent, [expectedKey(now)]);
     }
+
+    for (const reply of ["no answer", "still open", "another invoice", "refused", "no invoice", "only its name", "no id", "paid"] as const) {
+      await reset("declined");
+      voidReply = reply;
+      is(`${flow}: the invoice of a declined switch, ${reply} — unconfirmed, and the membership stays held`, [reasonOf(await attempt(now, now)), (await redis.pipeline([["EXISTS", `nl:tier:${subscription}:lock`]]))[0]], ["unconfirmed", 1]);
+    }
+    for (const reply of ["void", "void before"] as const) {
+      await reset("declined");
+      voidReply = reply;
+      is(`${flow}: the invoice ${reply} — declined, and again when the same press comes twice; not held`, [reasonOf(await attempt(now, now)), reasonOf(await attempt(now, now)), executions, (await redis.pipeline([["EXISTS", `nl:tier:${subscription}:lock`]]))[0]], ["declined", "declined", 1, 0]);
+    }
+    voidReply = "void";
 
     // 1. The first update is still running at Stripe when its answer is given up; the lock runs out; the member sends
     //    the same preview again (a new tick of the EU box, so a new second on the yes). Stripe still reads the old

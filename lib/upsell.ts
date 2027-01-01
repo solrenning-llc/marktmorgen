@@ -844,8 +844,8 @@ async function settleOne(
     if (meta?.parent !== session || (meta?.step ?? "") !== slot) return null;
     const id = typeof pi.id === "string" ? pi.id : record.pi;
     if (pi.status === "succeeded") {
-      // Off the job's watch only once it is written down (#4658). Not written, this look ends here: the offer is still
-      // waiting, and the job looks again and hands the purchase over then.
+      // Off the job's watch only once it is written down (#4658). Not written, as far as is known, this look ends here,
+      // and the job looks again and hands the purchase over then.
       if (!(await writeOutcome(session, slot, { ...record, pi: id, state: "paid" }))) return UNREAD;
       await unwatchPending(store, session, slot);
       const target = await readListing(store, record.product);

@@ -1,6 +1,6 @@
 import { keptNumbersWithin, membershipNumbers } from "@/lib/membership-numbers";
 import { recoveryReport } from "@/lib/payment-recovery-report";
-import { ofThisAccount } from "@/lib/store-reading-rules";
+import { HEAVY_READINGS_PER_DAY, ofThisAccount, READING_FRESH_SECONDS } from "@/lib/store-reading-rules";
 import { keptMembers, keptMembersCopy, keptReading, keptSales, keptStats } from "@/lib/store-readings";
 import { claimHandle, clearStripeAccount, ensureStatsId, setStripeAccount, storeForEmail } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -79,12 +79,12 @@ async function main(): Promise<void> {
 
   part("With the day's readings used");
   store = await fresh();
-  await keptReading(store, "earnings", async () => "of A", NOW);
+  const earned = async (value: string, then: number) => keptReading(store, "earnings", async () => value, then).then((each) => [each?.value, each?.stale], (error: Error) => error.constructor.name);
+  for (let n = 0; n < HEAVY_READINGS_PER_DAY; n += 1) await earned("of A", NOW + n * 1000 * READING_FRESH_SECONDS);
+  const after = NOW + HEAVY_READINGS_PER_DAY * 1000 * READING_FRESH_SECONDS;
+  is("on the same account the last ones are shown, and said to be old", await earned("new", after), ["of A", true]);
   store = await at(B);
-  const later = async (n: number): Promise<unknown> => keptReading(store, "earnings", async () => `of B ${n}`, NOW + n * 700_000).then((each) => each?.value, (error: Error) => error.name);
-  const said: unknown[] = [];
-  for (let n = 1; n <= 4; n += 1) said.push(await later(n));
-  is("never the figures of A", said.includes("of A"), false);
+  is("on account B there are none to show", await earned("of B", after + 1000), "ReadingsUsed");
 
   part("A copy from before the account was written down");
   is("is taken as it was; one of another account, or of none, is not", [ofThisAccount({}, { stripeAccountId: A }), ofThisAccount({ account: A }, { stripeAccountId: A }), ofThisAccount({ account: B }, { stripeAccountId: A }), ofThisAccount({ account: null }, { stripeAccountId: A }), ofThisAccount({ account: A }, { stripeAccountId: null })], [true, true, false, false, false]);

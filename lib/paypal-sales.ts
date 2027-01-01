@@ -1045,6 +1045,20 @@ const KEPT_AFTER_LATE_ANSWER_SECONDS = 6 * 3_600;
  */
 export const CAPTURE_TRIES_PER_ORDER = 3;
 
+/** What an order's count of tries says from the moment it was closed for a bundle that changed (closeChanged): past every try, and no try at all. */
+const ORDER_CHANGED = 1_000_000;
+
+/**
+ * Closes an order whose bundle changed, before any try to take its payment: its count is written past every try only
+ * while there is none, in one command, so a return that comes at the same moment either was counted first (false: it may
+ * be taking the payment) or finds the order closed and never asks PayPal. Until thirty days from its opening, as the count.
+ */
+async function closeChanged(order: string, opened: Opened): Promise<boolean> {
+  const replies = repliesFor(await redisPipeline([["SET", tryKey(order), String(ORDER_CHANGED), "EXAT", String(keptUntil(opened)), "NX"]]), 1);
+  if (!replies || (replies[0] !== "OK" && replies[0] !== null)) throw new UnknownReplyError("closing a PayPal order whose bundle changed");
+  return replies[0] === "OK";
+}
+
 /**
  * When an order's record ends at the latest, in unix seconds: thirty days from its opening (`opened.at`, whole seconds,
  * as openOrder writes it). A record without such a time is not known (rule 24): it throws, and PayPal is not asked.
@@ -1100,7 +1114,7 @@ async function watchLater(order: string, opened: Opened): Promise<void> {
  * every return sends; the record's thirty days are in tests/store-data-registry.ts (nl:ppsell:o:), and the count's
  * (nl:ppsell:try:).
  */
-async function watchFirst(order: string, opened: Opened): Promise<"added" | "there" | "gone" | "spent"> {
+async function watchFirst(order: string, opened: Opened): Promise<"added" | "there" | "gone" | "spent" | "changed"> {
   const until = keptUntil(opened);
   if (Math.floor(Date.now() / 1000) + CAPTURE_ROOM_SECONDS >= until) return "gone";
   const counted = repliesFor(
@@ -1113,6 +1127,7 @@ async function watchFirst(order: string, opened: Opened): Promise<"added" | "the
   if (!counted || typeof counted[0] !== "number" || !Number.isSafeInteger(counted[0]) || counted[0] < 1 || counted[1] !== 1) {
     throw new UnknownReplyError("counting a PayPal order's capture tries");
   }
+  if (counted[0] > ORDER_CHANGED) return "changed";
   if (counted[0] > CAPTURE_TRIES_PER_ORDER) return "spent";
   const replies = repliesFor(
     await redisPipeline([
@@ -1231,11 +1246,13 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     console.error(`a PayPal order's ${what} could not be read`, order, error);
     return { ok: false, reason: "unknown" };
   };
+  if (tries >= ORDER_CHANGED) return { ok: false, reason: "changed" };
   if (tries >= CAPTURE_TRIES_PER_ORDER) return standing(order, opened).catch((error) => unread(error, "standing"));
   // Only before the first try to ask PayPal is counted: from then on the money may have been taken, and is looked for (#6363).
   if (tries === 0) {
     try {
-      if (await bundleChanged(store, opened)) return { ok: false, reason: "changed" };
+      // Not closed here: another return was counted first, and may be taking the payment, so nothing is said of the money.
+      if (await bundleChanged(store, opened)) return { ok: false, reason: (await closeChanged(order, opened)) ? "changed" : "confirming" };
     } catch (error) {
       return unread(error, "bundle");
     }
@@ -1250,6 +1267,7 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     return unread(error, "watch");
   }
   if (watched === "gone") return { ok: false, reason: "unknown" };
+  if (watched === "changed") return { ok: false, reason: "changed" };
   // Two returns at once can both read a count under the bound; the count this step took decides (the INCR), so PayPal
   // is never asked more than CAPTURE_TRIES_PER_ORDER times an order, as above, and a refused one wrote nothing past its
   // count. A refused return proves no capture is under watch: the one that took the last try may not have written the

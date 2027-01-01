@@ -1,10 +1,11 @@
 /**
- * A buyer is never charged for a PayPal bundle that changed while they were on PayPal's page (#4351, Codex X5; #6349).
+ * A buyer is not charged for a PayPal bundle that changed while they were on PayPal's page, when they come back for the
+ * first time (#4351, Codex X5; #6349). After a try that PayPal was asked for, the order goes on as it did (#6363).
  *
  * The order kept only the bundle's id, and the hand-over gives what the bundle holds by then: a creator who swapped a
- * product in between changed what the buyer got. An order now keeps a print of what the page offered, and PayPal is not
- * asked for the money, on the first try, once the bundle holds something else, or once an ordinary product is a bundle. Through the two real routes. Synthetic only: PayPal is a
- * stand-in for fetch, Redis is lib/redis-memory.ts.
+ * product in between changed what the buyer got. An order now keeps a print of what the page offered. When the bundle
+ * holds something else before the first try, or an ordinary product is a bundle by then, the order is closed and PayPal
+ * is not asked. Through the two real routes. Synthetic only: PayPal is a stand-in for fetch, Redis is lib/redis-memory.ts.
  */
 import { NextRequest } from "next/server";
 import { POST as payPayPal } from "@/app/api/store/paypal/checkout/route";
@@ -94,6 +95,7 @@ async function main(): Promise<void> {
       method: "POST",
       headers: {
         host: "marktmorgen.com",
+        "x-real-ip": `192.0.2.${made + 1}`, // a connection each: the route takes 20 checkouts from one in ten minutes
         origin: "https://marktmorgen.com",
         "content-type": "application/x-www-form-urlencoded",
         "x-vercel-ip-country": "US",
@@ -111,7 +113,7 @@ async function main(): Promise<void> {
   /** The buyer comes back from PayPal: what the page says, how many times PayPal was asked, and what they were given. */
   const back = async (order: string, id = pack) => {
     const before = captures;
-    const answer = await comeBack(new NextRequest(`https://marktmorgen.com/api/store/paypal/return?store=paypal-bundle-shop&token=${order}`, { headers: { host: "marktmorgen.com" } }));
+    const answer = await comeBack(new NextRequest(`https://marktmorgen.com/api/store/paypal/return?store=paypal-bundle-shop&token=${order}`, { headers: { host: "marktmorgen.com", "x-real-ip": `192.0.2.${Number(order.slice(-2))}` } }));
     const where = new URL(answer.headers.get("location") ?? "https://none.example");
     const [raw] = await redis.pipeline([["HGET", importedKey(statsId, `buyer${order.slice(-2)}@example.com`), id]]);
     return { said: where.searchParams.get("status") ?? where.pathname.split("/").pop(), asked: captures - before, given: raw === null ? "nothing" : (JSON.parse(String(raw)) as { items: string[] | null }).items };
@@ -144,12 +146,15 @@ async function main(): Promise<void> {
   await hold([a, b]);
   is("one less", await back(order), refused);
   await hold([a, b, c]);
-  is("put back as it was, the same order is paid", await back(order), { said: "thanks", asked: 1, given: [a, b, c] });
+  is("put back as it was, the order stays closed", await back(order), refused);
+  is("and a new one is paid", await back(await press(pack)), { said: "thanks", asked: 1, given: [a, b, c] });
   const d = await product("Map");
   await hold([a, b, d]);
   order = await press(pack);
   await setProductLink(OWNER, d, "");
   is("one of its products with nothing to hand over any more", await back(order), refused);
+  await setProductLink(OWNER, d, "https://example.com/map");
+  order = await press(pack);
   await removeProduct(OWNER, d);
   is("one of its products deleted from the store", await back(order), refused);
 
@@ -158,6 +163,39 @@ async function main(): Promise<void> {
   await setProductLink(OWNER, alone, "");
   if (!(await setProductBundle(OWNER, alone, [a, b])).ok) throw new Error("not a bundle");
   is("an ordinary product that became a bundle (#6349)", await back(order, alone), refused);
+
+  part("Two returns at the same moment: one of them decides, and nobody is told of no charge while another may charge");
+  const plain = redis.pipeline.bind(redis);
+  /** Comes back, and does `first` right before this return sends its command that begins with `words`. */
+  const meanwhile = async (what: string, words: string[], first: () => Promise<void>) => {
+    let met = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!met && words.every((word, i) => String(commands[0]?.[i]).startsWith(word))) {
+        met = true;
+        await first();
+      }
+      return plain(commands);
+    }) as typeof redis.pipeline;
+    const said = await back(what);
+    redis.pipeline = plain;
+    is("the other return came in between", met, true);
+    return said;
+  };
+  await hold([a, b]);
+  order = await press(pack);
+  await hold([a, c]);
+  let other: unknown;
+  is("this one finds the change, and the other, which read the bundle before it, was counted first", await meanwhile(order, ["SET", "nl:ppsell:try:"], async () => {
+    await hold([a, b]);
+    other = await back(order);
+  }), { said: "paypal-confirming", asked: 1, given: [a, b] });
+  is("the other took the payment", other, { said: "thanks", asked: 1, given: [a, b] });
+  order = await press(pack);
+  is("this one read the bundle before the change, and the other closed the order first", await meanwhile(order, ["INCR", "nl:ppsell:try:"], async () => {
+    await hold([a, c]);
+    other = await back(order);
+  }), refused);
+  is("the other said so too", other, refused);
 
   part("An order from before, and a product that is no bundle, are paid as before");
   await hold([a, b]);
@@ -215,6 +253,14 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   for (wrong of [7, "", "{}"]) is(`a product's record answers ${JSON.stringify(wrong)}`, await back(order), { said: "paypal-error", asked: 0, given: "nothing" });
   wrong = undefined;
+  const changed = await press(pack);
+  await hold(later.slice(1));
+  reads = 0;
+  is("one that changed is refused", await back(changed), refused);
+  const looked = reads;
+  for (let i = 0; i < 3; i += 1) await back(changed);
+  is(`its products are read by the first return alone: ${looked} reads, and no more`, [looked > 0, reads - looked], [true, 0]);
+  await hold(later);
   reads = 0;
   total = 0;
   const all = await back(order);

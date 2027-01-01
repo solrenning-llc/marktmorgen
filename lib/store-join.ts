@@ -179,8 +179,9 @@ export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok:
 
 /**
  * The most database commands that pressing a link once spends, over the whole route and what it does after its answer,
- * but for the workflows that it starts, which are priced as runs, and for another round of the write when the contact
- * changed meanwhile, which takes one of the store's public requests. A link is used once, so its press is priced with the
+ * but for what has a price of its own: the workflows that it starts (a run each), what it hands to the creator's
+ * webhooks, email platform and ad accounts (a delivery or a call each), and another round of the write when the contact
+ * changed meanwhile (one of the store's public requests). A link is used once, so its press is priced with the
  * access email that carried it (tests/plan-cost-registry.ts). Held in tests/join-confirm-cost.test.ts.
  */
 export const JOIN_CONFIRM_COMMANDS = 200;

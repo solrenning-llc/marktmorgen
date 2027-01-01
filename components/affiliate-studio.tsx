@@ -485,7 +485,7 @@ export function AffiliateStudio({
                   </div>
                   <label className="mt-3 block" htmlFor="batch-f">
                     <span className="field-label">The file you paid</span>
-                    <input id="batch-f" name="file" type="file" accept=".csv,text/csv" className="field" aria-describedby="batch-f-help" required />
+                    <input id="batch-f" name="file" type="file" accept=".csv,text/csv" className="block w-full text-sm file:mr-3 file:min-h-11 file:cursor-pointer file:rounded-full file:border-0 file:bg-lilac file:px-4 file:font-bold file:text-violet-deep" aria-describedby="batch-f-help" required />
                   </label>
                   <p id="batch-f-help" className="mt-2 text-xs text-ink-soft">
                     Choose the file you downloaded here and paid, as it is. We write down one payout for each of its lines.

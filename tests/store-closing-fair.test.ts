@@ -493,7 +493,9 @@ async function main() {
   const cleoLast = await daily(cleo, Cl, CLOSING_DAYS, CLOSING_DAYS);
   const shortMail = sent.slice(before).filter((m) => m.to === "cleoyear@buyers.example.com");
   is("no refund is made and nothing is owed by Marktmorgen", [world.refunds.length, world.balance], [0, 100]);
-  is("the member is emailed that it could not be made, with the creator's published contact and never their sign-in address", [shortMail.length, shortMail[0]?.subject, shortMail[0]?.text.includes("reply to this email"), shortMail[0]?.text.includes("cleo@example.com"), shortMail[0]?.reply_to, shortMail[0]?.text.includes("Marktmorgen does not hold the store's money")], [1, "Your refund from Cleo Shop could not be made", true, false, "cleo@example.com", true]);
+  is("the member is emailed that it could not be made, with the creator's published contact and never their sign-in address", [shortMail.length, shortMail[0]?.subject, shortMail[0]?.text.includes("reply to this email"), shortMail[0]?.text.includes("cleo@example.com"), shortMail[0]?.reply_to, shortMail[0]?.text.includes("Marktmorgen does not hold the store's money")], [1, "Part or all of your refund from Cleo Shop could not be made", true, false, "cleo@example.com", true]);
+  // The amount can hold what the creator refunded without naming an invoice, and part can have been sent just before.
+  is("what the balance did not cover is said as an amount up to which, that may be the rest or refunded already", [/\nup to \$\d[\d.,]* was still to be given back today\./, /Some of it may already have been sent to you/, /If Cleo Shop has not refunded it to you already/, /balance did not cover all of it, and\n/].map((said) => said.test(shortMail[0]?.text ?? "")), [true, true, true, true]);
   is("and the store still closes that day", cleoLast[0].split(":")[1], "removed");
   world.balance = 1_000_000;
 
@@ -785,10 +787,10 @@ async function main() {
   console.error = () => {};
   const tiaLast = await daily(tia, T, CLOSING_DAYS, CLOSING_DAYS);
   console.error = real;
-  const tiaUnmade = sent.slice(tiaBefore).filter((m) => m.subject === "Your refund from Tiago Shop was not made automatically");
-  const tiaBalance = sent.slice(tiaBefore).filter((m) => m.subject === "Your refund from Tiago Shop could not be made");
+  const tiaUnmade = sent.slice(tiaBefore).filter((m) => m.subject === "Part or all of your refund from Tiago Shop was not made automatically");
+  const tiaBalance = sent.slice(tiaBefore).filter((m) => m.subject === "Part or all of your refund from Tiago Shop could not be made");
   is("the reserve makes one refund; the member it does not cover is emailed, never left silent; the store closes", [world.refunds.length, tiaUnmade.length, tiaLast[0].split(":")[1]], [1, 1, "removed"]);
-  is("and told honestly: not made automatically, never that the balance did not cover it, with what was left to give and the creator's contact", [tiaBalance.length, tiaUnmade[0]?.text.includes("balance"), /up to \$\d/.test(tiaUnmade[0]?.text ?? ""), tiaUnmade[0]?.text.includes("If Tiago Shop has not refunded it to you already")], [0, false, true, true]);
+  is("and told honestly: not made automatically, never that the balance did not cover it, with what was left to give and the creator's contact", [tiaBalance.length, tiaUnmade[0]?.text.includes("balance"), /up to \$\d/.test(tiaUnmade[0]?.text ?? ""), tiaUnmade[0]?.text.includes("If Tiago Shop has not refunded it to you already"), tiaUnmade[0]?.text.includes("Some of it may already have been sent to you")], [0, false, true, true, true]);
 
   part("Buyers are found by the store's own payments, a capped number of pages, and the rest counted, never waited on");
   const uma = await storeWith("uma", { trial: true });

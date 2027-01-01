@@ -32,12 +32,15 @@ export async function POST(request: NextRequest) {
       ok: true,
       done: result.done.length,
       given: result.done.map((row) => ({ amount: row.amount, cur: row.cur })),
+      // Sent now to somebody who is still owed the rest.
+      partly: result.partly.filter((row) => row.amount > 0).map((row) => ({ amount: row.amount, cur: row.cur })),
       short: result.short.map((row) => ({ amount: row.amount, cur: row.cur })),
-      pending: result.pending,
+      pending: result.pending + result.partly.filter((row) => row.pending).length,
       disputed: result.disputed,
       none: result.none,
       over: result.over,
       failed: result.failed,
+      wait: result.wait,
       left: result.left,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

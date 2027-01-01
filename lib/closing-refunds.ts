@@ -723,7 +723,7 @@ export async function giveBackUnused(
       // Looked at again only when nobody before it is to be tried again: its calls are for those.
       if (options.final && pendingSeen(row.paid, day) && out.failed + out.left > 0) continue;
       const settle = async (r: PaidPeriod["r"], amount?: number) =>
-        savePaidPeriod(store, row.sub, { ...row.paid, r, ...(r === "pending" && options.final ? { l: day } : {}), ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}) });
+        savePaidPeriod(store, row.sub, { ...row.paid, r, l: r === "pending" && options.final ? day : undefined, ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}) });
       const short = async (give: number) => {
         await settle("short", give);
         out.short.push({ sub: row.sub, amount: give, cur: row.paid.cur, email: row.paid.e });

@@ -29,6 +29,8 @@ let read: string[] = [];
 let broken = "";
 /** The member whose payment also gave back a part that names no invoice, and paid another one, while it is set. */
 let shared = "";
+/** What Stripe answers to a refund asked for now. */
+let made = "succeeded";
 const row = (i: string, status: string) => ({ id: `re_looked${i}`, object: "refund", amount: 500, currency: "usd", payment_intent: `pi_looked${i}`, status, metadata: { closing_refund: `in_looked${i}` } });
 const journey = standIns({ sessions: [], memberships: [], posted: [] }, sent, null);
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -45,8 +47,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === "/refunds" && init?.method === "POST") {
     const i = String(new URLSearchParams(String(init.body)).get("payment_intent")).slice("pi_looked".length);
     asked.push(i);
-    refunds.set(i, "succeeded");
-    return Response.json(row(i, "succeeded"));
+    refunds.set(i, made);
+    return Response.json(row(i, made));
   }
   if (path === "/refunds") {
     const i = String(url.searchParams.get("payment_intent")).slice("pi_looked".length);
@@ -160,6 +162,16 @@ async function main(): Promise<void> {
   refunds.set(name(0), "failed");
   shared = name(0);
   is("the press takes that back", [await shop.press(), typeof (await shop.rows())[name(0)].l], ["wait", "undefined"]);
+  shared = "";
+  refunds.set(name(0), "pending");
+  is("looked at once more", [await shop.run(), typeof (await shop.rows())[name(0)].l], ["held", "number"]);
+  await redis.pipeline([["HSET", workKey(await storeFolder(storeRef((await storeForEmail(OWNER))!))), "calls", 20]]);
+  refunds.set(name(0), "failed");
+  made = "pending";
+  await shop.press();
+  made = "succeeded";
+  const again = (await shop.rows())[name(0)];
+  is("and so does one that sends it again, still on its way", [asked, again.r, typeof again.l], [[name(0)], "pending", "undefined"]);
 
   part("Control: one refund, still on its way");
   shop = await closing(1, 0);

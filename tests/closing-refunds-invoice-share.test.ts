@@ -8,6 +8,7 @@
  * cannot be told apart nothing is sent. The harness stands in for Stripe; real MemoryRedis, synthetic figures.
  */
 import { giveBackUnused, unusedRows } from "@/lib/closing-refunds";
+import { REFUNDS_PER_REQUEST } from "@/lib/closing-buyers-rules";
 import { paidKey, workKey } from "@/lib/closing-holds";
 import { claimHandle, storeFolder, storeForEmail, type Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -39,6 +40,8 @@ let meanwhile: Refund | null = null;
 let answered = "succeeded";
 /** A dispute the bank opens just as our refund is asked for: Stripe refuses it, and every later read says so. */
 let opened: Charge["dispute"] | null = null;
+/** All of it given back for the other invoice just as our refund is asked for. */
+let drained = false;
 /** What the store's Stripe balance holds, and whether Stripe refuses a refund for want of it. */
 let balance = 100_000;
 let poor = false;
@@ -83,6 +86,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       charges.get(pi)!.dispute = opened;
       opened = null;
       return Response.json({ error: { type: "invalid_request_error", code: "charge_disputed", message: "disputed" } }, { status: 400 });
+    }
+    if (drained) {
+      drained = false;
+      made.push({ pi, amount: charges.get(pi)!.amount - refunded(pi), inv: OTHER, status: "succeeded" });
+      return Response.json({ error: { type: "invalid_request_error", code: "charge_already_refunded", message: "already refunded" } }, { status: 400 });
     }
     if (amount > charges.get(pi)!.amount - refunded(pi)) return Response.json({ error: { type: "invalid_request_error", code: "charge_exceeds_refundable", message: "too much" } }, { status: 400 });
     made.push({ pi, amount, inv: String(body.get("metadata[closing_refund]")), status: answered });
@@ -130,7 +138,7 @@ async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; to
   out.partly ??= [];
   out.wait ??= 0;
   const saved = JSON.parse(String((await redis.pipeline([["HGET", paidKey(folder), SUB]]))[0])) as { r?: string; back?: number; want?: number };
-  return { out, saved, waiting: (await unusedRows(shop, DAY)).length };
+  return { out, saved, shop, folder, waiting: (await unusedRows(shop, DAY)).length };
 }
 const refund = (pi: string, amount: number, inv: string | null, status = "succeeded"): Refund => ({ pi, amount, inv, status });
 
@@ -198,7 +206,7 @@ async function main() {
   run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 1200, null)] });
   is("with nothing owed either way, nothing is sent and the member is told of it all", [posts, run.saved.r, run.saved.want], [[], "over", 1000]);
   run = await closing({ final: true, charges: [[A, { amount: 8000, share: 5000 }], [B, { amount: 5000, share: 5000 }]], made: [refund(B, 5000, INVOICE, "pending"), refund(A, 300, null)], tot: 12_000 });
-  is("beside one of ours still pending, the rest in doubt is said too", [posts, run.saved.r, run.saved.want], [[[A, 700]], "over", 300]);
+  is("beside one of ours still pending, which may yet fail, the member is told of both it and the rest in doubt", [posts, run.saved.r, run.saved.want], [[[A, 700]], "over", 5300]);
 
   part("Stripe answers that ours waits there");
   answered = "pending";
@@ -245,7 +253,8 @@ async function main() {
   part("The closing day stopped after it sent the certain part, before it said the rest");
   for (const status of ["succeeded", "pending"]) {
     run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 700, INVOICE, status), refund(A, 300, null)] });
-    is(`ours ${status}: nothing is sent again, and the member is told of the $3`, [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount), run.waiting], [[], "over", 300, [300], 0]);
+    const told = status === "pending" ? 1000 : 300;
+    is(`ours ${status}: nothing is sent again, and the member is told of the $3${status === "pending" ? ", and of the $7 that may yet fail" : ""}`, [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount), run.waiting], [[], "over", told, [told], 0]);
   }
   is("before the closing day the member stays to be reconciled", await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 700, INVOICE), refund(A, 300, null)] }).then((early) => [posts, early.saved.r ?? null, [early.out.wait, ...early.out.partly.map((p) => p.amount)]]), [[], null, [1]]);
   run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 1000, INVOICE)] });
@@ -282,7 +291,7 @@ async function main() {
   part("Too little left in the payments, and one of ours is still on its way");
   for (const final of [false, true]) {
     run = await closing({ final, charges: [[A, { amount: 8000, share: 6000 }], [B, { amount: 4000, share: 4000 }]], made: [refund(A, 7500, OTHER), refund(B, 4000, INVOICE, "pending")] });
-    is(final ? "on the closing day the member is told of the $5" : "before it the member stays to be reconciled", [posts, run.saved.r ?? null, run.saved.want ?? null, run.out.unmade.map((u) => u.amount), run.out.pending], final ? [[[A, 500]], "over", 500, [500], 0] : [[[A, 500]], null, null, [], 0]);
+    is(final ? "on the closing day the member is told of the $5 and of the $40 on its way, which may yet fail" : "before it the member stays to be reconciled", [posts, run.saved.r ?? null, run.saved.want ?? null, run.out.unmade.map((u) => u.amount), run.out.pending], final ? [[[A, 500]], "over", 4500, [4500], 0] : [[[A, 500]], null, null, [], 0]);
   }
   run = await closing({ final: true, charges: [[A, { amount: 8000, share: 6000 }], [B, { amount: 4000, share: 4000 }]], made: [refund(B, 4000, INVOICE, "pending")] });
   is("control: with nothing short, it waits as pending", [posts, run.saved.r, run.saved.back, run.out.unmade.length], [[[A, 1000]], "pending", 5000, 0]);
@@ -330,6 +339,61 @@ async function main() {
   pendingCounted = true;
   run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]], made: [refund(A, 400, INVOICE), refund(A, 6800, null)] });
   is("ours is counted as ours only: B gives the $40 owed either way, and the member is told of the $6", [posts, run.saved.r, run.saved.want], [[[B, 4000]], "over", 600]);
+
+  part("Was RED (GPT-6.1 Terra): what was written down says the payment took more for this invoice than Stripe does");
+  for (const final of [false, true]) {
+    run = await closing({ final, charges: [[A, { amount: 8000, share: 1000 }]], made: [refund(A, 3000, OTHER)] });
+    is(final ? "on the closing day it gives this invoice's $10, and the member is told of the $40" : "nothing is sent before the closing day", [posts, run.saved.r ?? null, run.saved.want ?? null, run.out.wait], final ? [[[A, 1000]], "over", 4000, 0] : [[], null, null, 1]);
+  }
+  run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }]], made: [refund(A, 300, null)] });
+  is("with $3 of it in doubt, the $7 that is this invoice's either way", [posts, run.saved.want], [[[A, 700]], 4300]);
+
+  part("Was RED (GPT-6.1 Terra): the other invoice is given the whole payment just as ours is asked for");
+  for (const proven of ["", A]) {
+    drained = true;
+    run = await closing({ tot: 2000, proven, final: true, charges: [[A, { amount: 8000, share: 2000 }]] });
+    is("the member is not settled as owed nothing: tried again", [drained, run.saved.r ?? null, run.out.failed, run.waiting], [false, null, 1, 1]);
+    const again = await giveBackUnused(run.shop, DAY, { final: true });
+    is("and then told of their $10", typeof again === "string" ? again : [again.unmade.map((u) => u.amount), again.none], [[1000], 0]);
+  }
+  drained = true;
+  run = await closing({ tot: 8000, final: true, charges: [[A, { amount: 8000, share: 8000 }]] });
+  is("control: a payment of this invoice alone, all of it given back: nothing is left to give", [run.saved.r, run.out.none], ["none", 1]);
+
+  part("Was RED (GPT-6.1 Terra): the $7 went out on the closing day and waits at Stripe, where it may yet fail");
+  answered = "pending";
+  run = await closing({ tot: 2000, final: true, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 300, null)] });
+  is("one payment: the member is told of up to the whole $10", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], [[[A, 700]], "over", 1000, [1000]]);
+  run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 3000, share: 3000 }]] });
+  is("two payments: the $40 on its way and the $10 that neither could give", [posts, run.saved.r, run.saved.want], [[[A, 1000], [B, 3000]], "over", 5000]);
+  balance = 1500;
+  run = await closing({ final: true, charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]] });
+  is("and when the balance does not cover the second", [posts, run.saved.r, run.saved.want, run.out.short.map((u) => u.amount)], [[[A, 1000]], "short", 5000, [5000]]);
+  run = await closing({ charges: [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]] });
+  is("before the closing day the creator reads what is not sent yet, and no more", run.out.short.map((u) => u.amount), [4000]);
+  balance = 100_000;
+  answered = "succeeded";
+
+  part("Was RED (GPT-6.1 Terra): members who wait for the closing day never keep the others from being reached");
+  {
+    run = await closing({ tot: 2000, calls: 5000, charges: [[A, { amount: 8000, share: 2000 }]], made: [refund(A, 300, null)] });
+    const [raw] = await redis.pipeline([["HGET", paidKey(run.folder), SUB]]);
+    const { w, ...fresh } = JSON.parse(String(raw)) as Record<string, unknown>;
+    is("one that waits is written down as asked", typeof w, "number");
+    const other = (i: number) => `${SUB}n${String(i).padStart(3, "0")}`;
+    await redis.pipeline(Array.from({ length: REFUNDS_PER_REQUEST + 1 }, (_, i) => ["HSET", paidKey(run.folder), other(i), JSON.stringify(fresh)]));
+    const press = async () => {
+      const first = (await unusedRows(run.shop, DAY)).slice(0, REFUNDS_PER_REQUEST).map((r) => r.sub);
+      const out = await giveBackUnused(run.shop, DAY);
+      if (typeof out === "string") throw new Error(out);
+      return { first, wait: out.wait, left: out.left };
+    };
+    const one = await press();
+    is("the first page is all of members not asked yet", [one.first.includes(SUB), one.wait, one.left], [false, REFUNDS_PER_REQUEST, 2]);
+    const two = await press();
+    is("the next one begins with the member past it, then the one asked longest ago", two.first.slice(0, 2), [other(REFUNDS_PER_REQUEST), SUB]);
+    is("none is settled", (await unusedRows(run.shop, DAY)).length, REFUNDS_PER_REQUEST + 2);
+  }
 
   part("A refund on a shared payment that does not read");
   extraRow = { id: "re_closeshareodd", object: "refund", amount: 300, currency: "usd", status: "brand_new_state", metadata: {} };

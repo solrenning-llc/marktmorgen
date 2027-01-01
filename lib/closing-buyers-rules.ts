@@ -211,6 +211,8 @@ export type PaidPeriod = {
    * were stopped): the renewals letter is not sent to this address again (Claude 1 cloud's review of #3463).
    */
   n?: 1;
+  /** When a press last left what is owed for the closing day (ms): those asked longest ago, or never, come first (#4451). */
+  w?: number;
 };
 
 /**
@@ -359,7 +361,7 @@ export function staysOpenLetter(input: { store: string; storeUrl: string; contac
 }
 
 /** In both letters below: a refund can go out in part, when an invoice was paid in more than one payment or when what is owed is in doubt (#4451). */
-const ABOUT_THE_REST = "If part of your refund was already sent to you, this email is about the rest.";
+const ABOUT_THE_REST = "If part of your refund was already sent to you, this email is about the rest. The amount above may include a part that is still on its way to you.";
 
 /**
  * The email to a member whose refund the store's balance did not cover. `amount` is the most still to give: the creator

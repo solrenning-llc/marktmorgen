@@ -1801,8 +1801,8 @@ export async function moveBooking(input: {
       // not known kept that claim for good (Codex V's HIGH on #3490), and the same move asked again takes it as its own,
       // never as another store's time.
       const moveClaim = moveClaimId(callsId, session, start);
-      // What this booking has on the owner, at whatever time, never refuses it: the claim it is known by, when no other seat
-      // shares it, and any that a move of its own took, written or not.
+      // What this booking has on the owner, at whatever time, never refuses it: the claim it is known by, unless it is
+      // the one that a group call's seats share, and any that a move of its own took, written or not.
       const mine = busy.find((b) => b.session === session && b.own);
       // Whether other seats share it is told by the claim's own time, not the booking's: a move whose answer was lost
       // leaves the diary with the claim of the time before it, which the group's other seats still need (#6102).
@@ -1869,6 +1869,8 @@ export async function moveBooking(input: {
       ["HSET", busyKey(callsId), session, JSON.stringify(entry)],
       ["SET", confirmedKey(session), "moved", "NX", "EX", CONFIRMED_SECONDS],
     ]);
+    // Before the lock is dropped: a move of the same booking right after this one may take one of these times again.
+    if (ownLetGo.length) await releaseClaim([ownerOf(store)], ...ownLetGo).catch(() => {});
     // A confirmation already begun: one that stopped before its emails is left owed without them, and one whose
     // emails were (partly) sent is done, the move's emails standing in for the rest. Done stays done. The move is
     // written by now, so a mark that cannot be moved on is logged, not a failed move.
@@ -1886,7 +1888,6 @@ export async function moveBooking(input: {
 
   const moves = from.moves + 1;
   if (letGo) await releaseClaim(letGo.hosts, letGo.claim).catch(() => {});
-  if (ownLetGo.length) await releaseClaim([ownerOf(store)], ...ownLetGo).catch(() => {});
   // Each on its own (Claude 7, 13 November 2026): a failure dropping the old time's reminders never skips planning the
   // new time's. An old reminder left in the queue is not sent: the reminder job sends only for the booking's start now.
   await unplanReminders(callsId, store.handle, session, from.start).catch((error) => console.error("dropping a moved booking's old reminders failed", error));

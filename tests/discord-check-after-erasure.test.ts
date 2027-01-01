@@ -256,18 +256,27 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   const back = await join().finally(() => { redis.pipeline = original as typeof redis.pipeline; });
   is("a role that the record already names stays theirs", [back, roles, (await kept()).member], [retry, [`PUT ${ROLE}`], true]);
+  // Two roles, and Discord keeps the second one when it is taken back.
   const BESIDE = "423456789012345678";
-  await there();
-  await original([["HSET", `nl:dc:prod:${room}`, productId, JSON.stringify([ROLE, BESIDE])]]);
-  refused = BESIDE;
-  let once = true;
-  redis.pipeline = (async (commands: Command[]) => {
-    if (once && commands.some((c) => c[0] === "EVAL" && c.includes(memberKey) && c.includes("HSET"))) { once = false; throw new Error("synthetic: it never got there"); }
-    return original(commands);
-  }) as typeof redis.pipeline;
-  await join().finally(() => { redis.pipeline = original as typeof redis.pipeline; refused = ""; });
-  const written = JSON.parse(String((await original([["HGET", memberKey, USER]]))[0])) as { r: string[] };
-  is("beside one that Discord keeps: both are written", [written.r, roles], [[ROLE, BESIDE], [`PUT ${ROLE}`, `PUT ${BESIDE}`, `DELETE ${BESIDE}`]]);
+  for (const before of [true, false]) {
+    await (before ? there() : nobody());
+    await original([["HSET", `nl:dc:prod:${room}`, productId, JSON.stringify([ROLE, BESIDE])]]);
+    refused = BESIDE;
+    let once = true;
+    redis.pipeline = (async (commands: Command[]) => {
+      if (once && commands.some((c) => c[0] === "EVAL" && c.includes(memberKey) && c.includes("HSET"))) { once = false; throw new Error("synthetic: it never got there"); }
+      return original(commands);
+    }) as typeof redis.pipeline;
+    const answer = await join().finally(() => { redis.pipeline = original as typeof redis.pipeline; refused = ""; });
+    const written = JSON.parse(String((await original([["HGET", memberKey, USER]]))[0])) as { r: string[] };
+    const given = [`PUT ${ROLE}`, `PUT ${BESIDE}`];
+    if (before) is("beside one that Discord keeps, a role that the record named: both are written", [answer, written.r, roles], [retry, [ROLE, BESIDE], [...given, `DELETE ${BESIDE}`]]);
+    else {
+      is("beside one that Discord keeps, a role that it takes back: only the one kept is written", [answer, written.r, roles], [retry, [BESIDE], [...given, `DELETE ${ROLE}`, `DELETE ${BESIDE}`]]);
+      const more = await join();
+      is("and joining again, as they are asked to, gives it", [more.ok, (JSON.parse(String((await original([["HGET", memberKey, USER]]))[0])) as { r: string[] }).r.sort(), roles.slice(4).includes(`PUT ${ROLE}`)], [true, [ROLE, BESIDE].sort(), true]);
+    }
+  }
   await original([["HSET", `nl:dc:prod:${room}`, productId, JSON.stringify([ROLE])]]);
 
   part("a join that brings in another account holds the earlier one too");

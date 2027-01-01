@@ -201,14 +201,14 @@ type TwoStep = { s: string; since: number; codes: string[]; last: number; reset:
  */
 const generationOf = (record: TwoStep) => sha(`nimbus-2fa-generation:${record.s}`).slice(0, 32);
 
+/** A record that is there and says nothing this code writes. It turns nothing off either: resetIfDue reads it the same way. */
+export class UnreadableTwoStepError extends UnknownReplyError {}
+
 /**
  * The record as read: null only when Redis says there is none (GET null). A reply in any other shape, or a
  * record that does not parse, is unknown and throws (CX-123 rule 24): it is never read as "two-step login is
  * off", which would open a session on the emailed link alone.
  */
-/** A record that is there and says nothing this code writes. It turns nothing off either: resetIfDue reads it the same way. */
-export class UnreadableTwoStepError extends UnknownReplyError {}
-
 function parse(raw: unknown): TwoStep | null {
   if (raw === null) return null;
   if (typeof raw !== "string") throw new UnknownReplyError("the two-step record");

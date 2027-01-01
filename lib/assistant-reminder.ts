@@ -370,10 +370,8 @@ export async function remindFromConsent(store: Store, session: string, now = Dat
   if (!SESSION.test(session) || !isRedisConfigured()) return "skip";
   const key = assistRemindKey(session);
   const [raw, ttl, erasing] = repliesFor(await redisPipeline([["GET", key], ["TTL", key], ["HGET", ERASING_KEY, await erasingField(storeRef(store))]]), 3) ?? [];
-  if (erasing !== null) {
-    if (erasing === undefined) throw new UnknownReplyError("a checkout reminder's yes, read to be sent");
-    return "skip"; // The store is being erased, also when that stopped halfway: nothing more goes out for it.
-  }
+  if (typeof erasing === "string") return "skip"; // The store was being erased when this was read, also if that has stopped halfway.
+  if (erasing !== null) throw new UnknownReplyError("a checkout reminder's yes, read to be sent");
   const consent = parseConsent(raw);
   if (!consent || consent.s !== store.statsId) return "skip";
   if (!stillSends(store)) return "skip";

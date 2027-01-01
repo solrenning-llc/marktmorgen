@@ -308,7 +308,7 @@ async function main(): Promise<void> {
     /** The job's next look, an hour after the checkout closed unpaid. */
     const closes = later + 3 * 3_600_000;
     const next = (at: { store: Store; session: string }) => {
-      sessions[at.session] = { ...sessions[at.session], status: "expired" };
+      sessions[at.session] = { ...(sessions[at.session] as Record<string, unknown>), status: "expired" };
       return remindFromConsent(at.store, at.session, closes);
     };
     const yesOf = async (session: string) => real([["GET", `nl:assist:remind:${session}`], ["PEXPIRETIME", `nl:assist:remind:${session}`]]);
@@ -331,7 +331,7 @@ async function main(): Promise<void> {
     is("the store being erased, stopped before the yes: nothing is sent", [typeof (await left(closed.session)).yes, await next(closed), emails], ["string", "skip", []]);
     const odd = await open();
     const asked = Object.keys(sessions).length;
-    for (const cut of [(r: unknown[]) => r.slice(0, 2), () => null as unknown as unknown[]]) {
+    for (const cut of [(r: unknown[]) => r.slice(0, 2), (r: unknown[]) => [r[0], r[1], 0], () => null as unknown as unknown[]]) {
       is("what is kept does not read: tried again", await through(async (commands) => (commands[0][0] === "GET" && commands[1]?.[0] === "TTL" ? cut(await real(commands)) : real(commands)), () => remindFromConsent(odd.store, odd.session, later).catch(() => "thrown")), "thrown");
     }
     is("and nothing was queued or sent", [asked, (await left(odd.session)).queued, emails], [Object.keys(sessions).length, 0, []]);

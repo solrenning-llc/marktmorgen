@@ -167,8 +167,11 @@ export function refundState(refund: unknown, intent: string, amount: number, cur
 /** A refund's outcome that is final: nothing more is tried for it. A short one is tried again until the closing day makes it final. */
 const settled = (paid: PaidPeriod) => paid.r === "done" || paid.r === "none" || paid.r === "disputed" || paid.r === "over" || (paid.r === "short" && paid.f === 1);
 
-/** Every member who paid for time past `day` (ms) and has not been settled yet, with what that time is worth. */
-export async function unusedRows(store: Store, day: number): Promise<UnusedRow[]> {
+/**
+ * Every member who paid for time past `day` (ms) and has not been settled yet, with what that time is worth. `last` is the
+ * closing day's own pass, where nobody waits any more: it keeps the order of the payments alone.
+ */
+export async function unusedRows(store: Store, day: number, last = false): Promise<UnusedRow[]> {
   const rows: UnusedRow[] = [];
   for (const [sub, paid] of await paidPeriods(store)) {
     if (settled(paid)) continue;
@@ -176,7 +179,7 @@ export async function unusedRows(store: Store, day: number): Promise<UnusedRow[]
     if (unused > 0) rows.push({ sub, paid, unused });
   }
   // One left for the closing day comes after the others, so those that only wait never fill the first page (#4451).
-  return rows.sort((a, b) => (a.paid.w ?? 0) - (b.paid.w ?? 0) || b.paid.pe - a.paid.pe || a.sub.localeCompare(b.sub));
+  return rows.sort((a, b) => (last ? 0 : (a.paid.w ?? 0) - (b.paid.w ?? 0)) || b.paid.pe - a.paid.pe || a.sub.localeCompare(b.sub));
 }
 
 /** The figure the creator reads: how many members, and what in all, by currency. */
@@ -428,7 +431,7 @@ export async function giveBackUnused(
   const lock = claimValue();
   if ((await claimMark(lockKey(folder), LOCK_SECONDS, lock)) !== "ours") return "busy";
   try {
-    let rows = await unusedRows(store, day);
+    let rows = await unusedRows(store, day, options.final);
     if (options.subs) {
       const wanted = new Set(options.subs);
       rows = rows.filter((r) => wanted.has(r.sub));

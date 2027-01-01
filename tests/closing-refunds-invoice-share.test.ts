@@ -394,6 +394,11 @@ async function main() {
     is("the next one begins with the member past it, then the one asked longest ago", two.first.slice(0, 2), [other(REFUNDS_PER_REQUEST), SUB]);
     is("and all of them are said to wait, with nobody left to press for", [two.wait, two.left], [REFUNDS_PER_REQUEST + 2, 0]);
     is("none is settled", (await unusedRows(run.shop, DAY)).length, REFUNDS_PER_REQUEST + 2);
+    // On the closing day nobody waits any more: one whose refund is on its way, asked last, is not behind the others.
+    await redis.pipeline([["HSET", paidKey(run.folder), SUB, JSON.stringify({ ...fresh, r: "pending", w: Date.now() + 60_000 })]]);
+    await giveBackUnused(run.shop, DAY, { final: true });
+    const [last] = await redis.pipeline([["HGET", paidKey(run.folder), SUB]]);
+    is("the closing day's pass reaches it first, whenever it was asked", (JSON.parse(String(last)) as { r?: string }).r, "over");
   }
 
   part("A refund on a shared payment that does not read");

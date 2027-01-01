@@ -361,7 +361,7 @@ export function staysOpenLetter(input: { store: string; storeUrl: string; contac
 }
 
 /** In both letters below: a refund can go out in part, when an invoice was paid in more than one payment or when what is owed is in doubt (#4451). */
-const ABOUT_THE_REST = "If part of your refund was already sent to you, this email is about the rest. Part of the amount above may still be on its way to you: a refund can take 5 to 10 business days to arrive. Check what arrived before you ask the store for the rest.";
+const ABOUT_THE_REST = "Part of that amount may have been sent to you already and still be on its way: a refund can take 5 to 10 business days to arrive. Check what arrived before you ask the store for the rest.";
 
 /**
  * The email to a member whose refund the store's balance did not cover. `amount` is the most still to give: the creator
@@ -373,7 +373,7 @@ export function refundShortLetter(input: { store: string; amount: string; contac
     text: [
       `${input.store} closed today. You had paid for time after today, and up to ${input.amount} of it`,
       "was to be given back to you from the store's own Stripe account. The store's balance did not",
-      "cover it, so this refund could not be made.",
+      "cover all of it.",
       ABOUT_THE_REST,
       "",
       `If ${input.store} has not refunded it to you already, please contact them directly: ${input.contact}`,
@@ -395,8 +395,8 @@ export function refundUnmadeLetter(input: { store: string; amount: string; conta
     subject: `Part or all of your refund from ${input.store} was not made automatically`,
     text: [
       `${input.store} closed today. You had paid for time after today, and up to ${input.amount} of it`,
-      "was to be given back to you from the store's own Stripe account. We could not make this",
-      "refund automatically, so it was not made.",
+      "was to be given back to you from the store's own Stripe account. We could not make all of",
+      "this refund automatically.",
       ABOUT_THE_REST,
       "",
       `If ${input.store} has not refunded it to you already, please contact them directly: ${input.contact}`,

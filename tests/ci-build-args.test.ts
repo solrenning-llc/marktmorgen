@@ -32,7 +32,8 @@ const grandchild = [
 for (const [platform, above] of [["darwin", 3], ["linux", 5]] as const) {
   const child = spawnSync(process.execPath, ["--input-type=module", "--eval", grandchild], {
     encoding: "utf8",
-    env: { ...process.env, ...ciBuildNodeEnvironment(platform, process.env.NODE_OPTIONS) },
+    // Without the options that this test itself was started with: a heap of their own would pass for the build's.
+    env: { ...process.env, NODE_OPTIONS: undefined, ...ciBuildNodeEnvironment(platform) },
   });
   is(`${platform}: it ran`, [child.status, child.stderr], [0, ""]);
   is(`${platform}: its heap is above ${above} GiB`, Number(child.stdout.trim()) > above * 1024 ** 3, true);

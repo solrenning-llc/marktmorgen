@@ -496,7 +496,7 @@ const intentOf = (value: unknown): string =>
 
 /**
  * When a settled checkout's money came in, in milliseconds (#4685): when the payment's own charge settled, its balance
- * transaction, which every reading of a request's checkout asks for. Not told by Stripe, it is when the payment was
+ * transaction, which the readings of a request's checkout ask for with it. Not told by Stripe, it is when the payment was
  * seen. Never the checkout's `created`: its page may have been opened the day before.
  */
 function paidMoment(session: PaidSession, now: number): number {

@@ -11,7 +11,7 @@ import { POST as moveRoute } from "@/app/api/auth/move/route";
 import { repairMove } from "@/lib/move-repair";
 import { claimHandle, storeForEmail } from "@/lib/store";
 import { STEP_SECONDS, base32Decode, codeAt } from "@/lib/totp";
-import { finishSetup, startSetup } from "@/lib/two-step";
+import { finishSetup, settleTwoStep, startSetup } from "@/lib/two-step";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { installSesMailFixture } from "./ses-mail-fixture";
@@ -140,6 +140,18 @@ const main = async () => {
     const token = await linkToMove();
     await real([["SET", lockOf(FROM), "somebody else", "EX", 60]]);
     is("a lock that stays taken is not said as that", [await press(token), ...(await where())], ["/signin?status=move-unread", "old", "old"]);
+  }
+  {
+    await linkToMove();
+    const mine = await holding(FROM);
+    const own = String(mine).replace(/"s":"[^"]*"/, '"s":"another app"');
+    await real([["SET", recordOf(TO), own]]);
+    is("at both, and another app: both stay", [await settleTwoStep(FROM, TO), await holding(FROM), await holding(TO)], ["both", mine, own]);
+    await real([["SET", recordOf(TO), String(mine)]]);
+    await real([["DEL", recordOf(FROM)]]);
+    is("only at the other one: nothing is taken off", [await settleTwoStep(FROM, TO), await holding(TO)], ["away", mine]);
+    await real([["DEL", recordOf(TO)]]);
+    is("at neither: never said as moved", await settleTwoStep(FROM, TO).catch(() => "unknown"), "unknown");
   }
   console.error = error;
   done();

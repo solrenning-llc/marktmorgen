@@ -786,8 +786,9 @@ export default function PrivacyPage() {
           bought something, and the page says the same either way. The
           creators do not see it. In the same way we note which stores&apos;
           lists you joined, and a store that deleted only part of what it kept
-          about you, until the rest is deleted. That note is only for finding
-          you when you ask to be deleted, and it ends after about three years.
+          about you, until a deletion finishes. That note is for finding you
+          when you ask to be deleted, or for a copy of your data, and it ends
+          after about three years.
         </p>
         <p id="affiliate-page">
           <strong className="text-black">Your affiliate programs.</strong> So

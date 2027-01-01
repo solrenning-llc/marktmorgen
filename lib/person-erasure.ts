@@ -125,8 +125,7 @@ export type ErasureNote = "discord-roles" | "email-platform";
 /**
  * Every eraser, in the order they run. The list's own row goes last, after
  * the modules that read it to find what they keep (the key of a person's
- * links, their place in a sequence). One waits for all the rest, and runs only
- * when nothing is left (LAST).
+ * links, their place in a sequence).
  */
 export const ERASERS: Eraser[] = [
   { module: "lib/order-confirmation-outbox.ts", run: (s) => forgetOrderConfirmationMail(s.statsId, s.email) },
@@ -242,7 +241,7 @@ export const ERASERS: Eraser[] = [
 ];
 
 /** Which stores know an address: how the person is found when they ask for a link again (lib/erasure-request.ts). */
-const LAST = "lib/buyer-library.ts";
+const KNOWN_BY = "lib/buyer-library.ts";
 
 export type ErasureResult =
   | { ok: true; parts: ErasedPart[]; records: number; notes: ErasureNote[] }
@@ -408,7 +407,10 @@ export async function erasePerson(
   const files: string[] = [];
   const notes = new Set<ErasureNote>();
   for (const eraser of ERASERS) {
-    if ((eraser.only && eraser.only !== by.kind) || eraser.module === LAST) continue;
+    if (eraser.only && eraser.only !== by.kind) continue;
+    // Which stores know them is kept while an earlier part is left, so that they can ask for the rest (#4601): kept on
+    // purpose, so it is not one of the parts that could not finish.
+    if (eraser.module === KNOWN_BY && failed.length) continue;
     if (eraser.after?.some((module) => failed.includes(module))) {
       failed.push(eraser.module);
       continue;
@@ -456,18 +458,9 @@ export async function erasePerson(
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
     }
   }
-  // With a part left, the store stays noted for the person, also one who was only on its list, so that they are emailed
-  // another link when they ask (#4601): the list's row, the other way to find them, is gone by now.
-  if (failed.length) {
-    await redisPipeline(joinedCommands(scope.sid, email)).catch((error) => console.error("noting the store of an unfinished deletion failed", error));
-  } else {
-    try {
-      parts.push({ module: LAST, records: await forgetLibraryPerson(scope.sid, email) });
-    } catch (error) {
-      console.error(`deleting a person: ${LAST} could not finish`, error);
-      failed.push(LAST);
-    }
-  }
+  // With a part left, the store is noted for the person as one whose list they joined, so that they are emailed another
+  // link when they ask (#4601): the list's row, the other way to find one who never bought, is gone by now.
+  if (failed.length) await redisPipeline(joinedCommands(scope.sid, email)).catch((error) => console.error("noting the store of an unfinished deletion failed", error));
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).
   // What really happened, never more (#4333): a deletion with a part that could not finish says it is not complete, how

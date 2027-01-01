@@ -27,4 +27,4 @@ export const READINGS_RULE_WORDS = `Your numbers are read again when you open yo
  * as it was: the last of them goes in a day.
  */
 export const ofThisAccount = (kept: { account?: unknown } | null, store: { stripeAccountId?: string | null }): boolean =>
-  kept?.account === undefined || store.stripeAccountId === undefined || kept.account === store.stripeAccountId;
+  kept?.account === undefined || kept.account === store.stripeAccountId;

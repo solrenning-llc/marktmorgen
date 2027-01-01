@@ -6,7 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
-import { isMoving, openSession, sendMoveLink } from "@/lib/auth";
+import { isMoving, markBrokenMove, openSession, sendMoveLink } from "@/lib/auth";
 import { POST as moveRoute } from "@/app/api/auth/move/route";
 import { repairMove } from "@/lib/move-repair";
 import { claimHandle, storeForEmail } from "@/lib/store";
@@ -90,6 +90,22 @@ const main = async () => {
     is(`${name}: nothing moved, and said so`, [said, ...(await where()), await isMoving(FROM)], ["/signin?status=move-unread", "old", "old", false]);
   }
 
+  {
+    const token = await linkToMove();
+    let refused = false;
+    redis.pipeline = (async (batch: Batch) => {
+      if (COPY(batch)) {
+        refused = true;
+        throw new Error("no answer");
+      }
+      if (refused && batch.some((command) => String(command[1]).startsWith("nl:auth:sessions:"))) throw new Error("no answer");
+      return real(batch);
+    }) as typeof redis.pipeline;
+    const said = await press(token);
+    redis.pipeline = real;
+    is("the copy refused, and the undo could not log the account out: kept, and said so", [said, await isMoving(FROM)], ["/signin?status=move-busy", true]);
+  }
+
   part("And a second send fails after it");
   for (const at of [COPY, TAKE]) {
     for (const landed of [false, true]) {
@@ -147,6 +163,8 @@ const main = async () => {
     const own = String(mine).replace(/"s":"[^"]*"/, '"s":"another app"');
     await real([["SET", recordOf(TO), own]]);
     is("at both, and another app: both stay", [await settleTwoStep(FROM, TO), await holding(FROM), await holding(TO)], ["both", mine, own]);
+    await markBrokenMove(FROM, TO);
+    is("nor does the repair of a broken move touch either: it waits for a person", [await repairMove(FROM), await holding(FROM), await holding(TO), await isMoving(FROM)], [false, mine, own, true]);
     await real([["SET", recordOf(TO), String(mine)]]);
     await real([["DEL", recordOf(FROM)]]);
     is("only at the other one: nothing is taken off", [await settleTwoStep(FROM, TO), await holding(TO)], ["away", mine]);

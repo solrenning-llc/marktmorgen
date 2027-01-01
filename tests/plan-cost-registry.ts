@@ -1,6 +1,7 @@
 import { CHAT_ADDRESS_FENCE_EXTRA_COMMANDS, CHAT_ADDRESS_FENCE_EXTRA_BYTES } from "@/lib/chat-summary";
 import { CONTACT_LIVE_COMMANDS, INBOX_LIVE_BYTES, INBOX_OPEN_FENCE_COMMANDS } from "@/lib/inbox";
 import { INDEXNOW_BATCH, sitemapUrls } from "@/lib/indexnow";
+import { REMINDER_RETRIES } from "@/lib/reminder-retry";
 import { RELEASE } from "@/lib/redis-lock";
 import { MAX_PER_DAY as CONTACTS_PER_DAY } from "@/lib/store-contact";
 import { HELD_RECHECKS_PER_DAY, HELD_RETRY_COUNTER_SECONDS, HELD_MONTH_COUNT_SECONDS, heldRecheckMemoryUsd } from "@/lib/held-store-rules";
@@ -3939,14 +3940,14 @@ export type AddOnLine = {
  * A yes to a checkout reminder (lib/assistant-reminder.ts keepAssistReminder; #4381), which is written whether its email
  * is ever sent or not: the store may switch the reminders off before it is due. At most ASSIST_REMINDERS_PER_STORE_DAY
  * are taken in each of the 32 day windows that touch a month, each at the commands of a kept one, those inside its script
- * among them, and 4 KiB for its keys, its script and the sentence. Then the job (sendAssistReminders) passes each one once: it looks for
- * what is due, takes it from the line, finds its store, whose record it reads at its longest, and reads the yes. Past the
- * yes's own day it is not read again. firstList is once in a store's life: the list given to
- * a store from before lists, its record read twice and written once at its longest. tests/assistant-reminder-erasure-race.test.ts holds both figures to the real code.
+ * among them, and 4 KiB for its keys, its script and the sentence. Then the job (sendAssistReminders) passes each one: it looks for
+ * what is due, takes it from the line, finds its store, whose record it reads at its longest, reads the yes and, when it
+ * could not go on, puts it back: REMINDER_RETRIES times at the most, and once more for a checkout still open. firstList is once in a store's life: the list given to
+ * a store from before lists, its record read twice and written once at its longest. tests/assistant-reminder-erasure-race.test.ts holds these figures to the real code.
  */
-export const ASSIST_REMIND_YES = { windowsAMonth: 32, commands: 10, bytes: 4_096, passCommands: 7, passBytes: MAX_STORE_BYTES + 4_096, firstListCommands: 7, firstListBytes: 3 * MAX_STORE_BYTES } as const;
+export const ASSIST_REMIND_YES = { windowsAMonth: 32, commands: 10, bytes: 4_096, passes: 2 + REMINDER_RETRIES, passCommands: 8, passBytes: MAX_STORE_BYTES + 4_096, firstListCommands: 7, firstListBytes: 3 * MAX_STORE_BYTES } as const;
 export const ASSIST_REMIND_YES_MONTH =
-  ASSIST_REMIND_YES.windowsAMonth * ASSIST_REMINDERS_PER_STORE_DAY * ((ASSIST_REMIND_YES.commands + ASSIST_REMIND_YES.passCommands) * COMMAND + (ASSIST_REMIND_YES.bytes + ASSIST_REMIND_YES.passBytes) * DB_BYTE) + ASSIST_REMIND_YES.firstListCommands * COMMAND + ASSIST_REMIND_YES.firstListBytes * DB_BYTE;
+  ASSIST_REMIND_YES.windowsAMonth * ASSIST_REMINDERS_PER_STORE_DAY * ((ASSIST_REMIND_YES.commands + ASSIST_REMIND_YES.passes * ASSIST_REMIND_YES.passCommands) * COMMAND + (ASSIST_REMIND_YES.bytes + ASSIST_REMIND_YES.passes * ASSIST_REMIND_YES.passBytes) * DB_BYTE) + ASSIST_REMIND_YES.firstListCommands * COMMAND + ASSIST_REMIND_YES.firstListBytes * DB_BYTE;
 
 const assistant = assistantMonthWorst();
 export const ADD_ON_LINES: AddOnLine[] = [

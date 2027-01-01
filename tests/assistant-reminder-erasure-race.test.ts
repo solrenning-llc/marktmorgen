@@ -432,7 +432,23 @@ async function main(): Promise<void> {
       billed += commands.length + redis.scriptCalls - inside;
       return replies;
     }, () => sendAssistReminders(storeForHandle, Date.now() + 20_000));
-    is("a yes never sent, passed by the job", [pass, billed], [{ sent: 0, skipped: 1, retried: 0 }, ASSIST_REMIND_YES.passCommands]);
+    is("a yes never sent, passed by the job", [pass, billed], [{ sent: 0, skipped: 1, retried: 0 }, ASSIST_REMIND_YES.passCommands - 1]);
+    // Its store does not read, every time: put back until its tries run out.
+    await real([["ZADD", "nl:assist:remindq", 1, entry]]);
+    let passes = 0, dearest = 0;
+    for (let waits = true; waits; passes += 1) {
+      billed = 0;
+      await through(async (commands) => {
+        billed += commands.length;
+        return real(commands);
+      }, () => sendAssistReminders(async (handle) => { await storeForHandle(handle); throw new Error("synthetic: the store did not read"); }, Date.now() + 20_000));
+      dearest = Math.max(dearest, billed);
+      const [again] = (await real([["ZRANGE", "nl:assist:remindq", 0, -1]]))[0] as string[];
+      waits = typeof again === "string";
+      if (waits) await real([["ZADD", "nl:assist:remindq", 1, again]]);
+    }
+    is("one that cannot go on: its passes, and one more for a checkout still open", passes + 1, ASSIST_REMIND_YES.passes);
+    is(`and the dearest of them (${dearest})`, dearest <= ASSIST_REMIND_YES.passCommands, true);
     // The add-on's unit counts its replies: its month of yeses fits beside them, in the room that the add-on keeps.
     const unit = evaluate(assistantUnit(false));
     is(`its month of yeses ($${ASSIST_REMIND_YES_MONTH.toFixed(4)}) is inside the room that the add-on keeps`, unit.usageRoomCents - unit.usageCents - ASSIST_REMIND_YES_MONTH * 100 >= ADD_ON_ROOM_CENTS, true);

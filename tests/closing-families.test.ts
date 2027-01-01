@@ -36,6 +36,8 @@ const TIMED_IN_CODE: Record<string, [string, string]> = {
   // The pace of a store's PayPal batch reads from the studio (a capped part): one mark kept five minutes.
   "nl:pp:pace:": ["lib/paypal-payouts.ts", "SETTLE_PACE_SECONDS"],
   "nl:pp:press:": ["lib/paypal-payouts.ts", "PRESS_PACE_SECONDS"],
+  // The lock of one Discord account (a capped part, a run's checks): six minutes.
+  "nl:dc:mlock:": ["lib/discord-access.ts", "MEMBER_LOCK_SECONDS"],
   // A store's search index (a capped part): one record kept ten minutes.
   "nl:search:": ["lib/store-search-index.ts", "SEARCH_INDEX_SECONDS"],
   // A store's Blob folder listed once a day, its total and the hourly tally (a capped part): each key kept three days.

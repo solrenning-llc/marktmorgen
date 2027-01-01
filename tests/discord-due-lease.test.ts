@@ -11,6 +11,7 @@
 import { addProduct, claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { emailKey, storeKey } from "@/lib/learn";
 import { CHECK_HOURS } from "@/lib/discord-rules";
+import * as access from "@/lib/discord-access";
 import { joinServer, sweepDiscord } from "@/lib/discord-access";
 import { DISCORD_DUE_PER_RUN, DUE_LEASE_SECONDS, checkSoon, dueMembers, forgetMember, readMember, setProductRoles } from "@/lib/discord-store";
 import { seedDiscordServer as saveServer } from "./discord-server-fixture";
@@ -176,19 +177,35 @@ async function main(): Promise<void> {
   stripe = "active";
   await plain([["DEL", `nl:dc:ok:${room}:${emailKey(BEA_MAIL)}:${productId}`]]);
   const realLine = redis.pipeline;
+  let rejoining: ReturnType<typeof joinServer> | null = null;
+  let turnedAway: unknown = "never asked";
+  let joinedMeanwhile = false;
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (commands.some((c) => c[0] === "ZREM" && c[1] === "nl:dc:due" && c[2] === beaEntry)) {
-      // She presses the button again just before the line is cleared for her.
-      redis.pipeline = realLine;
-      const rejoined = await joinServer({ store, email: BEA_MAIL, accessToken: "t", user: { id: BEA, name: "Bea" } });
-      is("set-up: she is back in the server, in line", [rejoined.ok, (await score(beaEntry)) !== null], [true, true]);
-      redis.pipeline = (async (c2: (string | number)[][]) => realLine(c2)) as typeof redis.pipeline;
+      // She presses the button again just before the line is cleared for her: her join waits for the check to end.
+      let asked!: () => void;
+      const first = new Promise<void>((resolve) => (asked = resolve));
+      redis.pipeline = (async (batch: (string | number)[][]) => {
+        const out = await realLine(batch);
+        if (batch[0][0] === "SET" && batch[0][1] === access.memberLockKey?.(room, BEA) && turnedAway === "never asked") {
+          turnedAway = out[0];
+          asked();
+        }
+        return out;
+      }) as typeof redis.pipeline;
+      rejoining = joinServer({ store, email: BEA_MAIL, accessToken: "t", user: { id: BEA, name: "Bea" } }).finally(() => (joinedMeanwhile = true));
+      // The line is cleared only once her join has asked for the lock (or is done, where there is none).
+      await Promise.race([first, rejoining]);
+      const out = await realLine(commands);
+      is("her join was turned away while the check holds her account, and is not done", [turnedAway, joinedMeanwhile, await readMember(room, BEA)], [null, false, null]);
+      return out;
     }
     return realLine(commands);
   }) as typeof redis.pipeline;
   clock += DUE_LEASE_SECONDS * 1_000 + 2_000;
   await sweepDiscord(Date.now() + 30_000, clock);
   redis.pipeline = realLine;
+  is("she is back in the server", (await rejoining!)?.ok, true);
   is("she holds the role", (await readMember(room, BEA))?.r, [ROLE]);
   is("and is still in line, so a later refund is checked", (await score(beaEntry)) !== null, true);
   part("What the line costs, counted (Claude 7 on #4239): a company fixed cost of the scheduled job, never zero");

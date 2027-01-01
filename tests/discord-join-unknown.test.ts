@@ -2,8 +2,8 @@
  * "Join the Discord" (app/api/store/discord/join/route.ts) on reads that are not known (rule 24). The connected
  * server read in another shape (lost, text, a list, broken JSON) was read by readServer as "no server", so a buyer was
  * told the store has no Discord ("off"); and a Stripe read of the order that failed (readOrder's "error") was told
- * "No purchase with Discord access" ("none"). Both are unknown: the buyer now hears "failed" (nothing changed, try
- * again), never off or none, and no trip to Discord is started. Synthetic only: an in-memory Redis, a stand-in for
+ * "No purchase with Discord access" ("none"). Both are unknown: the buyer now hears "failed" (try again),
+ * never off or none, and no trip to Discord is started. Synthetic only: an in-memory Redis, a stand-in for
  * Stripe and Discord; nothing real is reached.
  */
 import { test, beforeEach } from "node:test";

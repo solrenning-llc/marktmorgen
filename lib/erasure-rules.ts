@@ -138,7 +138,11 @@ export const ERASE_SUBMISSIONS: readonly [number, number] = [301, 140_000];
 // forgetRecoveryPerson), one SMEMBERS, the note deleted inside the marks' one DEL: 576 before ERASE_SUBMISSIONS.
 // And (#3968) the private feeds of the products in the catalog go in one script (lib/podcast-access.ts, FORGET_FEEDS: its
 // EVAL, an MGET and a DEL) where one DEL was sent: two more.
-export const ERASE_FIXED_COMMANDS = 578 + ERASE_SUBMISSIONS[0];
+// And (review of #6010) the two locks of lib/discord-access.ts forgetDiscordPerson, the person's and their Discord
+// account's: each asked for three times at the most and let go in one EVAL of two calls, and the account read again under
+// them, thirteen commands. Four take the place of the EXPIREs that Codex L on #4871 took away, still counted until then;
+// nine more: 587.
+export const ERASE_FIXED_COMMANDS = 587 + ERASE_SUBMISSIONS[0];
 /**
  * Bytes every erasure moves whatever the store: keys, small records, a sync log's jobs, the store's own record read
  * again, and those commands; 310,000 before (Claude 3 on #3473) the memberships whose invitations wait to be deleted

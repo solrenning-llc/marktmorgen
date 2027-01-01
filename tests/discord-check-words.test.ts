@@ -8,6 +8,7 @@
  * every CHECK_HOURS, and nothing is taken while Stripe cannot be reached.
  */
 import { readFileSync } from "node:fs";
+import { DISCORD_WORDS } from "@/lib/buyer-words/discord";
 import { CHECK_HOURS } from "@/lib/discord-rules";
 import { done, is, part } from "./check";
 
@@ -16,9 +17,9 @@ const read = (file: string) => readFileSync(file, "utf8");
 part("What the code does");
 is("the next check is CHECK_HOURS after the last", read("lib/discord-store.ts").includes('["ZADD", DUE_KEY, Math.floor(now / 1000) + CHECK_HOURS * 3_600, `${sid}|${userId}`]'), true);
 is("run by a job every half hour", /"path": "\/api\/cron\/discord",\s*"schedule": "17,47 \* \* \* \*"/.test(read("vercel.json")), true);
-is("Stripe not answering: kept, and checked again later", /Stripe could not be asked: nothing is taken on a guess\.[\s\S]{0,200}await keepMember\(room, sid, userId, member, now\);/.test(read("lib/discord-access.ts")), true);
+is("Stripe not answering: kept, and checked again later", /Stripe could not be asked: nothing is taken on a guess\.[\s\S]{0,200}await keepCheckedMember\(room, sid, userId, row\.raw, member, now\)\)\) return "gone";\s*return "later";/.test(read("lib/discord-access.ts")), true);
 is("six hours", CHECK_HOURS, 6);
-is("Discord refusing a role: kept, and tried again at the next check", /if \(done === "failed"\) failed = true;[\s\S]{0,40}if \(failed\) \{\s*await keepMember\(room, sid, userId, member, now\);/.test(read("lib/discord-access.ts")), true);
+is("Discord refusing a role: kept, and tried again at the next check", /if \(done === "failed"\) failed = true;[\s\S]{0,40}if \(failed\) \{\s*if \(!\(await keepCheckedMember\(room, sid, userId, row\.raw, member, now\)\)\) return "gone";\s*return "later";/.test(read("lib/discord-access.ts")), true);
 is("only a refund in full takes access away", read("lib/community-access.ts").includes("refundedInFull"), true);
 
 part("What the pages say");
@@ -36,4 +37,6 @@ is("the studio's list of people: about every CHECK_HOURS", read("components/disc
 for (const [file, text] of [["components/discord-studio.tsx", read("components/discord-studio.tsx")], ["app/studio/discord/page.tsx", studio], ["lib/feature-pages.ts", feature], ["lib/help-content.ts", help], ["lib/discord-rules.ts", read("lib/discord-rules.ts")]] as const) {
   is(`${file}: no "within" a time for roles, and no flat "every six hours" for the checks`, [/taken back within|within (six|\$\{CHECK_HOURS\}) hours|within CHECK_HOURS/.test(text), /checked again every (six|\$\{limits\.hours\}) hours/.test(text)], [false, false]);
 }
+is("a join that did not work, or whose store disconnected meanwhile, may have changed something: no language says that nothing was",
+  Object.entries(DISCORD_WORDS).filter(([, w]) => [w.notices.failed, w.notices.off].some((said) => said.body.includes(w.notices.declined.title))).map(([language]) => language), []);
 done();

@@ -803,7 +803,7 @@ export type Paid = {
 };
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
-  /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). */
+  /** "confirming": another return of the same order was counted for a try first and may be taking the payment now (captureOrder). */
   | { ok: false; reason: "unknown" | "pending" | "declined" | "mismatch" | "error" | "confirming" | "changed" };
 
 /** Whether PayPal is still being waited on for an order this store opened. */

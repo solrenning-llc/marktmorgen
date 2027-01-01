@@ -110,10 +110,10 @@ export const COMMERCIAL_TERMS_MAX_BYTES = 64 * 1024;
 export const COMMERCIAL_TERMS_VERSIONS_MOST = 64;
 /**
  * The most contracts one ledger admits, so that it always fits in a backup with every version of the terms: the script
- * counts them and refuses one more. CONTRACT_BYTES_MOST is the most that one contract ever keeps there, names included:
+ * counts them and refuses one more. CONTRACT_BYTES_MOST is over the most that one contract ever keeps there, names included:
  * its receipt (1,024 and the contract it follows), its digest, its pending and active pointers and proof (256), a restart's
- * intent (4,096), owner, checkpoint (384) and publication (1,536), and twelve months of resources (140 each), each held by
- * the script that writes it. What follows a full ledger is the succession's (#6337), not built.
+ * intent (4,096), owner, checkpoint (384) and publication (1,536), and twelve months of resources (140 each), each held
+ * by the code or the script that writes it. What follows a full ledger is the succession's (#6337), not built.
  */
 export const CONTRACTS_A_LEDGER_MOST = 500;
 export const CONTRACT_BYTES_MOST = 11_000;

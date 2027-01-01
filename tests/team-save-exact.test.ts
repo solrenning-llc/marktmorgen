@@ -59,6 +59,10 @@ async function main(): Promise<void> {
   part("Another change to the team, with the same answer");
   is("a role: unknown, and the member keeps the one they had", [await setAnswered(store.sid, [null], () => setMemberRole(store, MATE, "support")).then(() => "said done", (error: unknown) => error instanceof UnknownReplyError), (await readTeam(store.sid)).members.map((m) => m.role)], [true, ["editor"]]);
 
+  await original([["DEL", `nl:team:${store.sid}`]]);
+  is("the first of a team, with no record there after it: unknown, and nobody is on it", [await setAnswered(store.sid, [null], () => putMember(store, MATE, "editor")).then(() => "said done", (error: unknown) => error instanceof UnknownReplyError), (await readTeam(store.sid)).members], [true, []]);
+  await putMember(store, MATE, "editor");
+
   part("The write made, and answered in another shape");
   const lines = await logLines(store.sid);
   is("read back, so said as done, and logged once", [await setAnswered(store.sid, [null], () => setRequireTwoStep(store, true, OWNER), true), (await readTeam(store.sid)).requireTwoStep, await logLines(store.sid) - lines], [true, true, 1]);

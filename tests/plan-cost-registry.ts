@@ -190,6 +190,7 @@ import { MAX_COMPANIES_BYTES, MAX_COMPANY_PEOPLE, MAX_COMPANY_RECORD_BYTES, STUD
 import { type ReadShape, CALENDAR_BUILD_SHAPE, CALENDAR_FILE_BYTES, CALENDAR_POLL_SHAPE, CALENDAR_REFUSED_PRICED_PER_HOUR, CALENDAR_REFUSED_SHAPE, KEPT_READINGS_SHAPE, LIFE_FILL_SHAPE, LIST_MADE_SHAPE, MEMBERS_READ_SHAPE, SALES_READ_SHAPE, STATS_READ_SHAPE, STORE_LOCK_TRIES } from "@/lib/read-ceilings";
 import { CALENDAR_BUILDS_PER_DAY, CALENDAR_COPY_SECONDS, CALENDAR_CREDITS_PER_DAY, CALENDAR_POLLS_PER_HOUR } from "@/lib/calendar-sync";
 import { PATH_LEAD_COMMANDS } from "@/lib/path-lead";
+import { JOIN_CONFIRM_COMMANDS } from "@/lib/store-join";
 import { HEAVY_READINGS_PER_DAY, READING_COPY_MAX_BYTES, READING_KEEP_SECONDS, READING_KINDS, STORE_READINGS_PER_DAY } from "@/lib/store-readings";
 import { SUPPORT_ANNOUNCED_DAILY, SUPPORT_DAILY, SUPPORT_FILE_BYTES_DAILY, SUPPORT_HELD_NOTICES_DAILY } from "@/lib/inbound-mail";
 import { UNWRITTEN_LINKS_PER_RUN, UNWRITTEN_LINK_COMMANDS } from "@/lib/winback-send";
@@ -1414,9 +1415,10 @@ export const UNIT_COST: Record<AllowanceKind, number> = {
   // An email sent from inside a request or a job already counted, and its count.
   email: PER_EMAIL + (TAKE_COMMANDS + CART_NOTE_COMMANDS + RECOVERY_ADMIT_EXTRA_COMMANDS) * COMMAND,
   // An access email; and since 9 November 2026 (13 [D10], review 6748073377 of #3431, M2) the Path lead its link may
-  // count when the address uses it (lib/path-lead.ts): the public requests a sign-up's and a waitlist's confirmation
-  // take do not pay for it, so its PATH_LEAD_COMMANDS are priced here, with the email that carried the link.
-  transactional: PER_EMAIL + (6 + PATH_LEAD_COMMANDS + TAKE_COMMANDS) * COMMAND,
+  // count when the address uses it (lib/path-lead.ts): a sign-up's and a waitlist's confirmation routes take no
+  // public request, so their PATH_LEAD_COMMANDS are priced here, with the email that carried the link. So is the whole
+  // press of a sign-up's link (lib/store-join.ts, #4268), which works once.
+  transactional: PER_EMAIL + (6 + PATH_LEAD_COMMANDS + JOIN_CONFIRM_COMMANDS + TAKE_COMMANDS) * COMMAND,
   // A call out, waited on at 2 GB for ten seconds.
   integration: request("wait", 10 + TAKE_COMMANDS, 21_024), // +1 KiB for the exact ref/legacy cap in paypal-link-live:v2; the owner record stays inside Redis.
   // What a buyer does inside what they bought (lib/buyer-actions.ts): the
@@ -2598,9 +2600,10 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/email.ts", names: ["EmailMeter", "metered"] },
       { file: "lib/path-lead.ts", names: ["PATH_LEAD_COMMANDS", "countConfirmedLead"] },
       { file: "app/api/store/join/confirm/route.ts", names: ["countConfirmedLead"] },
+      { file: "lib/store-join.ts", names: ["JOIN_CONFIRM_COMMANDS"] },
       { file: "app/api/store/waitlist/confirm/route.ts", names: ["countConfirmedLead"] },
     ],
-    basis: "The plan's access emails, each at the most an email costs and its count; taken from the store's window before sending, refused past it. Since 9 November 2026 each also carries the Path lead its sign-up or waitlist link may count when it is used (lib/path-lead.ts, 13 [D10]): PATH_LEAD_COMMANDS (one script's EVAL and the eight it runs, as Upstash bills them: the deletion check, two TYPEs, the erasure note's three, the mark and the count, taken together so an address already deleted writes nothing and a mark never stands without its note or its count), held in tests/path-lead-confirmed.test.ts; the public requests the confirmation routes take do not pay for it. The join link is deleted on use and the waitlist's later presses do not ask (`first`), save one that puts somebody deleted from the store back on the list, which takes a public request more for it or does not ask (lib/waitlist.ts, confirmSpot); two presses at the same instant can each send the script, eight commands that write nothing more.",
+    basis: "The plan's access emails, each at the most an email costs and its count; taken from the store's window before sending, refused past it. Since 9 November 2026 each also carries the Path lead its sign-up or waitlist link may count when it is used (lib/path-lead.ts, 13 [D10]): PATH_LEAD_COMMANDS (one script's EVAL and the eight it runs, as Upstash bills them: the deletion check, two TYPEs, the erasure note's three, the mark and the count, taken together so an address already deleted writes nothing and a mark never stands without its note or its count), held in tests/path-lead-confirmed.test.ts; the confirmation routes take no public request. The join link is deleted on use and the waitlist's later presses do not ask (`first`), save one that puts somebody deleted from the store back on the list, which takes a public request more for it or does not ask (lib/waitlist.ts, confirmSpot); two presses at the same instant can each send the script, eight commands that write nothing more.",
   },
   {
     id: "store-email",
@@ -3053,8 +3056,6 @@ export const COST_LINES: CostLine[] = [
       // most JOIN_GRANT_CALLS inside it, in place of the plain four-command pipeline, inside the join's own request
       // (withinStore "join-ip"); a store whose erasure began writes nothing and sends no email.
       { file: "lib/store-join.ts", names: ["SAVE_GRANT_IF_LIVE", "JOIN_GRANT_CALLS", "withinStore(\"join-ip\""] },
-      // Its confirm press (app/api/store/join/confirm/route.ts) takes JOIN_CONFIRM_UNITS of the store's requests before it writes, or writes nothing (review of #6147), as its page takes none: the sign-up itself is 36 commands at the most against the two requests' 36, held in tests/join-confirm-cost.test.ts, which names what a sign-up sets off and the 36 leave out. Of that, what is spent on trying to start a workflow is on no line here, from this moment or another (#6346). Each round more after a row changed meanwhile takes a request of its own.
-      { file: "lib/store-join.ts", names: ["JOIN_CONFIRM_UNITS", "takePublicRequest(store, \"public\", Date.now(), JOIN_CONFIRM_UNITS)"] },
       { file: "lib/vault.ts", names: ["for (let page = 0; page < VAULT_LIST_PAGES; page += 1)"] },
       // A waitlist's confirm press writes its entry back in WAIT_CONFIRM (#4268), one EVAL and WAIT_CONFIRM_CALLS inside it, and takes WAIT_CONFIRM_UNITS more of the store's requests before it writes (#4404).
       { file: "lib/waitlist.ts", names: ["WAIT_CONFIRM", "WAIT_CONFIRM_CALLS", "WAIT_CONFIRM_UNITS", "takePublicRequest(store, \"public\", Date.now(), WAIT_CONFIRM_UNITS)"] },

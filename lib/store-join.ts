@@ -175,14 +175,15 @@ export async function readJoinToken(token: string): Promise<Grant | null> {
   }
 }
 
-export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok: false; reason: "expired" | "full" | "busy" };
+export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok: false; reason: "expired" | "full" };
 
 /**
- * Public requests of the store's a press takes before it writes anything: they pay for the whole press, for the page the
- * button is on takes none. Held over the whole route in tests/join-confirm-cost.test.ts and named in
- * tests/plan-cost-registry.ts.
+ * The most database commands that pressing a link once spends, over the whole route and what it does after its answer,
+ * but for the workflows that it starts, which are priced as runs. It takes none of the store's public requests: a link
+ * is used once, so its press is priced with the access email that carried it (tests/plan-cost-registry.ts). Held in
+ * tests/join-confirm-cost.test.ts.
  */
-export const JOIN_CONFIRM_UNITS = 2;
+export const JOIN_CONFIRM_COMMANDS = 150;
 
 /**
  * Presses the button: the address joins the list as someone who asked to
@@ -192,9 +193,6 @@ export const JOIN_CONFIRM_UNITS = 2;
 export async function confirmJoin(token: string, store: Store | null): Promise<ConfirmResult> {
   const grant = await readJoinToken(token);
   if (!grant || !store || store.statsId !== grant.s || !store.listId) return { ok: false, reason: "expired" };
-  // Refused for want of a request: nothing is written and the link is left as it is, so the page says to press it again
-  // later, not that it expired.
-  if (!(await takePublicRequest(store, "public", Date.now(), JOIN_CONFIRM_UNITS))) return { ok: false, reason: "busy" };
   // The list's room in the store's data room is its room too: past it, the address is not added, as on a full list.
   // Fenced by its own link (#4268, as lib/waitlist.ts confirmSpot): the person's erasure deletes the link (its erasure
   // note) and writes the erasure print, so a confirmation whose link was read before the erasure and whose write lands

@@ -18,9 +18,11 @@ const invoice = (id: string, created: number, paidAt: number | null, cents = 750
 });
 /** What the account holds, newest first; the list answers as Stripe's does, by when an invoice was made. */
 let held: ReturnType<typeof invoice>[] = [];
+let calls = 0;
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input));
   const from = Number(url.searchParams.get("created[gte]") ?? 0);
+  if (url.pathname.endsWith("/invoices")) calls += 1;
   const all = url.pathname.endsWith("/invoices") ? held.filter((each) => each.created >= from) : [];
   const start = all.findIndex((each) => each.id === url.searchParams.get("starting_after")) + 1;
   return new Response(JSON.stringify({ object: "list", data: all.slice(start, start + 100), has_more: all.length > start + 100 }));
@@ -55,10 +57,11 @@ async function main(): Promise<void> {
   is("made before it and paid in it: counted; paid before it: not", [read.d90.cents, read.d90.payments, read.partial], [321, 3, false]);
   is("each on its own day", read.bySourceDay?.newsletter, { [day(daysAgo(5))]: 1, [day(daysAgo(80))]: 20, [day(daysAgo(89))]: 300 });
 
-  part("A store with eleven renewals a day for 152 days");
-  held = Array.from({ length: 152 * 11 }, (_, n) => invoice(`in_many${n}`, daysAgo(0.05 + n / 11), daysAgo(0.05 + n / 11), 1));
-  const many = (await readSales(store, NOW))!.renewals!;
-  is("its 90 days are read whole, as when only they were asked for", [many.d90.payments, many.partial], [990, false]);
+  part("A store with more invoices than the ten pages that are read");
+  const many = (perDay: number) => Array.from({ length: 152 * perDay }, (_, n) => invoice(`in_many${n}`, daysAgo(0.05 + n / perDay), daysAgo(0.05 + n / perDay), 1));
+  const readMany = async (perDay: number) => { held = many(perDay); calls = 0; const it = (await readSales(store, NOW))!.renewals!; return [it.d90.payments, it.partial, calls]; };
+  is("the 90 days fit: whole, in ten calls and no more", await readMany(9), [810, false, 10]);
+  is("the 90 days do not: partial", await readMany(12), [1000, true, 10]);
   done();
 }
 void main();

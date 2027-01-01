@@ -1443,8 +1443,6 @@ const paidSeconds = (invoice: Record<string, unknown>): number =>
 
 /** How long before a window the invoices paid in it are looked for: Stripe retries a payment for up to two months (https://docs.stripe.com/billing/revenue-recovery/smart-retries). */
 const RENEWAL_RETRY_SECONDS = 62 * 86_400;
-/** Pages of paid invoices read for the 90 days and those 62: as many a day as the 10 that the 90 alone had. */
-const RENEWAL_PAGES = 17;
 
 /** A money amount Stripe gives in whole minor units: a safe integer, zero or more. Anything else is unreadable (null), never zero. */
 function minorUnits(value: unknown): number | null {
@@ -1550,7 +1548,8 @@ async function readRenewals(store: Store, since: number, now: number, pages: num
     const last = rows[rows.length - 1];
     after = typeof last.id === "string" ? last.id : "";
     if (!after) break;
-    if (page === pages - 1) partial = true;
+    // Newest first: past the window's start, only ones made before it are left, looked for as far as the pages go.
+    if (page === pages - 1 && !(Number(last.created) < since)) partial = true;
   }
   const entries = renewalEntries(store, invoices);
   // A renewal in a currency the answer does not name is in no total: the reading is incomplete.
@@ -1910,7 +1909,7 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
   const [{ sales: read, partial: readPartial }, renewalRead, refundRead, disputeRead] = await Promise.all([
     readPaidSales(store, sinceBefore, 20),
     store.stripeAccountId
-      ? readRenewals(store, since, now, RENEWAL_PAGES).catch((error) => {
+      ? readRenewals(store, since, now, 10).catch((error) => {
           console.error("reading renewals failed", error);
           return undefined;
         })

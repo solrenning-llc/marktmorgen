@@ -48,7 +48,7 @@ import { type Claimed, releaseMark } from "@/lib/claim-mark";
 import { SITE_URL } from "@/lib/site-url";
 import { type Held, LockBusyError, deleteIfHeldOnly, setIfHeldOnly, withLock } from "@/lib/redis-lock";
 import { removalWhen } from "@/lib/removal-time";
-import { recoveryAddressOf, twoStepOn } from "@/lib/two-step";
+import { MoveSplitError, OwnWaysInError, recoveryAddressOf, twoStepOn } from "@/lib/two-step";
 
 /** Passkeys one account may hold. */
 export const MAX_PASSKEYS = 10;
@@ -530,14 +530,6 @@ export class RemovalUnsentError extends Error {
   }
 }
 
-/** Thrown when moving passkeys failed in a way that could not be put back cleanly: the move is left for the repair. */
-export class MoveSplitError extends Error {
-  constructor() {
-    super("moving passkeys could not be put back");
-    this.name = "MoveSplitError";
-  }
-}
-
 /**
  * Asked by a session opened without a valid second step: the passkey is
  * removed REMOVAL_DAYS after its own first request (asking again does not
@@ -950,7 +942,7 @@ export async function movePasskeys(from: string, to: string, now = Date.now()): 
   let due: Due = NONE;
   await withPasskeys(source, (heldFrom) =>
     withPasskeys(address, async (heldTo) => {
-      if (await holdsPasskeys(address)) throw new Error("the new address holds passkeys of its own");
+      if (await holdsPasskeys(address)) throw new OwnWaysInError();
       due = (await removeDue(heldFrom, source, now)) ?? NONE;
       const list = await listPasskeys(source);
       const pending = await readDrop(source);

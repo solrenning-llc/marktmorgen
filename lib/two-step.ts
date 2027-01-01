@@ -1104,26 +1104,79 @@ export async function discardTwoStep(email: string): Promise<boolean> {
 }
 
 export async function moveTwoStep(from: string, to: string): Promise<void> {
-  await withTwoStep(from, (heldFrom) =>
-    withTwoStep(to, async (heldTo) => {
-      const record = await read(from);
-      if (!record) return;
-      // Never onto an address with a two-step record of its own: two accounts' codes are never merged (app/api/auth/move refuses it first).
-      if (await read(to)) throw new Error("the new address has two-step login of its own");
-      // As finishSetup does (review of #2556): a mark "app" or "recovery" an earlier app of `to` left on one of its
-      // sessions would hold again once this app is there, so those sessions go first. Unread
-      // (SessionsUnknownError), nothing moves: the move is refused, or the repair waits (lib/move-repair.ts).
-      await dropSecondStep(to, (mark) => mark === "app" || mark === "recovery");
-      const opened = unseal(record.s, context(from));
-      // The app's secret is sealed again for the new address. One that no longer
-      // opens (the root secret was rolled) still moves, so its recovery codes go
-      // on letting the person in rather than the second step quietly ending.
-      if (!(await writeHeld(heldTo, to, opened.ok ? { ...record, s: seal(opened.value, context(to)) } : record, { absent: true }))) throw new Error("moving two-step login lost its lock");
-      if (!(await deleteHeld(heldFrom, [recordKey(from)]))) {
-        // Never on both addresses: the copy goes again, and the move is refused.
-        await deleteHeld(heldTo, [recordKey(to)]);
-        throw new Error("moving two-step login lost its lock");
-      }
+  // Whether a copy may be at `to`.
+  let copied = false;
+  try {
+    await withTwoStep(from, (heldFrom) =>
+      withTwoStep(to, async (heldTo) => {
+        const record = await read(from);
+        if (!record) return;
+        // Never onto an address with a two-step record of its own: two accounts' codes are never merged (app/api/auth/move refuses it first).
+        if (await read(to)) throw new OwnWaysInError();
+        // As finishSetup does (review of #2556): a mark "app" or "recovery" an earlier app of `to` left on one of its
+        // sessions would hold again once this app is there, so those sessions go first. Unread
+        // (SessionsUnknownError), nothing moves: the move is refused, or the repair waits (lib/move-repair.ts).
+        await dropSecondStep(to, (mark) => mark === "app" || mark === "recovery");
+        const opened = unseal(record.s, context(from));
+        // The app's secret is sealed again for the new address. One that no longer
+        // opens (the root secret was rolled) still moves, so its recovery codes go
+        // on letting the person in rather than the second step quietly ending.
+        const copy = opened.ok ? { ...record, s: seal(opened.value, context(to)) } : record;
+        copied = true;
+        if (!(await writeHeld(heldTo, to, copy, { absent: true }))) throw new Error("the copy of two-step login was not confirmed");
+        if (!(await deleteHeld(heldFrom, [recordKey(from)]))) throw new Error("taking two-step login off the old address was not confirmed");
+      }),
+    );
+  } catch (error) {
+    if (!copied) throw error;
+    // Tried twice: one more answer lost leaves nothing for the repair.
+    const now = await settleTwoStep(from, to).catch(() => settleTwoStep(from, to)).catch(() => {
+      console.error("settling a move of two-step login failed");
+      throw new MoveSplitError();
+    });
+    // The old address's record is gone, and only its delete's answer was lost: it moved.
+    if (now !== "away") throw error;
+  }
+}
+
+/** The app's secret, or, when it no longer opens (the root secret was rolled), its sealed form, which a move keeps. */
+function appOf(record: TwoStep, email: string): string {
+  const opened = unseal(record.s, context(email));
+  return opened.ok ? opened.value : record.s;
+}
+
+/**
+ * Two-step login may be at both addresses after a move whose writes were not confirmed: refused, or made with the
+ * answer lost (#6366). What both hold says which. "home": only `home` holds it, once a copy of the same app at `away`
+ * is taken off. "away": it left `home`, and only `away` holds it. "both": the one at `away` is another app, its own,
+ * and is never touched. Nothing is taken off before the record is seen at `home`. Throws when none of it is known.
+ */
+export async function settleTwoStep(home: string, away: string): Promise<"home" | "away" | "both"> {
+  return withTwoStep(home, () =>
+    withTwoStep(away, async (held) => {
+      const [kept, other] = [await read(home), await read(away)];
+      if (!kept && !other) throw new Error("neither address holds the two-step login");
+      if (!kept) return "away";
+      if (!other) return "home";
+      if (appOf(kept, home) !== appOf(other, away)) return "both";
+      if (!(await deleteHeld(held, [recordKey(away)]))) throw new Error("taking off a copy of two-step login was not confirmed");
+      return "home";
     }),
   );
+}
+
+/** Thrown when the ways in could not be moved, nor put back cleanly: the move is left for the repair (lib/move-repair.ts). */
+export class MoveSplitError extends Error {
+  constructor() {
+    super("moving the ways in could not be put back");
+    this.name = "MoveSplitError";
+  }
+}
+
+/** Thrown when the new address has passkeys or two-step login of its own: nothing moves onto it. */
+export class OwnWaysInError extends Error {
+  constructor() {
+    super("the new address has ways in of its own");
+    this.name = "OwnWaysInError";
+  }
 }

@@ -124,7 +124,7 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
     });
   }
   // After their record, which a message needs to be written (lib/community-chat.ts CHAT_SAY_IF_MEMBER, #4670): one on its
-  // way while this ran is in the room by now, and goes here, or is never written. Found by the member's key, not by the
+  // way while this ran is in the room by now, and goes here, or is not written, unless they come back first (#6368). Found by the member's key, not by the
   // record, so a retry reaches it too.
   await step(() => forgetChatPerson(id, who));
   if (failures.length) throw failures[0];

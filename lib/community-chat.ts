@@ -196,7 +196,8 @@ export type SaidResult =
 /**
  * A member's room message, written only while their record is there, in one step (#4670): a person's deletion takes the
  * record and then what they said in the room (lib/community-erasure.ts), so a message written before the record went is
- * found and deleted, and none is written after it. KEYS: the members, the room. ARGV: the member, the message's number,
+ * found and deleted, and none is written after it while they have no record. Somebody who comes back in between has one
+ * again, and a message on its way since before is then written (#6368). KEYS: the members, the room. ARGV: the member, the message's number,
  * the message, and the room's last rank to let go. Answers -1 with nothing written when the record is not there, else
  * what the ZADD and the ZREMRANGEBYRANK answered. Billed as the EVAL and the calls inside: four commands.
  */

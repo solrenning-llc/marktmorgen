@@ -5,6 +5,7 @@
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createElement } from "react";
+import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StudioMenu } from "@/components/studio-menu";
 import { BAR_PLACES, NO_MENU, STUDIO_MENU, menuFor, placeOf } from "@/lib/studio-menu";
@@ -55,6 +56,11 @@ is("a phone's bar holds the first four", (bar.match(/<li>/g) ?? []).length, BAR_
 is("and More the other three", ["Store", "Insights", "Settings"].every((label) => more.includes(`<span>${label}</span>`)), true);
 const five = renderToStaticMarkup(createElement(StudioMenu, { links: linksOf("editor") }));
 is("the studio's header draws it", /<StudioMenu links=\{menuFor\(/.test(readFileSync("components/studio-header.tsx", "utf8")), true);
+const drawnAt = (path: string) => renderToStaticMarkup(createElement(PathnameContext.Provider, { value: path }, createElement(StudioMenu, { links: linksOf("owner") })));
+const hrefs = (path: string) => [...drawnAt(path).slice(0, drawnAt(path).indexOf("<details>")).matchAll(/class="sm-link"[^>]*href="([^"]*)"|href="([^"]*)"[^>]*class="sm-link"|<a class="sm-link"[^>]*href="([^"]*)"/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+is("on the studio home, Home is its top and the others its parts, so the browser says the address changed", [hrefs("/studio")[0], hrefs("/studio")[1]], ["#top", "#products"]);
+is("on another screen they are the studio's address, on the same store", [hrefs("/studio/people")[0], hrefs("/studio/people")[1]], ["/studio?store=s1", "/studio?store=s1#products"]);
+is("the place the person is in says so", [/aria-current="page"[^>]*>(?:(?!<\/a>).)*<span>Home</.test(drawnAt("/studio")), /aria-current="true"[^>]*>(?:(?!<\/a>).)*<span>Customers</.test(drawnAt("/studio/people"))], [true, true]);
 is("five places fit without More", [five.includes("<details>"), five.includes("sm-rest")], [false, false]);
 
 part("The room it takes and its targets");

@@ -93,7 +93,7 @@ import { BUYER_NOTICE_DAYS, BUYER_NOTICE_FROM, EMAILS_PER_BUYER_PER_ENDING, STRI
 import { creditKey, forgetCredit } from "@/lib/closing-credit";
 import { FINAL_INDEX, HELD_INDEX, forgetHeld, holdCharges, holdCounts, paidPeriods, retryHolds, savePaidPeriod, workKey } from "@/lib/closing-holds";
 import { buyerPagesCap, forgetTold, tellBuyers, tellRefundShort, toldKey } from "@/lib/closing-buyers";
-import { giveBackUnused, unusedRows, unusedSummary } from "@/lib/closing-refunds";
+import { giveBackUnused, pendingSeen, unusedRows, unusedSummary } from "@/lib/closing-refunds";
 import { stillToGive, unusedOf, type PaidPeriod } from "@/lib/closing-buyers-rules";
 import { formatMoney } from "@/lib/money";
 import { normaliseEmail } from "@/lib/auth";
@@ -1600,7 +1600,7 @@ async function closingSteps(store: Store, key: string, state: State, endedAt: nu
       if (settled.answered && lapsed && !next.renewals) return { key, state: "held", note: "the renewals it sold are not all stopped yet", overdue: "other" };
       const unsettled = await readUnused();
       if (!unsettled) return unread;
-      const left = unsettled.filter((row) => row.paid.r !== "pending");
+      const left = unsettled.filter((row) => row.paid.r !== "pending" || !pendingSeen(row.paid, next.day ?? day));
       if (settled.failed > 0 || left.length > 0) {
         // Rows past one request or the run's time are progress, carried on tomorrow. Refunds Stripe failed lapse only
         // past the deadline, on this run's own lapse (`lapsed`, from the renewals step) or, once the renewals were

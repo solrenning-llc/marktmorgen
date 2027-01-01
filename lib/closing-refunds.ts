@@ -168,9 +168,15 @@ export function refundState(refund: unknown, intent: string, amount: number, cur
 const settled = (paid: PaidPeriod) => paid.r === "done" || paid.r === "none" || paid.r === "disputed" || paid.r === "over" || (paid.r === "short" && paid.f === 1);
 
 /**
+ * A refund that Stripe was still processing when the closing day's own pass looked at it (`w`, written then). The store
+ * does not finish closing while one not looked at is left (lib/plan-closing.ts).
+ */
+export const pendingSeen = (paid: PaidPeriod, day: number) => paid.r === "pending" && (paid.w ?? 0) >= day;
+
+/**
  * Every member who paid for time past `day` (ms) and has not been settled yet, with what that time is worth. `last` is the
- * closing day's own pass, where nobody waits any more: it keeps the order of the payments, with the refunds that Stripe is
- * still processing after all the others, so a page of those never keeps one not made yet from being reached.
+ * closing day's own pass, where nobody waits any more: it keeps the order of the payments, then the refunds that Stripe
+ * was still processing, and after all of them those it looked at already.
  */
 export async function unusedRows(store: Store, day: number, last = false): Promise<UnusedRow[]> {
   const rows: UnusedRow[] = [];
@@ -180,7 +186,7 @@ export async function unusedRows(store: Store, day: number, last = false): Promi
     if (unused > 0) rows.push({ sub, paid, unused });
   }
   // One left for the closing day comes after the others, so those that only wait never fill the first page (#4451).
-  const after = (row: UnusedRow) => (last ? Number(row.paid.r === "pending") : (row.paid.w ?? 0));
+  const after = (row: UnusedRow) => (last ? Number(row.paid.r === "pending") + Number(pendingSeen(row.paid, day)) : (row.paid.w ?? 0));
   return rows.sort((a, b) => after(a) - after(b) || b.paid.pe - a.paid.pe || a.sub.localeCompare(b.sub));
 }
 
@@ -441,7 +447,7 @@ export async function giveBackUnused(
     if (options.mark !== undefined && options.mark !== reviewMark(rows)) return "changed";
     const out: Settled = { done: [], short: [], unmade: [], pending: 0, disputed: 0, none: 0, over: 0, failed: 0, wait: 0, partly: [], left: 0, errors: [], answered: false };
     // Past this page: one an earlier press left for the closing day is waiting, and no press is needed for it.
-    for (const row of rows.slice(REFUNDS_PER_REQUEST)) out[row.paid.w && !options.final ? "wait" : "left"] += 1;
+    for (const row of rows.slice(REFUNDS_PER_REQUEST)) if (!options.final || !pendingSeen(row.paid, day)) out[row.paid.w && !options.final ? "wait" : "left"] += 1;
     rows = rows.slice(0, REFUNDS_PER_REQUEST);
     if (!rows.length) return out;
     let funds: Map<string, number>;
@@ -714,8 +720,10 @@ export async function giveBackUnused(
         out.left += 1;
         continue;
       }
+      // Looked at again only when nobody before it is to be tried again: its calls are for those.
+      if (options.final && pendingSeen(row.paid, day) && out.failed + out.left > 0) continue;
       const settle = async (r: PaidPeriod["r"], amount?: number) =>
-        savePaidPeriod(store, row.sub, { ...row.paid, r, ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}) });
+        savePaidPeriod(store, row.sub, { ...row.paid, r, ...(r === "pending" && options.final ? { w: Math.max(asked, day) } : {}), ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}) });
       const short = async (give: number) => {
         await settle("short", give);
         out.short.push({ sub: row.sub, amount: give, cur: row.paid.cur, email: row.paid.e });

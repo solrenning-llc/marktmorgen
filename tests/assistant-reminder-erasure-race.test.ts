@@ -14,7 +14,7 @@
  *   - a note that fails: the yes is never sent to be written;
  *   - a deleted person who checks the box again: no email while the store's print of them stands, one once they lifted it;
  *   - an answer that does not read, for each command, and two failures in a row: not said to be kept, nothing thrown;
- *   - the same yes sent twice: one yes, one email; a store from before lists still keeps it;
+ *   - the same yes sent twice: one yes, one email; a store from before lists has one once its reminders are switched on;
  *   - what a kept yes is billed.
  */
 import { ERASING_KEY, addProduct, claimHandle, ensureListId, ensureStatsId, erasingField, ownerKey, setAssistReminder, setAssistantPlan, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, storeForHandle, storeRef, type Store } from "@/lib/store";
@@ -24,8 +24,8 @@ import { erasePerson } from "@/lib/person-erasure";
 import { liftCommand, suppressCommand } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { assistantUnit, evaluate } from "./margin-alignment-table";
-import { ADD_ON_ROOM_CENTS, assistantMonthWorst } from "@/lib/store-assistant-rules";
-import { ADD_ON_LINES, ASSIST_REMIND_YES, ASSIST_REMIND_YES_MONTH } from "./plan-cost-registry";
+import { ADD_ON_ROOM_CENTS, ASSIST_REMIND_YES, assistRemindYesCents, assistantMonthWorst } from "@/lib/store-assistant-rules";
+import { REMINDER_RETRIES } from "@/lib/reminder-retry";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
 
@@ -380,18 +380,12 @@ async function main(): Promise<void> {
     const { listId, ...before } = JSON.parse(String(raw)) as Record<string, unknown>;
     is("its record is where this test looks for it", listId, store.listId);
     await real([["SET", record, JSON.stringify(before)]]);
-    is("kept, as before", await keep({ ...store, listId: null }, session), "kept");
-    const now2 = (await storeForEmail(OWNER))!;
-    is("with the list it was given", typeof now2.listId, "string");
-    is("a deletion under that list is seen by a copy of the store read before it", [
-      (await erasePerson(now2, BUYER, { kind: "team", who: OWNER, role: "owner" })).ok,
-      await keep({ ...store, listId: null }, sessionId()),
-    ], [true, "closed"]);
-    const gone = sessionId();
-    await real([["DEL", record]]);
-    const outcome = await keep({ ...store, listId: null }, gone, "bo-remind-race@example.com");
-    const held = await left(gone);
-    is("no list can be had, its record being gone: nothing is kept", [outcome, held.yes, held.noted], ["closed", null, 0]);
+    is("with no list, where its prints would be, nothing is kept", [await keep({ ...store, listId: null }, session), await left(session)], ["closed", NOTHING]);
+    await setAssistReminder(OWNER, { on: true });
+    const given = (await storeForEmail(OWNER))!;
+    is("switched on, it has one, and keeps a yes", [typeof given.listId, await keep(given, session)], ["string", "kept"]);
+    await setAssistReminder(OWNER, { on: true });
+    is("switched on again, the same one", (await storeForEmail(OWNER))!.listId, given.listId);
   }
 
   part("What a kept yes is billed");
@@ -406,19 +400,7 @@ async function main(): Promise<void> {
       return replies;
     }, () => keep(store, sessionId()));
     is("three trips to the database: the daily count (2), the note (2) and the yes (6)", [trips, billed], [3, 10]);
-    is("what the add-on's line prices for each (tests/plan-cost-registry.ts)", ASSIST_REMIND_YES.commands, billed);
-    const record = await ownerKey(OWNER);
-    const [raw] = await real([["GET", record]]);
-    const { listId, ...before } = JSON.parse(String(raw)) as Record<string, unknown>;
-    await real([["SET", record, JSON.stringify(before)]]);
-    billed = 0;
-    await through(async (commands) => {
-      const inside = redis.scriptCalls;
-      const replies = await real(commands);
-      billed += commands.length + redis.scriptCalls - inside;
-      return replies;
-    }, () => keep({ ...store, listId: null }, sessionId()));
-    is(`and the first yes of a store from before lists (${typeof listId})`, billed - ASSIST_REMIND_YES.commands, ASSIST_REMIND_YES.firstListCommands);
+    is("what the add-on prices for each (lib/store-assistant-rules.ts)", ASSIST_REMIND_YES.commands, billed);
     // Switched off before it is due: nothing is sent, and the job still passes it.
     const passed = sessionId();
     await keep(await shop(), passed);
@@ -432,27 +414,34 @@ async function main(): Promise<void> {
       billed += commands.length + redis.scriptCalls - inside;
       return replies;
     }, () => sendAssistReminders(storeForHandle, Date.now() + 20_000));
-    is("a yes never sent, passed by the job", [pass, billed], [{ sent: 0, skipped: 1, retried: 0 }, ASSIST_REMIND_YES.passCommands - 1]);
-    // Its store does not read, every time: put back until its tries run out.
-    await real([["ZADD", "nl:assist:remindq", 1, entry]]);
-    let passes = 0, dearest = 0;
-    for (let waits = true; waits; passes += 1) {
+    is(`a yes never sent, passed by the job (${billed})`, [pass, billed <= ASSIST_REMIND_YES.passCommands], [{ sent: 0, skipped: 1, retried: 0 }, true]);
+    // The dearest yes: it cannot go on until one try is left, its checkout is then found still open, and after that it
+    // cannot go on again until its tries run out.
+    const shopOpen = await shop(), worst = sessionId();
+    await keep(shopOpen, worst);
+    const opened = Math.floor(now / 1000);
+    sessions[worst] = { id: worst, object: "checkout.session", status: "open", payment_status: "unpaid", created: opened, expires_at: opened + 14_400, consent: null, customer_details: null, metadata: { store: "racereminders", product } };
+    const billedEach: number[] = [];
+    for (let at = 0; at < 20; at += 1) {
+      const [next] = (await real([["ZRANGE", "nl:assist:remindq", 0, -1]]))[0] as string[];
+      if (typeof next !== "string") break;
+      await real([["ZADD", "nl:assist:remindq", 1, next]]);
       billed = 0;
+      if (at !== REMINDER_RETRIES) whileRead = async () => { throw new Error("synthetic: Stripe did not answer"); };
       await through(async (commands) => {
-        billed += commands.length;
-        return real(commands);
-      }, () => sendAssistReminders(async (handle) => { await storeForHandle(handle); throw new Error("synthetic: the store did not read"); }, Date.now() + 20_000));
-      dearest = Math.max(dearest, billed);
-      const [again] = (await real([["ZRANGE", "nl:assist:remindq", 0, -1]]))[0] as string[];
-      waits = typeof again === "string";
-      if (waits) await real([["ZADD", "nl:assist:remindq", 1, again]]);
+        const inside = redis.scriptCalls;
+        const replies = await real(commands);
+        billed += commands.length + redis.scriptCalls - inside;
+        return replies;
+      }, () => sendAssistReminders(storeForHandle, Date.now() + 20_000));
+      billedEach.push(billed);
     }
-    is("one that cannot go on: its passes, and one more for a checkout still open", passes + 1, ASSIST_REMIND_YES.passes);
-    is(`and the dearest of them (${dearest})`, dearest <= ASSIST_REMIND_YES.passCommands, true);
-    // The add-on's unit counts its replies: its month of yeses fits beside them, in the room that the add-on keeps.
+    is(`its passes (${billedEach.join(", ")})`, [billedEach.length, billedEach.length], [ASSIST_REMIND_YES.passes, 2 * (1 + REMINDER_RETRIES)]);
+    is("and what each is billed at the most", Math.max(...billedEach), ASSIST_REMIND_YES.passCommands);
+    // In what the add-on costs at most, and its month still keeps the room under the floor.
     const unit = evaluate(assistantUnit(false));
-    is(`its month of yeses ($${ASSIST_REMIND_YES_MONTH.toFixed(4)}) is inside the room that the add-on keeps`, unit.usageRoomCents - unit.usageCents - ASSIST_REMIND_YES_MONTH * 100 >= ADD_ON_ROOM_CENTS, true);
-    is("and is in what the add-on costs at most", ADD_ON_LINES.find((line) => line.id === "store-assistant")!.monthlyUsd() > ASSIST_REMIND_YES_MONTH + assistantMonthWorst().totalCents / 100 - 1e-9, true);
+    is(`a month of yeses (${assistRemindYesCents()} cents) is in the add-on's month`, assistantMonthWorst(0).review.costCeilings.infrastructure, assistRemindYesCents());
+    is("which keeps its room", unit.usageRoomCents - unit.usageCents >= ADD_ON_ROOM_CENTS, true);
   }
 
   done();

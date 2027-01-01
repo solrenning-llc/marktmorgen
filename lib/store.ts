@@ -5864,7 +5864,8 @@ export async function setNextOffer(email: string, raw: unknown): Promise<Store |
 
 /** Switches the Store assistant's checkout reminder box on or off (lib/assistant-reminder-rules.ts). */
 export async function setAssistReminder(email: string, raw: unknown): Promise<Store | null> {
-  return patchStore(email, () => ({ assistReminder: parseAssistReminder(raw) }));
+  // Its list with it: a yes is kept only after a look at the list's prints of who was deleted (lib/assistant-reminder.ts).
+  return patchStore(email, (store) => ({ assistReminder: parseAssistReminder(raw), listId: store.listId ?? newListId() }));
 }
 
 /** Writes down what Stripe says about the store's add-on subscription (lib/assistant-billing.ts); null forgets it. */

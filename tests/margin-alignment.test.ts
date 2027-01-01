@@ -55,7 +55,7 @@ test('the unchanged dearest receiving fee and every reserve use the whole amount
  const r=receivingOf(2200);assert.deepEqual([r.revenueCents,r.chargedCents,r.feeCents,r.remittanceCents,r.refundReserveCents,r.disputeReserveCents],[2200,2794,216,33,22,58]);
  assert.equal(providerFeeCents(10000,false),660);
  assert.equal(addOnFeeCents(),providerFeeCents(receivingOf(ASSISTANT_PRICE_CENTS).chargedCents));
- const month=assistantMonthWorst();assert.equal(month.totalCents,receivingOf(ASSISTANT_PRICE_CENTS).totalCents+month.aiCents);
+ const month=assistantMonthWorst();assert.equal(month.totalCents,receivingOf(ASSISTANT_PRICE_CENTS).totalCents+month.aiCents+month.remindCents);
  for(const tier of TIERS)for(const cycle of ['month','year'] as const){
   const received=receivingOf(PRICES_WITH_COMMISSION[tier][cycle]);
   assert.ok(Math.abs(netOf(tier,cycle,PRICES_WITH_COMMISSION)*100*(cycle==='year'?12:1)-(received.revenueCents-received.totalCents))<1e-6);

@@ -39,7 +39,7 @@ import { pool } from "@/lib/store-assistant";
 import { type RemindOutcome, remindAssisted } from "@/lib/checkout-recovery";
 import { REMINDER_RETRIES, reminderRetryAfter, retriesOf } from "@/lib/reminder-retry";
 import type { SessionRecord } from "@/lib/purchase-email";
-import { ERASING_KEY, type Listing, type Store, ensureListId, erasingField, storeRef } from "@/lib/store";
+import { ERASING_KEY, type Listing, type Store, erasingField, storeRef } from "@/lib/store";
 import { LANGUAGES } from "@/lib/store-language";
 import { assistReminderWords } from "@/lib/buyer-words/assistant-reminder";
 import {
@@ -157,15 +157,15 @@ export async function keepAssistReminder(input: { store: Store; session: string;
   if (!assistReminderShown(store, now) || !SESSION.test(input.session)) return "closed";
   // The sentence the page showed, and no other: an old page's box is not this one.
   if (input.version !== ASSIST_REMIND_VERSION) return "version";
+  // The store's prints are under its list, made when the reminders are switched on (lib/store.ts setAssistReminder).
+  const listId = store.listId;
+  if (!listId) return "closed";
   const email = normaliseEmail(typeof input.email === "string" ? input.email : "");
   if (!email || email.length > MAX_EMAIL_LENGTH || !EMAIL_PATTERN.test(email)) return "email";
   const statsId = store.statsId as string;
   try {
     if (!(await withinEssentialLimit("assist-remind-store", statsId, ASSIST_REMINDERS_PER_STORE_DAY, 86_400))) return "limited";
     const consent: Consent = { s: statsId, e: email, t: assistReminderWords(store.language).box, v: ASSIST_REMIND_VERSION, l: store.language, at: now };
-    // The store's prints are under its list: a store without one gets it here, as in lib/checkout-ask.ts.
-    const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
-    if (!listId) return "closed";
     // Due an hour after the checkout closes, which it does an hour after it opened (lib/store-checkout.ts).
     const due = Math.floor(now / 1000) + RECOVERY_OPEN_SECONDS + ASSIST_REMIND_AFTER_SECONDS;
     const who = whoKey(statsId, email);

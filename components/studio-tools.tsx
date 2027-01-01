@@ -21,12 +21,12 @@ export type StudioTool = {
  * one can say in a line what it is for. Two across on a phone, four on a
  * wide screen, and every tile is one big target.
  */
-export function StudioTools({ tools }: { tools: StudioTool[] }) {
+export function StudioTools({ tools, place, title }: { tools: StudioTool[]; place: string; title: string }) {
   if (tools.length === 0) return null;
   return (
-    <section aria-labelledby="tools-title" className="mt-8">
-      <h2 id="tools-title" className="text-sm font-semibold text-ink-soft">
-        More in your studio
+    <section aria-labelledby={`tools-${place}`} className="mt-8">
+      <h2 id={`tools-${place}`} className="text-sm font-semibold text-ink-soft">
+        {title}
       </h2>
       <ul className={`mt-3 grid grid-cols-2 gap-3 ${tools.length >= 4 ? "lg:grid-cols-4" : "lg:grid-cols-3"}`}>
         {tools.map((tool) => (

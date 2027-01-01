@@ -8,7 +8,7 @@ export async function checkTaxScope({browser,LOCAL,session,sid,is}){
   await page.route("**/api/**",route=>["GET","HEAD"].includes(route.request().method())?route.continue():route.abort());
   for(const width of [390,1280]){
    await page.setViewportSize({width,height:900});
-   await page.goto(LOCAL+"/studio?store="+sid,{waitUntil:"domcontentloaded",timeout:60000});
+   await page.goto(LOCAL+"/studio?store="+sid+"#products",{waitUntil:"domcontentloaded",timeout:60000});
    await page.locator("main details").evaluateAll(nodes=>nodes.forEach(node=>{node.open=true;}));
    const section=page.locator('[aria-labelledby="tax-title"]');
    const text=(await section.innerText()).replace(/\s+/g," ");

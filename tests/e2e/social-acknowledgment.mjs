@@ -54,7 +54,7 @@ export async function checkSocialAcknowledgment({browser,LOCAL,fixture,axeSource
    if(route.request().method()!=="GET")writes++;
    await route.abort("blockedbyclient");
   });
-  await initial.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"domcontentloaded",timeout:60000});
+  await initial.goto(LOCAL+"/studio?store="+fixture.sid+"#look",{waitUntil:"domcontentloaded",timeout:60000});
   const control=initial.getByRole("button",{name:"Loading…",exact:true});
   await control.waitFor({state:"attached"});
   is("profile control says its handler is unavailable before hydration",await control.getAttribute("aria-disabled"),"true");
@@ -75,7 +75,7 @@ export async function checkSocialAcknowledgment({browser,LOCAL,fixture,axeSource
     await work.release;if(work.scenario.abort){await route.abort("failed");return;}
     await route.fulfill({status:work.scenario.status??200,contentType:"application/json",body:work.scenario.raw??JSON.stringify(work.scenario.body(value))});
    });
-   await page.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"networkidle",timeout:60000});
+   await page.goto(LOCAL+"/studio?store="+fixture.sid+"#look",{waitUntil:"networkidle",timeout:60000});
    // At 390 the leave guard's cleanup is held back 300 ms, as WebKit can run it after the form is gone (#2808, job
    // 128017854896): React removes the form first and runs useLeaveGuard's effect cleanup later. At 1280 it runs as is.
    if(width===390)await page.evaluate(()=>{const remove=window.removeEventListener.bind(window);window.removeEventListener=(type,listener,options)=>{if(type!=="beforeunload")return remove(type,listener,options);setTimeout(()=>remove(type,listener,options),300);};});

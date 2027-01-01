@@ -14,7 +14,7 @@ export async function checkShippingSave({browser,LOCAL,fixture,is}){
    if(["GET","HEAD"].includes(route.request().method())){await route.continue();return;}
    writes++;await route.abort("blockedbyclient");
   });
-  await initial.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"domcontentloaded",timeout:60000});
+  await initial.goto(LOCAL+"/studio?store="+fixture.sid+"#products",{waitUntil:"domcontentloaded",timeout:60000});
   const summary=initial.getByText("SKU: Synthetic-SKU",{exact:true}).locator("..");
   for(const name of ["Change","Stop shipping it"]){
    const beforeName=name+" — Loading…";
@@ -58,7 +58,7 @@ export async function checkShippingSave({browser,LOCAL,fixture,is}){
    });
    for(const next of cases){
     scenario=next;
-    await page.goto(LOCAL+"/studio?store="+fixture.sid+"&shipping_case="+encodeURIComponent(next.name),{waitUntil:"networkidle",timeout:60000});
+    await page.goto(LOCAL+"/studio?store="+fixture.sid+"&shipping_case="+encodeURIComponent(next.name)+"#products",{waitUntil:"networkidle",timeout:60000});
     const summary=page.getByText("SKU: Synthetic-SKU",{exact:true}).locator("..");
     await summary.getByRole("button",{name:"Change",exact:true}).click();
     const sku=page.locator("#ship-"+fixture.product+"-sku");

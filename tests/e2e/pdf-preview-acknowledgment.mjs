@@ -26,7 +26,7 @@ export async function checkPdfPreviewAcknowledgment({browser,LOCAL,fixture,is}){
     const value=route.request().postDataJSON();
     await route.fulfill({status:item.scenario.status??200,contentType:"application/json",body:item.scenario.raw??JSON.stringify(item.scenario.reply(value))});
    });
-   await page.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"networkidle",timeout:60000});
+   await page.goto(LOCAL+"/studio?store="+fixture.sid+"#products",{waitUntil:"networkidle",timeout:60000});
    await page.locator("main details").evaluateAll(nodes=>nodes.forEach(n=>{n.open=true;}));
    const select=page.locator('[id="preview-'+fixture.product+'"]');await select.waitFor({state:"visible"});
    const box=select.locator("..");

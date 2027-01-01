@@ -5,7 +5,7 @@ export async function checkPixelAttributionCenter({browser,LOCAL,fixture,axeSour
  let attrReply={status:200,body:{ok:"true",days:60}};
  let reply={status:200,body:{ok:"true",pixels:{meta:"123456789012345",google:"G-AB12CD34EF",tiktok:"C4ABCDEFGH1234567890",pinterest:null}}};
  await page.route("**/api/**",route=>{const request=route.request();if(request.method()==="POST"&&new URL(request.url()).pathname==="/api/store/attribution"){intercepted++;return route.fulfill({status:attrReply.status,contentType:"application/json",body:JSON.stringify(attrReply.body)});}if(request.method()==="POST"&&new URL(request.url()).pathname==="/api/store/pixels"){intercepted++;return route.fulfill({status:reply.status,contentType:"application/json",body:JSON.stringify(reply.body)});}if(!["GET","HEAD"].includes(request.method()))return route.abort();return route.continue();});
- await page.goto(LOCAL+"/studio?store="+fixture.sid);const panel=page.locator('section[aria-labelledby="pixels-title"]');
+ await page.goto(LOCAL+"/studio?store="+fixture.sid+"#products");const panel=page.locator('section[aria-labelledby="pixels-title"]');
  is("HT10 central consent visible "+width,(await panel.locator("[data-pixel-consent]").innerText()).includes("Brazil"),true);
  is("HT10 existing channel anchor "+width,await panel.getByRole("link",{name:"Attribution by channel",exact:true}).getAttribute("href"),"#numbers");
  const change=panel.getByRole("button",{name:"Change pixels",exact:true});

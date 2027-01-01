@@ -30,7 +30,7 @@ export async function checkBillingStudioObservation({ browser, LOCAL, services, 
         await services.redis([["SET", fixture.key, original]]);
         await services.redis([["SET", pauseKey, "{synthetic-unreadable"]]);
         services.setStudioObservation(reply);
-        const response = await page.goto(LOCAL + "/studio?store=" + fixture.sid, { waitUntil: "networkidle", timeout: 120_000 });
+        const response = await page.goto(LOCAL + "/studio?store=" + fixture.sid+"#billing", { waitUntil: "networkidle", timeout: 120_000 });
         is(width + " " + name + ": studio responds", response?.status(), 200);
         is(width + " " + name + ": actual provider read was made", services.studioObservationReads(), ["/v1/subscriptions/" + id]);
         const [raw] = await services.redis([["GET", fixture.key]]);
@@ -49,7 +49,7 @@ export async function checkBillingStudioObservation({ browser, LOCAL, services, 
       }
       await services.redis([["SET", fixture.key, original],["DEL",pauseKey]]);
       services.setStudioObservation({id});
-      await page.goto(LOCAL + "/studio?store=" + fixture.sid,{waitUntil:"networkidle",timeout:120_000});
+      await page.goto(LOCAL + "/studio?store=" + fixture.sid+"#billing",{waitUntil:"networkidle",timeout:120_000});
       is(width + ": absent pause still has no disabled offer",await page.getByText("Take a break instead",{exact:true}).count(),0);
       is(width + ": absent pause has no pause form",await page.locator('form[action^="/api/billing/pause"]').count(),0);
       is(width + ": ordinary cancellation remains rendered",await page.getByText("Cancel the subscription",{exact:true}).count(),1);

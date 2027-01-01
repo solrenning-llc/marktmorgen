@@ -28,7 +28,7 @@ export async function checkDiscountAcknowledgment({browser,LOCAL,fixture,is}){
     if(reply.abort){await route.abort();return;}
     await route.fulfill({status:reply.status??200,contentType:"application/json",body:reply.raw??JSON.stringify(reply.body)});
    });
-   await page.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"networkidle",timeout:60000});
+   await page.goto(LOCAL+"/studio?store="+fixture.sid+"#products",{waitUntil:"networkidle",timeout:60000});
    const panel=page.getByText("Discount codes",{exact:true}).locator("..");
    is("opening settings never requests discount list "+width,requests,0);
    await panel.getByRole("button",{name:"Load discount codes",exact:true}).click();

@@ -16,14 +16,14 @@ import { TRIAL_DAYS } from "@/lib/plan";
 import { tryBeforePaying } from "@/lib/beginner-faq";
 
 /** The studio's own words. */
-export const NUMBERS_WORDS = { jump: "Numbers", card: "Your numbers", ranges: ["7 days", "30 days", "90 days", "All time", "Any dates"], sales: "Sales", noStripe: "Once Stripe is connected", empty: "Nothing counted yet.", device: "Don't count this device" } as const;
+export const NUMBERS_WORDS = { jump: "Insights", card: "Your numbers", ranges: ["7 days", "30 days", "90 days", "All time", "Any dates"], sales: "Sales", noStripe: "Once Stripe is connected", empty: "Nothing counted yet.", device: "Don't count this device" } as const;
 
 export function insightsBeginnerQuestions(onSale = PLANS_ON_SALE, trialDays = TRIAL_DAYS): { q: string; a: string }[] {
   const w = NUMBERS_WORDS;
   return [
     {
       q: "Where do I see my numbers?",
-      a: `In your studio, on the “${w.card}” card; “${w.jump}” at the top jumps to it. Choose ${w.ranges.slice(0, -1).map((r) => `“${r}”`).join(", ")} or “${w.ranges[w.ranges.length - 1]}” at its top. The owner, an ${ROLE_NAMES.admin} or an ${ROLE_NAMES.editor} sees them; ${ROLE_NAMES.support} does not. While visits cannot be read, the card and that link are not shown.`,
+      a: `In your studio, click “${w.jump}” in the menu. On the “${w.card}” card, choose ${w.ranges.slice(0, -1).map((r) => `“${r}”`).join(", ")} or “${w.ranges[w.ranges.length - 1]}” at its top. The owner, an ${ROLE_NAMES.admin} or an ${ROLE_NAMES.editor} sees them; ${ROLE_NAMES.support} does not. While visits cannot be read, the card and that link are not shown.`,
     },
     {
       q: "Why are my numbers empty?",

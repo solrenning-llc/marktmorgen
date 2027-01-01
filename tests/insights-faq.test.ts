@@ -6,6 +6,7 @@
  * no plan read to show them; each answer in both states; no figure; first in
  * the page's own Questions block, no question asked twice.
  */
+import { STUDIO_MENU } from "@/lib/studio-menu";
 import { readFileSync } from "node:fs";
 import { NUMBERS_WORDS, insightsBeginnerQuestions } from "@/lib/insights-faq";
 import { readsSales } from "@/lib/stats";
@@ -23,7 +24,7 @@ const w = NUMBERS_WORDS;
 part("The studio's own words and rules");
 const studio = flat(read("app/studio/page.tsx"));
 const panel = flat(read("components/stats-panel.tsx"));
-is("the jump link and the card only when visits were read, the card's title and its periods", [studio.includes(`...(numbers ? [{ href: "#numbers", label: "${w.jump}" }] : [])`), panel.includes(`> ${w.card} </h2>`), w.ranges.slice(0, -1).every((r) => panel.includes(`label: "${r}" }`)), panel.includes(`> ${w.ranges[w.ranges.length - 1]} </`)], [true, true, true, true]);
+is("the menu opens it, and the card only when visits were read, the card's title and its periods", [STUDIO_MENU.some((place) => place.anchor === "numbers" && place.label === w.jump) && studio.includes(`{numbers ? ( <div id="numbers"`), panel.includes(`> ${w.card} </h2>`), w.ranges.slice(0, -1).every((r) => panel.includes(`label: "${r}" }`)), panel.includes(`> ${w.ranges[w.ranges.length - 1]} </`)], [true, true, true, true]);
 is("read by the owner, an Admin or an Editor, not Support", [studio.includes('current && may("stats")'), can("owner", "stats"), can("admin", "stats"), can("editor", "stats"), can("support", "stats")], [true, true, true, true, false]);
 is("the empty card's sentence, when nothing is counted, and the Sales tile's note before Stripe, as the card says them", [panel.includes(`${w.empty} Share your store&apos;s address`), panel.includes("const empty = data.totals.all.views === 0 && data.totals.d90.checkouts === 0 && data.totals.d90.sales === 0;"), panel.includes(`? "${w.noStripe}"`), panel.includes(`{ label: "${w.sales}", value: salesHere`)], [true, true, true, true]);
 is("sales read only once Stripe or PayPal is connected", [readsSales({ stripeAccountId: undefined, paypalSeller: undefined } as never), readsSales({ stripeAccountId: "acct_x" } as never), readsSales({ paypalSeller: { id: "x" } } as never)], [false, true, true]);

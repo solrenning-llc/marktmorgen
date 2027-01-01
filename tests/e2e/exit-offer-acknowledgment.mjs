@@ -20,7 +20,7 @@ export async function checkExitAcknowledgment({browser,LOCAL,fixture,is}){
     if(work.scenario.abort){await route.abort("failed");return;}
     await route.fulfill({status:work.scenario.status??200,contentType:"application/json",body:work.scenario.raw??JSON.stringify(work.scenario.reply({ok:true,exitOffer:input.product||null}))});
    });
-   await page.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"networkidle",timeout:60000});
+   await page.goto(LOCAL+"/studio?store="+fixture.sid+"#products",{waitUntil:"networkidle",timeout:60000});
    await page.locator("main details").evaluateAll(nodes=>nodes.forEach(n=>{n.open=true;}));
    const section=page.locator("[data-exit-offer-editor]");await section.waitFor();
    const select=section.locator("select"),target=await select.locator('option:not([value=""])').first().getAttribute("value");

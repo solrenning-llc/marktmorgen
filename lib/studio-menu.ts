@@ -19,20 +19,18 @@ export type MenuPlace = {
   segment: string;
   /** On the studio home: the part it opens. */
   anchor?: string;
-  /** The other parts of the studio home that belong to it. */
-  parts: readonly string[];
   /** The screens that belong to it. */
   screens: readonly string[];
 };
 
 export const STUDIO_MENU: readonly MenuPlace[] = [
-  { id: "home", label: "Home", icon: "home", permission: "member", segment: "", parts: [], screens: ["add", "growth", "path"] },
-  { id: "products", label: "Products", icon: "basket", permission: "products", segment: "", anchor: "products", parts: [], screens: ["bundles", "check-in", "course", "funnels", "learning-paths", "pages", "podcast", "students"] },
-  { id: "orders", label: "Orders", icon: "receipt", permission: "orders", segment: "", anchor: "sales", parts: [], screens: ["agreements", "declines", "disputes", "requests"] },
-  { id: "customers", label: "Customers", icon: "users", permission: "orders", segment: "people", parts: [], screens: ["affiliates", "community", "companies", "deals", "discord", "email", "inbox", "labels", "outreach", "people", "reviews"] },
-  { id: "store", label: "Store", icon: "store", permission: "page", segment: "", anchor: "look", parts: ["details", "links"], screens: ["blog", "card", "forms", "site"] },
-  { id: "insights", label: "Insights", icon: "chart", permission: "stats", segment: "", anchor: "numbers", parts: [], screens: ["memberships", "totals"] },
-  { id: "settings", label: "Settings", icon: "sliders", permission: "member", segment: "", anchor: "account", parts: ["api", "billing", "calendar", "sale-title", "stripe", "ways-to-pay", "webhooks"], screens: ["agent", "calendar", "checkup", "closing-refunds", "copy", "devices", "import", "integrations", "invite", "invoices", "meetings", "moved", "notifications", "phone", "refund", "tax", "team"] },
+  { id: "home", label: "Home", icon: "home", permission: "member", segment: "", screens: ["add", "growth", "path"] },
+  { id: "products", label: "Products", icon: "basket", permission: "products", segment: "", anchor: "products", screens: ["bundles", "check-in", "course", "funnels", "learning-paths", "pages", "podcast", "students"] },
+  { id: "orders", label: "Orders", icon: "receipt", permission: "orders", segment: "", anchor: "sales", screens: ["agreements", "declines", "disputes", "requests"] },
+  { id: "customers", label: "Customers", icon: "users", permission: "orders", segment: "", anchor: "customers", screens: ["affiliates", "community", "companies", "deals", "discord", "email", "inbox", "labels", "outreach", "people", "reviews"] },
+  { id: "store", label: "Store", icon: "store", permission: "page", segment: "", anchor: "look", screens: ["blog", "card", "forms", "site"] },
+  { id: "insights", label: "Insights", icon: "chart", permission: "stats", segment: "", anchor: "numbers", screens: ["memberships", "totals"] },
+  { id: "settings", label: "Settings", icon: "sliders", permission: "member", segment: "", anchor: "account", screens: ["agent", "calendar", "checkup", "closing-refunds", "copy", "devices", "import", "integrations", "invite", "invoices", "meetings", "moved", "notifications", "phone", "refund", "tax", "team"] },
 ];
 
 /** Studio screens drawn without the studio's header, so without its menu, each with why. */
@@ -57,11 +55,14 @@ export function menuFor(may: (permission: Permission) => boolean, href: (segment
   }));
 }
 
-/** The place a studio address belongs to: on the studio home by the part in its hash, elsewhere by its screen; null for neither. */
-export function placeOf(pathname: string, hash: string): MenuPlace["id"] | null {
+/** The place a studio screen belongs to; the studio home is "home", whichever of its places is open; null for neither. */
+export function placeOf(pathname: string): MenuPlace["id"] | null {
   const [root, segment = ""] = pathname.split("/").filter(Boolean);
   if (root !== "studio") return null;
-  if (segment) return STUDIO_MENU.find((place) => place.screens.includes(segment))?.id ?? null;
-  const part = hash.replace(/^#/, "");
-  return STUDIO_MENU.find((place) => part !== "" && (place.anchor === part || place.parts.includes(part)))?.id ?? "home";
+  return STUDIO_MENU.find((place) => (segment ? place.screens.includes(segment) : place.id === "home"))?.id ?? null;
+}
+
+/** The studio home's tools, each under the place its screen belongs to, in the menu's order; a place with none is left out. */
+export function toolsByPlace<T extends { href: string }>(tools: readonly T[]): { place: MenuPlace; tools: T[] }[] {
+  return STUDIO_MENU.map((place) => ({ place, tools: tools.filter((tool) => (placeOf(tool.href.split(/[?#]/)[0]) ?? "home") === place.id) })).filter((group) => group.tools.length > 0);
 }

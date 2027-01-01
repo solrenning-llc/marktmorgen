@@ -25,7 +25,7 @@ export async function checkPackageAcknowledgment({browser,LOCAL,fixture,is}){
     const good={ok:true,package:input.sessions===0?null:{sessions:5,priceCents:50000,days:90}};
     await route.fulfill({status:work.scenario.status??200,contentType:"application/json",body:work.scenario.raw??JSON.stringify(work.scenario.reply(good))});
    });
-   await page.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"networkidle",timeout:60000});
+   await page.goto(LOCAL+"/studio?store="+fixture.sid+"#sales",{waitUntil:"networkidle",timeout:60000});
    await page.locator("main details").evaluateAll(nodes=>nodes.forEach(n=>{n.open=true;}));
    const product=page.locator('[aria-controls="product-panel-'+fixture.product+'"]');
    if(await product.getAttribute("aria-expanded")==="false")await product.click();

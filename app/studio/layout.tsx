@@ -4,6 +4,7 @@ import { SkipLink } from "@/components/skip-link";
 import { MORNING_FONTS } from "@/components/morning-fonts";
 import "./menu.css";
 import "./look.css";
+import "./places.css";
 
 /**
  * Around every page of the studio: its own web app manifest, so a creator can

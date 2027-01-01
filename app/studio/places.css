@@ -1,0 +1,21 @@
+/* The studio home is one page with seven places (795 [WB1]; lib/studio-menu.ts): each [data-place] is a part of one
+   of them, and one place is shown at a time. The place is that of the part the address names (#products, #stripe,
+   and any other id in it), so every link to a part keeps working; with no part, the home. components/studio-menu.tsx
+   writes it on <html>; before that, and with no JavaScript, :target says the same. */
+html[data-studio-at="home"] [data-place]:not([data-place="home"]),
+html[data-studio-at="products"] [data-place]:not([data-place="products"]),
+html[data-studio-at="orders"] [data-place]:not([data-place="orders"]),
+html[data-studio-at="customers"] [data-place]:not([data-place="customers"]),
+html[data-studio-at="store"] [data-place]:not([data-place="store"]),
+html[data-studio-at="insights"] [data-place]:not([data-place="insights"]),
+html[data-studio-at="settings"] [data-place]:not([data-place="settings"]),
+html:not([data-studio-at], :has([data-place]:target, [data-place] :target)) [data-place]:not([data-place="home"]),
+html:not([data-studio-at]):has([data-place="home"]:target, [data-place="home"] :target) [data-place]:not([data-place="home"]),
+html:not([data-studio-at]):has([data-place="products"]:target, [data-place="products"] :target) [data-place]:not([data-place="products"]),
+html:not([data-studio-at]):has([data-place="orders"]:target, [data-place="orders"] :target) [data-place]:not([data-place="orders"]),
+html:not([data-studio-at]):has([data-place="customers"]:target, [data-place="customers"] :target) [data-place]:not([data-place="customers"]),
+html:not([data-studio-at]):has([data-place="store"]:target, [data-place="store"] :target) [data-place]:not([data-place="store"]),
+html:not([data-studio-at]):has([data-place="insights"]:target, [data-place="insights"] :target) [data-place]:not([data-place="insights"]),
+html:not([data-studio-at]):has([data-place="settings"]:target, [data-place="settings"] :target) [data-place]:not([data-place="settings"]) {
+  display: none;
+}

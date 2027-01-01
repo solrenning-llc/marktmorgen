@@ -34,7 +34,7 @@ export async function checkNumbersAcknowledgment({browser,LOCAL,fixture,is}){
     const good=input.action==="remove"?{ok:true,id:input.id}:{ok:true,link:{id,label:canonical,money:input.money,made:created,expires:created+input.days*86400,url:"https://marktmorgen.com/numbers/"+id}};
     await route.fulfill({status:work.scenario.status??200,contentType:"application/json",body:work.scenario.raw??JSON.stringify(work.scenario.reply(good))});
    });
-   await page.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"networkidle",timeout:60000});
+   await page.goto(LOCAL+"/studio?store="+fixture.sid+"#numbers",{waitUntil:"networkidle",timeout:60000});
    await page.waitForLoadState("networkidle");
    await page.locator("main details").evaluateAll(nodes=>nodes.forEach(n=>{n.open=true;}));
    const section=page.locator("[data-numbers-links]");await section.waitFor();

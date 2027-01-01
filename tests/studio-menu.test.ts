@@ -7,7 +7,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { StudioMenu } from "@/components/studio-menu";
-import { BAR_PLACES, NO_MENU, STUDIO_MENU, menuFor, placeOf } from "@/lib/studio-menu";
+import { BAR_PLACES, NO_MENU, STUDIO_MENU, menuFor, placeOf, toolsByPlace } from "@/lib/studio-menu";
 import { studioPath } from "@/lib/studio-route";
 import { type Role, can } from "@/lib/team-roles";
 import { done, is, part } from "./check";
@@ -32,19 +32,22 @@ is("every link stays on the store that is open", linksOf("owner").every((link) =
 
 part("Every part a place opens is on the studio home");
 const drawn = ["app/studio/page.tsx", "components/api-key-editor.tsx", "components/webhook-editor.tsx", "components/calendar-editor.tsx", "components/payments-panel.tsx"].map((file) => readFileSync(file, "utf8")).join("\n");
-const parts = STUDIO_MENU.flatMap((place) => [...(place.anchor ? [place.anchor] : []), ...place.parts]);
-is("no part is in two places", new Set(parts).size, parts.length);
-is("each opened part is drawn under its id", STUDIO_MENU.filter((place) => place.anchor && !drawn.includes(`id="${place.anchor}"`)).map((place) => place.id), []);
+is("each opened part is drawn under its id", STUDIO_MENU.filter((place) => place.anchor && !drawn.includes(`id="${place.anchor}"`) && !drawn.includes(`? "${place.anchor}" : undefined`)).map((place) => place.id), []);
 const home = readFileSync("app/studio/page.tsx", "utf8");
 is("Orders and Insights are there even with nothing to list, for the roles that see them", [/\) : may\("orders"\) \? \(\s*<section id="sales"/.test(home), /\) : may\("stats"\) \? \(\s*<section id="numbers"/.test(home)], [true, true]);
 
 part("Where the person is");
-is("the studio home", placeOf("/studio", ""), "home");
-is("a part of it", ["#products", "#sales", "#look", "#links", "#numbers", "#stripe", "#account"].map((hash) => placeOf("/studio", hash)), ["products", "orders", "store", "store", "insights", "settings", "settings"]);
-is("a part the menu does not know is the home", placeOf("/studio", "#content"), "home");
-is("a screen, and a screen under it", [placeOf("/studio/people", ""), placeOf("/studio/course/p1", ""), placeOf("/studio/email/links", "")], ["customers", "products", "customers"]);
-is("a screen with a hash of its own keeps its place", placeOf("/studio/people", "#products"), "customers");
-is("outside the studio, nowhere", placeOf("/pricing", ""), null);
+is("the studio home", placeOf("/studio"), "home");
+is("a screen, and a screen under it", [placeOf("/studio/people"), placeOf("/studio/course/p1"), placeOf("/studio/email/links")], ["customers", "products", "customers"]);
+is("outside the studio, nowhere", placeOf("/pricing"), null);
+is("a tool goes under the place of its screen", toolsByPlace([{ href: "/studio/growth?store=s1#template-library" }, { href: "/studio/team?store=s1" }, { href: "/studio/people?store=s1" }]).map((group) => [group.place.id, group.tools.length]), [["home", 1], ["customers", 1], ["settings", 1]]);
+
+part("One place of the studio home at a time (app/studio/places.css)");
+const places = STUDIO_MENU.map((place) => place.id);
+const sheet = readFileSync("app/studio/places.css", "utf8");
+is("each place has its rule, with the script and before it", places.filter((id) => !sheet.includes(`html[data-studio-at="${id}"] [data-place]:not([data-place="${id}"])`) || !sheet.includes(`:has([data-place="${id}"]:target, [data-place="${id}"] :target) [data-place]:not([data-place="${id}"])`)), []);
+is("every part of the page is in a place the menu has", [...home.matchAll(/data-place="([a-z]+)"/g)].map((m) => m[1]).filter((id) => !(places as string[]).includes(id)), []);
+is("and every place has a part", places.filter((id) => !home.includes(`<div data-place="${id}">`)), []);
 
 part("What is drawn");
 const html = renderToStaticMarkup(createElement(StudioMenu, { links: linksOf("owner") }));

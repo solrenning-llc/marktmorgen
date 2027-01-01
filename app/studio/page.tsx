@@ -183,7 +183,7 @@ import { STUDIO_PAGE_UNITS } from "@/lib/studio-allowance-rules";
 import { isSenderConfigured } from "@/lib/email";
 import { DiscountEditor } from "@/components/discount-editor";
 import { DomainEditor } from "@/components/domain-editor";
-import { StudioTools } from "@/components/studio-tools";
+import { StudioTools, type StudioTool } from "@/components/studio-tools";
 import { StudioNav, StudioStart, type StartStep } from "@/components/studio-start";
 import { START_STEP_UNKNOWN } from "@/lib/studio-start-rules";
 import { domainStatus, isDomainsConfigured } from "@/lib/domains";
@@ -220,6 +220,7 @@ import { BUYER_RESERVE_BPS, SETUP_VISITS, TRIAL_VISITS, countWords, publicVisitL
 import { AI_MONTHLY } from "@/lib/ai-rules";
 import { COMMISSION_LIVE, canUse, hasPro, PLAN_PRICES, PLAN_TITLES, PRO_MONTHLY_EMAILS, PRO_ON_SALE, REFUND_DAYS, SCALE_MONTHLY_EMAILS, priceWords, yearSaving } from "@/lib/plan";
 import { ASSISTANT_ON_SALE, PLANS_ON_SALE } from "@/lib/opening";
+import { STUDIO_MENU, toolsByPlace } from "@/lib/studio-menu";
 import { studioPath, studioView } from "@/lib/studio-route";
 import { unusedSummary } from "@/lib/closing-refunds";
 import { EXIT_NOTICE_DAYS } from "@/lib/exit-redirect-rules";
@@ -1461,16 +1462,17 @@ export default async function StudioPage({
       <main id="content" className="container-page pb-20 pt-10 sm:pt-14 [overflow-wrap:anywhere] [&_details:not([open])>:not(summary)]:hidden">
         <p className="eyebrow">Studio</p>
         <h1 className="t-h2 mt-3 break-words">
-          {!store ? "You are logged in" : role === "owner" ? (view && view.owned > 1 ? store.name : "Your store") : store.name}
+          <span data-place="home">{!store ? "You are logged in" : role === "owner" ? (view && view.owned > 1 ? store.name : "Your store") : store.name}</span>
+          {store ? STUDIO_MENU.map((place) => place.id === "home" ? null : <span key={place.id} data-place={place.id}>{place.label}</span>) : null}
         </h1>
         {store && role !== "owner" ? (
-          <p className="mt-3 text-ink-soft">
+          <p data-place="home" className="mt-3 text-ink-soft">
             {"As "}
             <strong className="text-ink [overflow-wrap:anywhere]">{email}</strong>
             {`, ${ROLE_NAMES[role]} on this store. ${ROLE_SUMMARIES[role]}`}
           </p>
         ) : (
-          <p className="mt-3 text-ink-soft">
+          <p data-place="home" className="mt-3 text-ink-soft">
             As <strong className="text-ink [overflow-wrap:anywhere]">{email}</strong>. No password was
             created, and none is stored.
           </p>
@@ -1550,23 +1552,19 @@ export default async function StudioPage({
 
         {store ? (
           <>
-            {/* The bar jumps within this page only, in the page's own order;
-                the parts with pages of their own are the tiles below it. */}
-            <StudioNav
-              items={[
-                { href: "#details", label: "Store" },
-                ...(numbers ? [{ href: "#numbers", label: "Numbers" }] : []),
-                ...(may("page") ? [{ href: "#look", label: "Look" }] : []),
-                ...(may("products") ? [{ href: "#products", label: "Products" }] : []),
-                ...(calendar ? [{ href: "#calendar", label: "Calendar" }] : []),
-                ...(hooks ? [{ href: "#webhooks", label: "Webhooks" }] : []),
-              ...(apiKeys ? [{ href: "#api", label: "API" }] : []),
-                ...(sold ? [{ href: "#sales", label: "Sales" }] : []),
-                ...(may("payments") ? [{ href: "#stripe", label: "Payments" }] : []),
-                ...(billingReady && may("billing") ? [{ href: "#billing", label: "Plan" }] : []),
-                { href: "#account", label: "Account" },
-              ]}
-            />
+            {/* Settings is the longest place: its own parts, one tap away. */}
+            <div data-place="settings">
+              <StudioNav
+                items={[
+                  { href: "#account", label: "Account" },
+                  ...(may("payments") ? [{ href: "#stripe", label: "Payments" }] : []),
+                  ...(billingReady && may("billing") ? [{ href: "#billing", label: "Plan" }] : []),
+                  ...(calendar ? [{ href: "#calendar", label: "Calendar" }] : []),
+                  ...(hooks ? [{ href: "#webhooks", label: "Webhooks" }] : []),
+                  ...(apiKeys ? [{ href: "#api", label: "API" }] : []),
+                ]}
+              />
+            </div>
             {arrivedZoom && may("settings") && !meet?.connected.zoom ? (
               <p className="notice notice-info mt-6" data-zoom-arrival="">
                 {"You came here to connect Zoom. "}
@@ -1591,6 +1589,7 @@ export default async function StudioPage({
                 </p>
               </div>
             ) : null}
+            <div data-place="home">
             {/* A store with nothing on it yet: its first draft, written with AI from a few sentences (lib/ai.ts, writeStoreSetup). */}
             {ai.on && may("page") && may("products") && productCount(store) === 0 ? (
               <StoreSetupAi currency={store.currency} left={ai.known === false ? null : ai.left} hasFaq={store.faq.length > 0} storeName={store.name} />
@@ -1602,15 +1601,19 @@ export default async function StudioPage({
             {role === "owner" && !store.suspended ? <PathStudioReminder store={store} role={role} /> : null}
             {/* "How do I…?": answered from the help center's own answers (lib/help-ask.ts). */}
             {ai.on ? <StudioHelp left={ai.known === false ? null : ai.left} /> : null}
+            </div>
+            <div data-place="insights">
             {/* Once there is something on the store: what else it does to sell, with a score (lib/store-coach.ts). */}
             {may("page") ? (
               <StoreCoach checks={storeChecks(store, { path: (page) => studioPath(store, "", page) })} />
             ) : null}
+            </div>
+            <div data-place="store">
             {/* 98 [D2-COMPLIANCE-REVIEW] unit 1: pictures with no description, and what every store gets (lib/store-access-check.ts). */}
             {may("products") ? <StoreAccessCheck check={accessCheck(store)} /> : null}
             {may("products") && accessCheck(store) ? <StoreSearchCheck check={searchCheck(store)} /> : null}
-            <StudioTools
-              tools={[
+            </div>
+            {toolsByPlace<StudioTool>([
                 // 491 [PP2]: payments, the domain, email and checkout, read now, each with where to fix it.
                 ...(may("settings")
                   ? [{ href: studioPath(store, "", "checkup"), title: "Something not working?", text: "Check payments, your domain, email to your list and checkout, and see how to fix what is wrong.", icon: "target" as const, prefetch: false as const }]
@@ -1706,10 +1709,14 @@ export default async function StudioPage({
                       },
                     ]
                   : []),
-              ]}
-            />
-            <div className="grid min-w-0 grid-cols-1 items-start gap-x-6 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+              ]).map(({ place, tools }) => (
+              <div key={place.id} id={place.id === "customers" ? "customers" : undefined} data-place={place.id}>
+                <StudioTools tools={tools} place={place.id} title={place.id === "home" ? "More in your studio" : "Tools"} />
+              </div>
+            ))}
             <div className="min-w-0">
+            <div className="min-w-0">
+            <div data-place="store">
             <div id="details" className="card mt-8 scroll-mt-32 p-6 sm:p-8">
               <p className="text-lg font-semibold tracking-[-0.02em] text-ink">
                 {store.name}
@@ -1779,7 +1786,9 @@ export default async function StudioPage({
 
               {may("settings") ? <OldAddresses handles={store.previousHandles} /> : null}
             </div>
+            </div>
 
+            <div data-place="insights">
             {may("stats") ? <SalesLevers store={store} reading={salesRead?.state === "ok" ? salesRead.value?.levers ?? null : null} canConfigure={may("products") && may("settings")} /> : null}
             {numbers ? (
               <div id="numbers" className="scroll-mt-32">
@@ -1893,7 +1902,9 @@ export default async function StudioPage({
                 <p className="mt-2 text-ink-soft">Your numbers could not be shown just now. Open this page again in a few minutes to see them.</p>
               </section>
             ) : null}
+            </div>
 
+            <div data-place="store">
             {may("page") ? (
               <div id="look" className="scroll-mt-32">
                 <LookEditor
@@ -1931,7 +1942,9 @@ export default async function StudioPage({
                 }}
               />
             ) : null}
+            </div>
 
+            <div data-place="products">
             {may("products") ? (
               <div id="products" className="scroll-mt-32">
                 {(async () => {
@@ -2009,7 +2022,9 @@ export default async function StudioPage({
                 )}
               </section>
             )}
+            </div>
 
+            <div data-place="orders">
             {callProducts.length > 0 && may("orders") ? (
               <section className="card mt-8 p-6 sm:p-8" aria-labelledby="calls-title">
                 <h2 id="calls-title" className="scroll-mt-32 text-lg font-semibold tracking-[-0.02em] text-ink">
@@ -2136,7 +2151,9 @@ export default async function StudioPage({
                 )}
               </section>
             ) : null}
+            </div>
 
+            <div data-place="settings">
             {calendar ? (
               <CalendarEditor
                 view={calendar}
@@ -2145,7 +2162,9 @@ export default async function StudioPage({
                 namesLater={current && !current.listId ? (current.catalog.id ? "on-their-own" : "after-change") : undefined}
               />
             ) : null}
+            </div>
 
+            <div data-place="store">
             {may("page") ? <div id="links" className="scroll-mt-32"><LinkEditor links={store.links} folder={pictures} /></div> : null}
 
             {may("page") ? <FaqEditor faq={store.faq} ai={ai} /> : null}
@@ -2160,14 +2179,18 @@ export default async function StudioPage({
                 contact={contactOpen(store)}
               />
             ) : null}
+            </div>
 
+            <div data-place="insights">
             {may("settings") ? (
               <NumbersLinksEditor
                 now={nowSeconds()}
                 links={store.numbersLinks.map((l) => ({ id: l.id, label: l.label, expires: l.expires, money: l.money, url: `${SITE_URL}/numbers/${l.id}` }))}
               />
             ) : null}
+            </div>
 
+            <div data-place="store">
             {may("page") ? (
               <TipsEditor
                 tips={store.tips}
@@ -2193,7 +2216,9 @@ export default async function StudioPage({
                 blocked={!isSenderConfigured() ? "mail" : !isPaidUp(store) ? "plan" : ""}
               />
             ) : null}
+            </div>
 
+            <div data-place="products">
             {may("settings") ? (
               <>
                 <DiscountEditor selling={current ? canSell(current) : false} currency={store.currency} address={`${SITE_URL}/@${store.handle}`} />
@@ -2412,13 +2437,17 @@ export default async function StudioPage({
                 ) : null}
               </>
             ) : null}
+            </div>
 
+            <div data-place="settings">
             {hooks ? <WebhookEditor view={hooks} /> : null}
 
             {/* The keys a creator's own tools read the store with. The same
                 people who may take the list away as a file may hand one out. */}
             {apiKeys ? <ApiKeyEditor keys={apiKeys} /> : null}
+            </div>
 
+            <div data-place="customers">
             {list === "unread" ? (
               <div className="card mt-8 p-6 sm:p-8">
                 <p className="text-lg font-semibold tracking-[-0.02em] text-ink">
@@ -2493,7 +2522,9 @@ export default async function StudioPage({
                 ) : null}
               </div>
             ) : null}
+            </div>
 
+            <div data-place="settings">
             {domainsOn && may("settings") ? (
               <div id="domain" className="card mt-8 scroll-mt-32 p-6 sm:p-8">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2529,7 +2560,9 @@ export default async function StudioPage({
                 )}
               </div>
             ) : null}
+            </div>
 
+            <div data-place="customers">
             {PRO_ON_SALE && may("draft") ? (
               <div className="card mt-8 p-6 sm:p-8">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2546,9 +2579,11 @@ export default async function StudioPage({
                 </Link>
               </div>
             ) : null}
+            </div>
 
             </div>
             <div className="min-w-0">
+            <div data-place="settings">
             {may("payments") ? (
             <div id="stripe" className="card mt-8 scroll-mt-32 p-6 sm:p-8">
               <p className="text-lg font-semibold tracking-[-0.02em] text-ink">
@@ -2887,7 +2922,9 @@ export default async function StudioPage({
                 </p>
               </div>
             ) : null}
+            </div>
 
+            <div data-place="orders">
             {delivery ? (
               <div className="card mt-8 p-6 sm:p-8">
                 <p className="text-lg font-semibold tracking-[-0.02em] text-ink">
@@ -3134,7 +3171,9 @@ export default async function StudioPage({
                 ) : null}
               </div>
             ) : null}
+            </div>
 
+            <div data-place="settings">
             {billingReady && may("billing") ? (
               <div id="billing" className="card mt-8 scroll-mt-32 p-6 sm:p-8">
                 <p className="text-lg font-semibold tracking-[-0.02em] text-ink">
@@ -3536,7 +3575,9 @@ export default async function StudioPage({
                 )}
               </div>
             ) : null}
+            </div>
 
+            <div data-place="orders">
             {sold ? (
               <section id="sales" aria-labelledby="sales-title" className="card mt-8 scroll-mt-32 p-6 sm:p-8">
                 <h2 id="sales-title" className="text-lg font-semibold tracking-[-0.02em] text-ink">
@@ -3701,7 +3742,9 @@ export default async function StudioPage({
                 </p>
               </section>
             ) : null}
+            </div>
 
+            <div data-place="settings">
             <div id="account" className="card mt-8 scroll-mt-32 p-6 sm:p-8">
               <p className="text-lg font-semibold tracking-[-0.02em] text-ink">
                 The email that logs you in
@@ -3813,6 +3856,7 @@ export default async function StudioPage({
                   ) : null}
                 </details>
               ) : null}
+            </div>
             </div>
             </div>
             </div>

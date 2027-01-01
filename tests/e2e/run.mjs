@@ -352,7 +352,12 @@ try {
   });
   page.on("pageerror", (error) => errors.push(String(error)));
   watchPolicy(page);
-  const open = (target, url) => target.goto(url, { waitUntil: "networkidle", timeout: 120_000 });
+  // The studio home shows one place at a time (app/studio/places.css); these checks read all of them together.
+  const open = async (target, url) => {
+    const answer = await target.goto(url, { waitUntil: "networkidle", timeout: 120_000 });
+    if (new URL(url).pathname === "/studio" && !new URL(url).hash) await target.addStyleTag({ content: "main [data-place] { display: block !important; }" });
+    return answer;
+  };
   const sectionsOn = (target) =>
     target.$$eval("main section[aria-label]", (all) => all.map((s) => [s.querySelector("h2")?.textContent ?? "", s.querySelectorAll("ul > li").length]));
 

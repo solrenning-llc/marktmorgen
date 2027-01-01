@@ -52,6 +52,7 @@ try{
  const MODES=["baseline","text-spacing","reduced-motion","forced-colors","reflow-320",...(process.env.AX2_PUBLIC_STANDARD==="true"?["dark"]:[])];
  const plan=[
   ...["/studio?store="+fixture.sid,"/studio/pages?store="+fixture.sid+"&product="+fixture.product].flatMap(path=>[320,390,768,1280,1920].map(width=>[path,width])),
+  ...["products","sales","customers","look","numbers","account"].flatMap(place=>[320,1280].map(width=>["/studio?store="+fixture.sid+"#"+place,width])),
   ...["site","people","email","totals","add","forms","funnels","deals","reviews","checkup","team"].flatMap(screen=>[320,1280].map(width=>["/studio/"+screen+"?store="+fixture.sid,width])),
  ];
  for(const [path,width] of plan)for(const mode of MODES){

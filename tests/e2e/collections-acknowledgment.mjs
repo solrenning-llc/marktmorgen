@@ -15,7 +15,7 @@ export async function checkCollectionsBeforeHydration({browser,LOCAL,fixture,is,
  try{
   await context.addCookies([{name:"nl_session",value:fixture.session,url:LOCAL}]);
   const page=await context.newPage();
-  await page.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"domcontentloaded",timeout:60000});
+  await page.goto(LOCAL+"/studio?store="+fixture.sid+"#products",{waitUntil:"domcontentloaded",timeout:60000});
   const section=page.locator("[data-collections-editor]");await section.waitFor({state:"attached"});
   is("collections editing waits for hydration "+width,await section.locator("input,textarea,select,button").evaluateAll(nodes=>nodes.length>0&&nodes.every(n=>n.disabled)),true);
  }finally{await context.close();}
@@ -43,7 +43,7 @@ export async function checkCollectionsAcknowledgment({browser,LOCAL,fixture,is})
     await work.release;if(work.scenario.abort){await route.abort("failed");return;}
     await route.fulfill({status:work.scenario.status??200,contentType:"application/json",body:work.scenario.raw??JSON.stringify(work.scenario.reply(value,work.phase))});
    });
-   await page.goto(LOCAL+"/studio?store="+fixture.sid,{waitUntil:"networkidle",timeout:60000});
+   await page.goto(LOCAL+"/studio?store="+fixture.sid+"#products",{waitUntil:"networkidle",timeout:60000});
    await page.locator("main details").evaluateAll(nodes=>nodes.forEach(n=>{n.open=true;}));
    const section=page.locator("[data-collections-editor]");await section.waitFor();
    await section.getByRole("button",{name:/Add a collection/}).click();

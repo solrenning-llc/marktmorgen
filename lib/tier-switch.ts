@@ -370,10 +370,9 @@ export type SwitchResult =
  */
 export async function voidDeclined(account: string, updated: Record<string, unknown>): Promise<"declined" | "unconfirmed"> {
   const { id, status } = (updated.latest_invoice ?? {}) as { id?: unknown; status?: unknown };
-  if (typeof id !== "string" || !id || (status !== "open" && status !== "void")) return "unconfirmed";
+  if (typeof id !== "string" || (status !== "open" && status !== "void")) return "unconfirmed";
   const path = `/invoices/${encodeURIComponent(id)}`;
   const said = (invoice: Record<string, unknown>) => (invoice.id === id && invoice.status === "void" ? "declined" : "unconfirmed");
-  if (status === "void") return "declined";
   try {
     return said(await onAccount("POST", account, `${path}/void`, new URLSearchParams()));
   } catch (error) {

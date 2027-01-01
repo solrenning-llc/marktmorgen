@@ -41,8 +41,8 @@
  *
  * Cost (review M2). PATH_LEAD_COMMANDS at the most, as Upstash bills them:
  * the script's EVAL and, inside it, the deletion check, two TYPEs, the note
- * (three) and the mark on every call, and the count once for an address. No public request
- * is taken: the routes that call it take none. Priced with what carried the
+ * (three) and the mark on every call, and the count once for an address. The public
+ * requests a confirmation takes do not pay for it: it is priced with what carried the
  * link (tests/plan-cost-registry.ts: a join or waitlist link is an access
  * email, a free copy's link is an order) and held in
  * tests/path-lead-confirmed.test.ts.

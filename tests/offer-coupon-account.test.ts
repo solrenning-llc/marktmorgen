@@ -18,8 +18,8 @@ import { paidPeriod } from "./billing-period-fixture";
 process.env.STRIPE_SECRET_KEY = "sk_test_offer_coupon_account";
 
 const OWNER = "owner@example.com";
-const A = "acct_1TestOfferCpnA01";
-const B = "acct_1TestOfferCpnB01";
+const A = "acct_TestOfferCpnA1";
+const B = "acct_TestOfferCpnB1";
 /** Every coupon made, as "<account letter>:<id>". */
 const made: string[] = [];
 /** Coupons that exist, by the account that holds them. */

@@ -183,7 +183,7 @@ def main():
                 "checkout", 50, 1800000300, 1800003600, 1800086400, 2000000000000]))
             command = ["EVAL", script, 1, keys[3], "binding", "review", store,
                        "creator_month", 50, 100, 0, 2, "ctr_" + str(index),
-                       receipt, "checkout", "", 1800000001, "", "v1:sha256:synthetic", "synthetic terms", 64]
+                       receipt, "checkout", "", 1800000001, "", "v1:sha256:synthetic", "synthetic terms", 64, 500]
             return request([command])[1][0]["result"]
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(reserve, range(64)))

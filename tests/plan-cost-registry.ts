@@ -110,7 +110,6 @@ import { CLAIM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS, CONFIRM_HOST_COMMANDS_MOST 
 import { HOST_LOCK_OWNER_COMMANDS, HOST_READING_FENCE_BYTES, HOST_READING_FENCE_COMMANDS, SYNC_SECONDS } from "@/lib/host-calendar";
 import { MAX_TEAM, MEMBER_STORES_READ, TEAM_LOG_FENCE_COMMANDS } from "@/lib/team";
 import { MAX_ANSWER_TEXT, MAX_FEEDBACK, MAX_TASK_FILE_BYTES, TASK_ROOM_BYTES, TRIAL_TASK_ROOM_BYTES } from "@/lib/assignment-rules";
-import { COMMERCIAL_TERMS_MAX_BYTES, COMMERCIAL_TERMS_VERSIONS_MOST } from "@/lib/commercial-terms-digest";
 import { COMMUNITY_PICTURES, PICTURE_BYTES, TRIAL_COMMUNITY_PICTURES } from "@/lib/community-picture-rules";
 import { MAX_IMAGE_BYTES } from "@/lib/product-image";
 import { MAX_STORE_LINKS } from "@/lib/store-link";
@@ -673,14 +672,6 @@ export const BLOB_SIMPLE_OPERATION = BLOB_SIMPLE_OP;
  * remembered, doubled, and stays a ceiling to be read and dated before any margin is certified.
  */
 export const BLOB_ADVANCED_OPERATION = 10 / 1e6;
-/**
- * The commercial terms kept in the company's contract ledger (lib/contract-funding.ts, RESERVE_CONTRACT), in dollars: a
- * month of storage for every version it may keep, each at its ceiling (one more is refused by the script), and what one
- * admission sends (the text is JSON, so sending it inside JSON at most doubles it). An admission sends no command of its
- * own for them: its script reads them with the policy in one HMGET and writes them in the HSET it already sent.
- */
-export const COMMERCIAL_TERMS_KEPT_MONTH = COMMERCIAL_TERMS_VERSIONS_MOST * COMMERCIAL_TERMS_MAX_BYTES * DB_BYTE_MONTH;
-export const COMMERCIAL_TERMS_SENT = 2 * COMMERCIAL_TERMS_MAX_BYTES * DB_BYTE;
 /**
  * The daily sweep's commands for one community picture door never used (lib/community-files.ts,
  * sweepCommunityUploads): its share of the list read, the ZREM, the GET of its note, the DECR that gives its place
@@ -2070,10 +2061,11 @@ export const DAY_WINDOWS = 32;
  * Two possible store-limit identities are covered: handle before statsId, then the immutable statsId.
  * The inbox writer's two additional calls and bounded bytes are in UNIT_COST.inbox above. */
 export const CONTACT_LIVE_MONTH = 2 * CONTACTS_PER_DAY * DAY_WINDOWS * request("light", CONTACT_LIVE_COMMANDS, INBOX_LIVE_BYTES);
-/** What the contract ledger costs with no bound yet, never zero: while any is, no contract may be admitted (tests/plan-cost-registry.test.ts). */
+/** What the contract ledger costs and no line carries yet, never zero: while any is, no contract may be admitted (tests/plan-cost-registry.test.ts). */
 export const CONTRACT_LEDGER_COST_UNKNOWNS: readonly string[] = [
-  "Contracts: each keeps its receipt, its proof and the digest of the terms it cites with no expiry, in one hash, and no count bounds them: their storage, the copy of them in each daily backup, and the size past which a backup leaves the ledger out (BACKUP_KEY_MAX_BYTES, lib/backup-codec.ts).",
-  "Reading the kept terms back after a restore (lib/commercial-terms-digest.ts readKeptTerms): the whole ledger, a page of about 500 fields at a time. The texts are bounded, the contracts are not.",
+  "Keeping it, with no expiry: every version of the commercial terms (COMMERCIAL_TERMS_VERSIONS_MOST of COMMERCIAL_TERMS_MAX_BYTES) and every contract (CONTRACTS_A_LEDGER_MOST of CONTRACT_BYTES_MOST, lib/commercial-terms-digest.ts), its copy in each daily backup, and the ledgers that follow it (#6337).",
+  "The text of the terms that each admission sends, twice its bytes at the most inside JSON.",
+  "Reading it whole after a restore (readKeptTerms, lib/commercial-terms-digest.ts), a page of about 500 fields at a time.",
 ];
 
 

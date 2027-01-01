@@ -9,7 +9,7 @@ import { checkUnits, searchUnits, walkUnits } from "@/lib/community-read-rules";
 import { MAX_UNLOCK_PRODUCTS } from "@/lib/community-locked";
 import { SEARCH_CONVERSATIONS } from "@/lib/community-dm";
 import { ACCESS_CHECK_READ, searchRead, walkRead } from "./plan-cost-registry";
-import { COMMERCIAL_TERMS_KEPT_MONTH, COMMERCIAL_TERMS_SENT, CONTRACT_LEDGER_COST_UNKNOWNS } from "./plan-cost-registry";
+import { CONTRACT_LEDGER_COST_UNKNOWNS } from "./plan-cost-registry";
 import { CURRENT_CONTRACT_FUNDING_POLICY, contractLifecycleReady } from "@/lib/contract-funding-rules";
 import { PATH_GROWTH_READ } from "./plan-cost-registry";
 import { CRM_VALUE_SAVE, CRM_VALUE_SAVE_SECONDS, SHAPES } from "./plan-cost-registry";
@@ -167,11 +167,8 @@ test("every counter in the code is classified: counted in a line, an account or 
   assert.deepEqual(gone, [], "remove scopes no longer in the code");
 });
 
-test("the commercial terms kept with the contracts have a priced ceiling, and what the ledger costs without one admits no contract", () => {
-  // At Upstash's paid rates, no free quota counted: every version it may keep is under a cent a month, and an admission's text under a hundredth of one.
-  assert.ok(COMMERCIAL_TERMS_KEPT_MONTH > 0 && COMMERCIAL_TERMS_KEPT_MONTH < 0.01, String(COMMERCIAL_TERMS_KEPT_MONTH));
-  assert.ok(COMMERCIAL_TERMS_SENT > 0 && COMMERCIAL_TERMS_SENT < 0.0001, String(COMMERCIAL_TERMS_SENT));
-  assert.ok(CONTRACT_LEDGER_COST_UNKNOWNS.length === 0 || (!contractLifecycleReady() && CURRENT_CONTRACT_FUNDING_POLICY === null), "a contract may be admitted while part of the ledger's cost has no bound");
+test("while part of what the contract ledger costs is in no line, no contract may be admitted", () => {
+  assert.ok(CONTRACT_LEDGER_COST_UNKNOWNS.length === 0 || (!contractLifecycleReady() && CURRENT_CONTRACT_FUNDING_POLICY === null));
 });
 
 test("every exported limit or cost constant in lib/ is cited by a line, an open item or NOT_A_COST", () => {

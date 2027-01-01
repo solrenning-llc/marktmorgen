@@ -7,7 +7,7 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { CURRENT_PRICE_AND_RIGHTS_SNAPSHOT as TEXT, CURRENT_TERMS_DIGEST } from '@/lib/commercial-margin';
-import { COMMERCIAL_TERMS_LEDGER, COMMERCIAL_TERMS_MAX_BYTES, COMMERCIAL_TERMS_STORED, COMMERCIAL_TERMS_VERSIONS_MOST, commercialTermsDigest, readKeptTerms } from '@/lib/commercial-terms-digest';
+import { COMMERCIAL_TERMS_LEDGER, COMMERCIAL_TERMS_MAX_BYTES, COMMERCIAL_TERMS_STORED, COMMERCIAL_TERMS_VERSIONS_MOST, CONTRACTS_A_LEDGER_MOST, CONTRACT_BYTES_MOST, commercialTermsDigest, readKeptTerms } from '@/lib/commercial-terms-digest';
 import { canonicalFinancialSnapshot, CONTRACT_FUNDING_RULES, contractFundingConfiguration } from '@/lib/contract-funding-rules';
 import { BACKUP_KEY_MAX_BYTES } from '@/lib/backup-codec';
 import { RESERVE_CONTRACT, reserveContractFunding } from '@/lib/contract-funding';
@@ -114,7 +114,26 @@ test('one version more than the ledger may keep is refused, said once, and chang
     said.mock.restore();
     if (!admitted) assert.deepEqual([...f.hash], before);
   }
-  assert.ok(COMMERCIAL_TERMS_VERSIONS_MOST * COMMERCIAL_TERMS_MAX_BYTES < BACKUP_KEY_MAX_BYTES / 2, 'under half of what a backup copies of one key');
+});
+
+test('one contract more than the ledger may keep is refused, said once, and changes nothing, so a full ledger fits in a backup', async () => {
+  for (const [contracts, admitted] of [[CONTRACTS_A_LEDGER_MOST, false], [CONTRACTS_A_LEDGER_MOST - 1, true], [0, true]] as const) {
+    const f = start();
+    f.hash.set('contracts', String(contracts));
+    const before = [...f.hash], said = mock.method(console, 'error', () => {});
+    assert.equal((await f.admit('one')) !== null, admitted);
+    assert.deepEqual(said.mock.calls.map((call) => call.arguments[1]), admitted ? [] : [CONTRACTS_A_LEDGER_MOST]);
+    said.mock.restore();
+    if (admitted) assert.equal(f.hash.get('contracts'), String(contracts + 1));
+    else assert.deepEqual([...f.hash], before);
+  }
+  for (const odd of ['', 'many', '01', '-1']) {
+    const f = start();
+    f.hash.set('contracts', odd);
+    assert.equal(await f.admit('one'), null, `a count that does not read: ${odd}`);
+  }
+  const listed = COMMERCIAL_TERMS_VERSIONS_MOST * (COMMERCIAL_TERMS_MAX_BYTES + 200);
+  assert.ok(listed + CONTRACTS_A_LEDGER_MOST * CONTRACT_BYTES_MOST < BACKUP_KEY_MAX_BYTES - 10_000, 'every version, every contract at its longest, and the fields of the ledger itself');
 });
 
 test('terms over the ceiling, counted in bytes, are refused before any request, and those in force fit', async () => {

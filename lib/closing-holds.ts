@@ -582,7 +582,7 @@ function paidRowOf(text: string): PaidPeriod | null {
   if (typeof r.inv !== "string" || !INVOICE_ID.test(r.inv) || typeof r.e !== "string") return null;
   if (!whole(r.amt) || r.amt <= 0 || typeof r.cur !== "string" || !/^[a-z]{3}$/.test(r.cur)) return null;
   if (!whole(r.ps) || !whole(r.pe) || r.pe <= r.ps) return null;
-  if ((r.tot !== undefined && (!whole(r.tot) || r.tot <= 0)) || !amount(r.back) || !amount(r.want) || !amount(r.w)) return null;
+  if ((r.tot !== undefined && (!whole(r.tot) || r.tot <= 0)) || !amount(r.back) || !amount(r.want) || !amount(r.w) || !amount(r.l)) return null;
   if (r.pi !== undefined && (typeof r.pi !== "string" || !INTENT_ID.test(r.pi))) return null;
   if (r.r !== undefined && !PAID_OUTCOMES.has(r.r as string)) return null;
   if ((r.f !== undefined && r.f !== 1) || (r.m !== undefined && r.m !== 1)) return null;

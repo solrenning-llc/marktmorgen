@@ -213,6 +213,8 @@ export type PaidPeriod = {
   n?: 1;
   /** When a press last left what is owed for the closing day (ms): those asked longest ago, or never, come first (#4451). */
   w?: number;
+  /** The closing day (ms) whose own pass found the refund still pending at Stripe (lib/closing-refunds.ts pendingSeen). */
+  l?: number;
 };
 
 /**

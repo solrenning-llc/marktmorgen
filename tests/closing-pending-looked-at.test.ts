@@ -8,6 +8,7 @@
 import { paidKey, workKey, FINAL_INDEX } from "@/lib/closing-holds";
 import { creditKey } from "@/lib/closing-credit";
 import { REFUNDS_PER_REQUEST } from "@/lib/closing-buyers-rules";
+import { giveBackUnused } from "@/lib/closing-refunds";
 import { markShut } from "@/lib/closing-plan-guard";
 import { closeOne, type Hands } from "@/lib/plan-closing";
 import { claimHandle, setStripeAccount, setSubscription, storeFolder, storeForEmail, storeRef } from "@/lib/store";
@@ -26,6 +27,8 @@ let asked: string[] = [];
 let read: string[] = [];
 /** The member whose payment does not read, while it is set. */
 let broken = "";
+/** The member whose payment also gave back a part that names no invoice, and paid another one, while it is set. */
+let shared = "";
 const row = (i: string, status: string) => ({ id: `re_looked${i}`, object: "refund", amount: 500, currency: "usd", payment_intent: `pi_looked${i}`, status, metadata: { closing_refund: `in_looked${i}` } });
 const journey = standIns({ sessions: [], memberships: [], posted: [] }, sent, null);
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -36,8 +39,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path.startsWith("/payment_intents/pi_looked")) {
     const i = path.slice("/payment_intents/pi_looked".length);
     if (i === broken) return Response.json({ error: { type: "api_error", message: "synthetic" } }, { status: 500 });
-    const back = refunds.has(i) && refunds.get(i) !== "failed" ? 500 : 0;
-    return Response.json({ id: `pi_looked${i}`, object: "payment_intent", latest_charge: { id: `ch_looked${i}`, object: "charge", payment_intent: `pi_looked${i}`, amount: 1_000, currency: "usd", amount_refunded: back, disputed: false, balance_transaction: { id: `txn_looked${i}`, object: "balance_transaction", source: `ch_looked${i}`, currency: "usd", amount: 1_000, exchange_rate: null } } });
+    const back = i === shared || (refunds.has(i) && refunds.get(i) !== "failed") ? 500 : 0;
+    return Response.json({ id: `pi_looked${i}`, object: "payment_intent", latest_charge: { id: `ch_looked${i}`, object: "charge", payment_intent: `pi_looked${i}`, amount: i === shared ? 1_500 : 1_000, currency: "usd", amount_refunded: back, disputed: false, balance_transaction: { id: `txn_looked${i}`, object: "balance_transaction", source: `ch_looked${i}`, currency: "usd", amount: 1_000, exchange_rate: null } } });
   }
   if (path === "/refunds" && init?.method === "POST") {
     const i = String(new URLSearchParams(String(init.body)).get("payment_intent")).slice("pi_looked".length);
@@ -48,7 +51,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === "/refunds") {
     const i = String(url.searchParams.get("payment_intent")).slice("pi_looked".length);
     read.push(i);
-    return Response.json({ object: "list", has_more: false, data: refunds.has(i) ? [row(i, refunds.get(i)!)] : [] });
+    return Response.json({ object: "list", has_more: false, data: [...(refunds.has(i) ? [row(i, refunds.get(i)!)] : []), ...(i === shared ? [{ ...row(i, "succeeded"), id: "re_lookedloose", metadata: {} }] : [])] });
   }
   return journey(input, init);
 }) as typeof fetch;
@@ -56,7 +59,7 @@ const hands: Hands = { measure: async () => 0, list: async () => [], remove: asy
 const name = (i: number) => String(i).padStart(4, "0");
 
 /** A store on its closing day: `pending` members whose refund is at Stripe, of longer periods, then `fresh` not refunded. */
-async function closing(pending: number, fresh: number): Promise<{ run: () => Promise<string>; rows: () => Promise<Record<string, { r?: string; w?: number }>> }> {
+async function closing(pending: number, fresh: number): Promise<{ run: () => Promise<string>; press: () => Promise<string>; rows: () => Promise<Record<string, { r?: string; w?: number; l?: number }>> }> {
   redis.clear();
   refunds.clear();
   broken = "";
@@ -93,6 +96,14 @@ async function closing(pending: number, fresh: number): Promise<{ run: () => Pro
       asked = [];
       read = [];
       return (await closeOne(key, day + 3 * DAY, hands, Number.POSITIVE_INFINITY)).state;
+    },
+    // Every other member was asked by an earlier press, so this one begins with the last.
+    press: async () => {
+      const [flat] = (await redis.pipeline([["HGETALL", paidKey(folder)]])) as [string[]];
+      for (let i = 0; i < flat.length; i += 2) if (flat[i] !== `sub_looked${shared}`) await redis.pipeline([["HSET", paidKey(folder), flat[i], JSON.stringify({ ...JSON.parse(flat[i + 1]), w: day - 1 })]]);
+      asked = [];
+      read = [];
+      return (await giveBackUnused(store, day)).wait > 0 ? "wait" : "none";
     },
     rows: async () => {
       const [flat] = (await redis.pipeline([["HGETALL", paidKey(folder)]])) as [string[] | null];
@@ -131,6 +142,24 @@ async function main(): Promise<void> {
   broken = "";
   refunds.set(name(2), "failed");
   is("once it reads, they are looked at again before the store closes", [await shop.run(), asked], ["removed", [name(5), name(2)]]);
+
+  part("A press after the closing day, on a refund that failed since");
+  shop = await closing(REFUNDS_PER_REQUEST + 50, 0);
+  const last = name(REFUNDS_PER_REQUEST + 49);
+  refunds.set(last, "failed");
+  shared = last;
+  is("leaves it for the closing", [await shop.press(), asked, read.at(0), ((await shop.rows())[last].w ?? 0) > 0], ["wait", [], last, true]);
+  shared = "";
+  is("whose first run does not reach it, and does not close the store", [await shop.run(), read.includes(last)], ["held", false]);
+  is("and whose next one asks for it again", [await shop.run(), asked], ["removed", [last]]);
+
+  part("The same after the closing looked at it once");
+  shop = await closing(1, 1);
+  broken = name(1);
+  is("looked at, and held for another member", [await shop.run(), typeof (await shop.rows())[name(0)].l], ["held", "number"]);
+  refunds.set(name(0), "failed");
+  shared = name(0);
+  is("the press takes that back", [await shop.press(), typeof (await shop.rows())[name(0)].l], ["wait", "undefined"]);
 
   part("Control: one refund, still on its way");
   shop = await closing(1, 0);

@@ -168,10 +168,10 @@ export function refundState(refund: unknown, intent: string, amount: number, cur
 const settled = (paid: PaidPeriod) => paid.r === "done" || paid.r === "none" || paid.r === "disputed" || paid.r === "over" || (paid.r === "short" && paid.f === 1);
 
 /**
- * A refund that Stripe was still processing when the closing day's own pass looked at it (`w`, written then). The store
- * does not finish closing while one not looked at is left (lib/plan-closing.ts).
+ * A refund that Stripe was still processing when the closing day's own pass looked at it (`l`, that day, written by that pass
+ * alone). The store does not finish closing while one not looked at is left (lib/plan-closing.ts).
  */
-export const pendingSeen = (paid: PaidPeriod, day: number) => paid.r === "pending" && (paid.w ?? 0) >= day;
+export const pendingSeen = (paid: PaidPeriod, day: number) => paid.r === "pending" && (paid.l ?? 0) >= day;
 
 /**
  * Every member who paid for time past `day` (ms) and has not been settled yet, with what that time is worth. `last` is the
@@ -499,7 +499,7 @@ export async function giveBackUnused(
     /** What is left to this member waits for the closing day: written down, so the next page starts with those not asked yet. */
     const asked = Date.now();
     const waits = async (row: UnusedRow) => {
-      await savePaidPeriod(store, row.sub, { ...row.paid, w: asked });
+      await savePaidPeriod(store, row.sub, { ...row.paid, w: asked, l: undefined });
       out.wait += 1;
     };
 
@@ -723,7 +723,7 @@ export async function giveBackUnused(
       // Looked at again only when nobody before it is to be tried again: its calls are for those.
       if (options.final && pendingSeen(row.paid, day) && out.failed + out.left > 0) continue;
       const settle = async (r: PaidPeriod["r"], amount?: number) =>
-        savePaidPeriod(store, row.sub, { ...row.paid, r, ...(r === "pending" && options.final ? { w: Math.max(asked, day) } : {}), ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}) });
+        savePaidPeriod(store, row.sub, { ...row.paid, r, ...(r === "pending" && options.final ? { l: day } : {}), ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}) });
       const short = async (give: number) => {
         await settle("short", give);
         out.short.push({ sub: row.sub, amount: give, cur: row.paid.cur, email: row.paid.e });

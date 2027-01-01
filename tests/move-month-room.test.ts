@@ -36,10 +36,11 @@ const form = (fields: Record<string, string>) =>
 const noteSent = () => sent.some((command) => command[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:move-copy-note:v1"));
 /**
  * What one tap of a store with no other stores sends, measured here: 81 commands since the broken-move stock of #2271
- * (markBrokenMove's EVAL and the exact read of the account's stores; 76 before). The registry prices a tap at
+ * (markBrokenMove's EVAL and the exact read of the account's stores; 76 before), and two more since the address left is
+ * written down and the one moved to is read (#6025). The registry prices a tap at
  * MOVE_TAP_COMMANDS_UNCONTENDED (tests/plan-cost-registry.ts, 245), which holds it.
  */
-const MOVE_TAP_COMMANDS = 84;
+const MOVE_TAP_COMMANDS = 86;
 const where = (location: string) => location.replace(/^.*[?&](status|address)=/, "");
 
 /**

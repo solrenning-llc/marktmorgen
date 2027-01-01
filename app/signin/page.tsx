@@ -67,6 +67,11 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
     title: "That address already has a store",
     body: "An account cannot be moved on top of another one. Nothing was changed.",
   },
+  // Another store moved away from it, and its files are still in the folders named from it (lib/store.ts heldByAnother).
+  "move-left": {
+    title: "Another store's files are under that address",
+    body: "Another store used that address before, and its files from that time stay under it. So your account cannot move there. Nothing was changed. Log in, then choose another address. If that store was deleted, try again in a few days.",
+  },
   // A store in its closing, with a break set or on one (its pause is kept under its address) or whose plan just started
   // again with its members still held keeps its address until that is over (lib/store.ts closingUnderway).
   "move-closing": {

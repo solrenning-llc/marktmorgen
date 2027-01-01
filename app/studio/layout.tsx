@@ -1,7 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { StudioApp } from "@/components/studio-app";
 import { SkipLink } from "@/components/skip-link";
+import { MORNING_FONTS } from "@/components/morning-fonts";
 import "./menu.css";
+import "./look.css";
 
 /**
  * Around every page of the studio: its own web app manifest, so a creator can
@@ -27,7 +29,7 @@ export default function StudioLayout({ children }: LayoutProps<"/studio">) {
     <>
       <SkipLink />
       {/* Marks the studio's pages for the 44 px target floor in app/globals.css (WCAG 2.5.5); draws no box of its own. */}
-      <div data-studio="" className="contents">
+      <div data-studio="" className={`contents ${MORNING_FONTS}`}>
         {children}
       </div>
       <StudioApp />

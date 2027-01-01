@@ -1,0 +1,83 @@
+/* The studio's look (795 [WB1], phase 7): the blue and gold of the morning look, in place of the violet and ivory,
+   on the studio's pages only. Each color keeps the job app/globals.css gives its token, so no screen is written again:
+   --violet stays the one color of what can be acted on, whatever its hue. A creator's own store drawn inside the
+   studio (every preview is a .st-page) keeps the site's tokens, because it shows what buyers see.
+   tests/studio-look.test.ts measures the pairs and holds the two lists together. */
+body:has([data-studio]) {
+  --paper: #f4f8ff;
+  --sand: #eaf1fe;
+  --sand-deep: #d9e5fb;
+  --line: #d5e0f6;
+  --line-strong: #aabfe8;
+  --line-off: #6179b4;
+  --ink: #12225c;
+  --ink-soft: #2e3d75;
+  --ink-mute: #2e3d75;
+  --night: #071136;
+  --violet: #1d47b0;
+  --violet-deep: #163684;
+  --violet-ink: #12225c;
+  --lilac: #e2eaff;
+  --lilac-deep: #cfdcfb;
+  --sky: #1d47b0;
+  --sky-soft: #e2eaff;
+  --pink: #1d47b0;
+  --coral: #1d47b0;
+  --signature: linear-gradient(120deg, #071136 0%, #102a80 70%, #1b45b8 100%);
+  --focus: #1d47b0;
+  background: var(--paper);
+  color: var(--ink);
+}
+:where(body:has([data-studio]) .st-page) {
+  --paper: #f7f5f0;
+  --sand: #efece5;
+  --sand-deep: #e4e0d6;
+  --line: #e2ded4;
+  --line-strong: #cbc5b8;
+  --line-off: #857f70;
+  --ink: #111827;
+  --ink-soft: #343d4a;
+  --ink-mute: #394150;
+  --night: #0b1119;
+  --violet: #4946a6;
+  --violet-deep: #3b3890;
+  --violet-ink: #2d2b6e;
+  --lilac: #ecebf7;
+  --lilac-deep: #d9d8ef;
+  --sky: #4946a6;
+  --sky-soft: #ecebf7;
+  --pink: #4946a6;
+  --coral: #4946a6;
+  --signature: linear-gradient(120deg, #26245f 0%, #2a2866 54%, #2d2b6e 100%);
+  --focus: #4946a6;
+  color: var(--ink);
+  font-family: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+}
+
+[data-studio] {
+  font-family: var(--font-hm-body), ui-sans-serif, system-ui, sans-serif;
+}
+[data-studio] #content > h1,
+[data-studio] #content > :not(.st-page) > h1 {
+  font-family: var(--font-hm-display), var(--font-hm-body), ui-sans-serif, system-ui, sans-serif;
+  font-weight: 800;
+  font-size: clamp(1.5rem, 1.2rem + 1.2vw, 2.125rem);
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+}
+
+/* The one thing to do next is gold, as in the morning look: navy on gold is 9.9:1. */
+[data-studio] .btn-primary:not(.st-page *) {
+  background-color: #ffc955;
+  color: #12225c;
+  box-shadow: 0 10px 22px -14px rgb(160 110 0 / 0.7);
+}
+[data-studio] .btn-primary:hover:not(.st-page *) {
+  background-color: #ffb92b;
+}
+[data-studio] .card:not(.st-page *) {
+  border-radius: 24px;
+  box-shadow:
+    inset 0 0 0 1px rgb(18 34 92 / 0.06),
+    0 14px 32px -18px rgb(18 34 92 / 0.28);
+}

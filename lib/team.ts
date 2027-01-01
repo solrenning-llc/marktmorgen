@@ -241,7 +241,8 @@ export async function readTeam(sid: string): Promise<Team> {
  * itself says otherwise: a member joining or leaving never switches it off.
  * A record read in an unknown shape throws before anything is written.
  *
- * True when it was written, and it throws when it was not (#4188). False when neither is known: what a caller does then is
+ * True when it was written. It throws when the call fails, and when the record read back says that it was not written
+ * (#4188). False when neither is known: what a caller does then is
  * its own matter, for undoing its other half after a write that was made is worse than going on (#6369).
  */
 async function saveTeam(sid: string, team: Team): Promise<boolean> {
@@ -251,8 +252,8 @@ async function saveTeam(sid: string, team: Team): Promise<boolean> {
     required = parseTeam(await teamRecord(sid)).requireTwoStep === true;
   }
   const kept: Team = { members: team.members, invites: team.invites, ...(required ? { requireTwoStep: true } : {}) };
-  // After a reply that came and is not exactly "OK", the record is read back, still under the lock: another one there, or
-  // none, says that this one was not written.
+  // After a reply that came and is not exactly "OK", the record is read back: another one there, or none, is taken
+  // for this one not written.
   const record = JSON.stringify(kept);
   const written = repliesFor(await redisPipeline([["SET", teamKey(sid), record]]), 1);
   if (written?.[0] === "OK") return true;
@@ -363,8 +364,8 @@ export async function setRequireTwoStep(store: Store, on: boolean, by: string): 
   const sid = store.sid;
   await withTeam(sid, async () => {
     const team = await readTeam(sid);
-    // Said, and logged, only when it was surely written: a rule taken for on while it is off lets a teammate in without it.
-    if (!(await saveTeam(sid, { ...team, requireTwoStep: on }))) throw new UnknownReplyError("the team's two-step rule");
+    // Turned on, it is logged only when it was surely written: a rule taken for on while it is off lets a teammate in without it.
+    if (!(await saveTeam(sid, { ...team, requireTwoStep: on })) && on) throw new UnknownReplyError("the team's two-step rule");
   });
   await logTeam(sid, { who: by, role: "owner", what: on ? "Required two-step sign-in for the team" : "Stopped requiring two-step sign-in for the team" });
   return true;

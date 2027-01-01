@@ -77,6 +77,8 @@ async function main(): Promise<void> {
       await setRequireTwoStep(store, false, OWNER);
     }
   }
+  await setRequireTwoStep(store, true, OWNER);
+  is("the rule turned off goes on as before", [await setAnswered(store.sid, [null], () => setRequireTwoStep(store, false, OWNER), true, []), (await readTeam(store.sid)).requireTwoStep === true], [true, false]);
 
   // Their other half is not undone after a write that may have been made (#4188): the keys paused for a smaller role stay so.
   const key = await makeKey(store.sid, "From before makers were recorded");

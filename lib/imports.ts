@@ -166,7 +166,7 @@ export async function reserveMoved(store: Store, n: number, now = Date.now()): P
 }
 
 /**
- * reserveMoved for a caller that refuses on an unknown answer (a members import's start): the same rules and the same
+ * reserveMoved for a caller that refuses on an unknown answer (a members import's start, a portion's send): the same rules and the same
  * counter, but a count whose reply has another shape throws UnknownReplyError (CX-123 rule 24) instead of answering 0.
  * What that reply may have taken is not given back.
  */
@@ -1757,11 +1757,11 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
     throw new UnknownReplyError("the addresses an import took to email");
   }
   // Whatever fails before the emails are handed to the service puts the same addresses back and throws, the step left
-  // as it was, so none is off the line with its email not sent and not counted (#6339). Only after the save of a
-  // smaller hold, which may have landed, is the import saved again as it was before this portion ("retry"). Once the
-  // service was asked they may have gone, and never go back.
+  // as it was, so none is off the line with its email not sent and not counted (#6339). A smaller hold saved on the way
+  // is saved as it was before, only while the import is still the one that save wrote. Once the service was asked they
+  // may have gone, and never go back.
   const held = job.held?.n;
-  const send = { asked: false, saved: false, back: false };
+  const send = { asked: false, saved: "", back: false };
   try {
     return await mailPortion(job, store, emails, portion, paused, send);
   } catch (error) {
@@ -1769,17 +1769,16 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
     await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
     if (job.held && held !== undefined) job.held.n = held;
     if (!paused && !send.back) await rampBack(job.sid, portion).catch(() => undefined);
-    if (!send.saved) throw error;
-    console.error("an import's emails wait for a later pass", error);
-    return "retry";
+    if (send.saved) await writeJobIf(send.saved, job);
+    throw error;
   }
 }
 
 /**
  * Emails one portion of an import's people, taken off its line by mailStep. `send.asked`: they may have gone.
- * `send.saved`: a smaller hold may be saved. `send.back`: the portion was given back, or its answer lost, and is not twice.
+ * `send.saved`: the import as it may be saved, with a smaller hold. `send.back`: the portion was given back, or its answer lost, and is not twice.
  */
-async function mailPortion(job: ImportJob, store: Store, emails: string[], portion: number, paused: boolean, send: { asked: boolean; saved: boolean; back: boolean }): Promise<"more" | "retry"> {
+async function mailPortion(job: ImportJob, store: Store, emails: string[], portion: number, paused: boolean, send: { asked: boolean; saved: string; back: boolean }): Promise<"more" | "retry"> {
   if (paused) {
     job.counts.unmailed += emails.length;
     return "more";
@@ -1873,9 +1872,9 @@ async function mailPortion(job: ImportJob, store: Store, emails: string[], porti
   const sending = messages.slice(0, room);
   if (held && room > 0) {
     held.n -= room;
-    send.saved = true;
+    send.saved = JSON.stringify(job);
     // That save confirmed in its exact shape before anything is sent (CX-123 rule 24; second review on #3384, LOW 1):
-    // on any other reply nothing is sent, the addresses wait again, and the import is saved with its hold as it was.
+    // on any other reply nothing is sent, the addresses wait again, and the import keeps its hold as it was.
     const saved = repliesFor(await redisPipeline([saveJob(job)]).catch(() => null), 1)?.[0];
     if (saved !== "OK") {
       await releaseDay(messages.length, day);

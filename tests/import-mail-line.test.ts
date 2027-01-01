@@ -139,12 +139,15 @@ async function main(): Promise<void> {
   }
 
   part("Canceled while a pass that outlived its lock works on it");
-  for (const kind of ["purchases", "members"] as const) {
+  // The second of the members' two: right after what it holds was saved smaller, that answer lost.
+  for (const [kind, saved] of [["purchases", false], ["members", false], ["members", true]] as const) {
     const id = await uploaded(kind);
     let off = false;
     let canceled = false;
     redis.pipeline = (async (batch: Batch) => {
-      if (off && !canceled) {
+      const now = off && (!saved || (batch.length === 1 && batch[0][0] === "SET" && batch[0][1] === `nl:import:${id}`));
+      if (now && saved) await real(batch);
+      if (now) {
         canceled = true;
         redis.pipeline = real;
         await real([["DEL", `nl:import:${id}:lock`]]);
@@ -158,7 +161,7 @@ async function main(): Promise<void> {
     await runImport(id, Date.now() + 30_000);
     redis.pipeline = real;
     await finish(id);
-    is(`${kind}: it stays canceled, and nobody is emailed`, [canceled, (await readJob(id))?.state, asked], [true, "canceled", []]);
+    is(`${kind}${saved ? ", its hold just saved" : ""}: it stays canceled, and nobody is emailed`, [canceled, (await readJob(id))?.state, asked], [true, "canceled", []]);
   }
 
   part("The company's day, and the portion");

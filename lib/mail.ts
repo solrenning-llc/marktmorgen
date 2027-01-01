@@ -385,7 +385,7 @@ export async function takeFromMonth(store: Store, n: number): Promise<number> {
 }
 
 /**
- * takeFromMonth for a caller that refuses on an unknown answer (a members import's start, lib/imports.ts): the same
+ * takeFromMonth for a caller that refuses on an unknown answer (an import, lib/imports.ts): the same
  * rules and the same counter, but a count whose reply has another shape throws UnknownReplyError (CX-123 rule 24)
  * instead of answering 0. What that reply may have taken is not given back, as in takeFromMonth.
  */

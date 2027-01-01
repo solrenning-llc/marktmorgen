@@ -1,0 +1,130 @@
+/**
+ * "I have paid this batch" writes down the file that was paid, never what the book owes when it is pressed (#4479,
+ * Codex X8, money): somebody who earned after the download was written down as paid for money nobody sent.
+ * The real routes, over the in-memory Redis; Stripe is a stand-in with no refund; synthetic affiliates.
+ */
+import { NextRequest } from "next/server";
+import { GET, POST } from "@/app/api/store/affiliates/payout-batch/route";
+import { NO_AFFILIATES } from "@/lib/affiliate-setting";
+import { addPayout, readBook } from "@/lib/affiliates";
+import { batchFile, owedLines, readPaidFile } from "@/lib/affiliate-payouts";
+import { openSession, SESSION_COOKIE } from "@/lib/auth";
+import { claimHandle, ensureStatsId, ensureStoreId, setAffiliateSetting, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { paidPeriod } from "./billing-period-fixture";
+import { done, is, part } from "./check";
+import { store as redis } from "./redis-stub";
+
+process.env.STRIPE_SECRET_KEY = "sk_test_payout_file_paid_only";
+globalThis.fetch = (async () => Response.json({ object: "list", data: [], has_more: false })) as typeof fetch;
+
+const OWNER = "baker@example.com";
+const NOW = Math.floor(Date.now() / 1000);
+const ANA = "aaaaaaaaaaaa";
+const BEN = "bbbbbbbbbbbb";
+const URL_ = "https://marktmorgen.com/api/store/affiliates/payout-batch";
+
+async function main(): Promise<void> {
+  redis.clear();
+  await claimHandle(OWNER, "rye", "Rye, Bakery", "");
+  await ensureStatsId(OWNER);
+  await ensureStoreId(OWNER);
+  await setStripeAccount(OWNER, "acct_1TestPayFile", true);
+  await setSubscription(OWNER, { customerId: "cus_payfile", subscriptionId: "sub_payfile", active: true, tier: "creator", period: paidPeriod() });
+  await setAffiliateSetting(OWNER, { ...NO_AFFILIATES, enabled: true, percent: 30 });
+  const store = (await storeForEmail(OWNER))!;
+  const key = (of: string) => `nl:aff:${store.statsId}:${of}`;
+  const cookie = `${SESSION_COOKIE}=${await openSession(OWNER)}`;
+  for (const [id, code] of [[ANA, "ana"], [BEN, "ben"]]) {
+    await redis.pipeline([["HSET", key("people"), id, JSON.stringify({ id, email: `${code}@example.com`, code, status: "approved", appliedAt: (NOW - 90 * 86_400) * 1000, decidedAt: 1, note: "", paypal: "" })]]);
+  }
+  let sales = 0;
+  /** A sale that earns `aff` 30% of `base`. */
+  const earns = async (aff: string, base: number) => {
+    const ref = `cs_file${(sales += 1)}`;
+    await redis.pipeline([["HSET", key("sales"), ref, JSON.stringify({ ref, pi: `pi_${ref}`, aff, at: NOW - 60 * 86_400, product: "prod01", title: "Bread course", base, total: base, currency: "usd", rate: 30, self: false, how: "click" })]]);
+  };
+  const download = async (provider: string) => (await GET(new NextRequest(`${URL_}?provider=${provider}`, { headers: { cookie } }))).text();
+  const confirm = async (file?: string) => {
+    const response = await POST(new NextRequest(URL_, { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ date: "2026-11-12", reference: "Batch 1", file }) }));
+    const said = (await response.json()) as { ok?: boolean; error?: string; written?: number; cents?: number };
+    return said.ok ? [said.written, said.cents] : said.error;
+  };
+  /** What each was paid, and is still owed. */
+  const book = async () => {
+    const { rows } = await readBook(store);
+    return [ANA, BEN].map((id) => rows.find((r) => r.affiliate.id === id)!).map((r) => [r.paid, r.owed]);
+  };
+  const reset = () => redis.pipeline([["DEL", key("sales")], ["DEL", key("payouts")]]);
+
+  for (const provider of ["paypal", "worksheet"]) {
+    part(`The ${provider} file pays Ana $6; before it is written down Ana earns $3 more and Ben $9`);
+    await reset();
+    await earns(ANA, 2_000);
+    const file = await download(provider);
+    await earns(ANA, 1_000);
+    await earns(BEN, 3_000);
+    is("one payment written down", await confirm(file), [1, 600]);
+    is("only the file's: the rest stays owed", await book(), [[600, 300], [0, 900]]);
+    is("the same file again writes nothing", [await confirm(file), await book()], ["file_already", [[600, 300], [0, 900]]]);
+    const next = await download(provider);
+    is("the next file pays the rest", [await confirm(next), await book()], [[2, 1_200], [[900, 0], [900, 0]]]);
+  }
+
+  part("A file that cannot be written down as it is: nothing is");
+  await reset();
+  await earns(ANA, 2_000);
+  await earns(BEN, 2_000);
+  const both = await download("paypal");
+  const [ana, ben] = both.trim().split("\r\n");
+  for (const [how, file] of [
+    ["no file", undefined],
+    ["an empty one", ""],
+    ["another program's code", both.replace('"ben"', '"bea"')],
+    ["an amount that does not read", both.replace("6.00", "six")],
+    ["an amount of zero", both.replace("6.00", "0.00")],
+    ["another currency", both.replace("USD", "EUR")],
+    ["no time in the note", both.replace(/, \d{4}[^"]*UTC/, "")],
+    ["one affiliate twice", `${ana}\r\n${ana}\r\n`],
+    ["one longer than this program's would be", both.repeat(100)],
+    ["another list", "email,name\r\na@example.com,A\r\n"],
+  ] as const) is(how, [await confirm(file), await book()], ["file", [[0, 600], [0, 600]]]);
+
+  part("More than is owed now, or a payment on its way: nothing is written, and it says so");
+  await addPayout(store, { aff: ANA, cents: 200, currency: "usd", date: "2026-11-10", reference: "By hand" });
+  is("$2 paid by hand since the download", [await confirm(both), await book()], ["file_differs", [[200, 400], [0, 600]]]);
+  is("the line that still holds, on its own, is written", [await confirm(`${ben}\r\n`), await book()], [[1, 600], [[200, 400], [600, 0]]]);
+
+  part("Stopped after the first line: pressed again, it writes only the other");
+  await reset();
+  await earns(ANA, 2_000);
+  await earns(BEN, 2_000);
+  const half = await download("worksheet");
+  const real = redis.pipeline.bind(redis);
+  let writes = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands[0][0] === "HSETNX" && commands[0][1] === key("payouts") && (writes += 1) === 2) throw new Error("the database did not answer (synthetic)");
+    return real(commands);
+  }) as typeof redis.pipeline;
+  const stopped = await confirm(half);
+  redis.pipeline = real;
+  is("it says that it did not finish", [stopped, (await book()).map(([paid]) => paid).sort()], ["server_error", [0, 600]]);
+  is("then both are paid once", [await confirm(half), await book()], [[1, 600], [[600, 0], [600, 0]]]);
+
+  part("Amounts as each file writes them");
+  await reset();
+  await earns(ANA, 2_005_000);
+  const all = await readBook(store);
+  is("the note fits where it did", batchFile("worksheet", owedLines(all), { ...store, name: "N".repeat(200) }, "2026-11-12").body.split('","')[13]?.length, 120);
+  for (const currency of ["usd", "eur", "jpy"] as const) {
+    for (const provider of ["paypal", "worksheet"] as const) {
+      const made = batchFile(provider, owedLines(all), { ...store, currency, name: "N".repeat(200) }, "2026-11-12").body;
+      is(`${currency}, ${provider}`, readPaidFile(made, all, currency)?.map((l) => [l.aff, l.cents]), [[ANA, 601_500]]);
+    }
+  }
+  done();
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

@@ -34,9 +34,10 @@
  * file — an affiliate whose sales were in a currency the store has since
  * changed away from is left out of the totals there, and so is left out here.
  */
-import { MAX_REFERENCE_LENGTH, type Affiliate, type Book, type Row, addPayout, payAddress } from "@/lib/affiliates";
-import { csvCell } from "@/lib/csv";
-import { plainAmount } from "@/lib/money";
+import { createHash } from "node:crypto";
+import { MAX_REFERENCE_LENGTH, type Affiliate, type Book, type Row, addPayoutOnce, payAddress } from "@/lib/affiliates";
+import { csvCell, parseCsv } from "@/lib/csv";
+import { decimalsOf, plainAmount } from "@/lib/money";
 import type { Store } from "@/lib/store";
 
 /** PayPal reads at most this many rows from one file. */
@@ -171,8 +172,10 @@ export function batchFile(
   lines: BatchLine[],
   store: Store,
   day: string,
+  at = new Date(),
 ): { body: string; filename: string } {
-  const note = payoutNote(store);
+  // When it was made, in every line's note: what tells this file from another with the same amounts (readPaidFile).
+  const note = `${payoutNote(store).slice(0, 95)}, ${at.toISOString().slice(0, 19).replace("T", " ")} UTC`;
   if (provider === "paypal") {
     return {
       body: paypalCsv(lines, store.currency, note),
@@ -185,51 +188,61 @@ export function batchFile(
   };
 }
 
-export type RecordedBatch = {
-  /** How many payouts were written down. */
-  written: number;
-  /** In the currency's smallest unit. */
-  cents: number;
-  /** Anyone the book no longer says is owed anything, so nothing was written. */
-  skipped: string[];
-};
+/** One line of a file the creator says they paid: whose, how much, and the id its payout is written under. */
+type PaidLine = { aff: string; cents: number; id: string };
 
 /**
- * Writes down a batch the creator has just paid in their own provider.
+ * The lines of a file batchFile made, either shape, as the creator chose it after paying (#4479); null when it does not
+ * read whole: a line of another shape or currency, a code this program does not have, or one affiliate twice. The id
+ * is the file's own time, the affiliate and the amount, so the same file written down again writes nothing (addPayoutOnce).
+ */
+export function readPaidFile(text: string, book: Book, currency: string): PaidLine[] | null {
+  const { header, rows } = parseCsv(text, MAX_BATCH_ROWS + 1);
+  const worksheet = header.includes("affiliate_code");
+  const ids = new Map(book.rows.map((row) => [row.affiliate.code, row.affiliate.id]));
+  const seen = new Set<string>();
+  const out: PaidLine[] = [];
+  for (const row of worksheet ? rows : [header, ...rows]) {
+    const [amount, code, affiliate, note] = worksheet ? [row[2], row[3], row[7], row[6]] : [row[1], row[2], row[3], row[4]];
+    const aff = ids.get(affiliate ?? "");
+    const made = /, (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC$/.exec(note ?? "")?.[1];
+    const plain = (amount ?? "").replace(",", ".");
+    const cents = /^\d{1,12}(\.\d{1,3})?$/.test(plain) ? Math.round(Number(plain) * 10 ** decimalsOf(currency)) : 0;
+    if (!aff || !made || cents <= 0 || code !== currency.toUpperCase() || seen.has(aff)) return null;
+    seen.add(aff);
+    out.push({ aff, cents, id: createHash("sha256").update(`payout-file|${made}|${aff}|${cents}`).digest("hex").slice(0, 12) });
+  }
+  return out.length && out.length <= MAX_BATCH_ROWS ? out : null;
+}
+
+/**
+ * Writes down a file the creator has just paid in their own provider: exactly its lines, never what the book owes at
+ * this moment, which may be more (#4479). It is deliberately a second step, after the upload, and never automatic:
+ * the file being downloaded proves nothing about money having moved, and a book that says "paid" when nobody was paid
+ * is worse than one that says nothing.
  *
- * It is deliberately a second step, after the upload, and never automatic:
- * the file being downloaded proves nothing about money having moved, and a
- * book that says "paid" when nobody was paid is worse than one that says
- * nothing. Each line is checked against what the book says is owed at this
- * moment, so a sale refunded between the download and the confirmation is not
- * paid out on.
+ * "already" when every line is in the book; "differs", with nothing written, when a line is more than is owed now (a
+ * refund, or a payout written down since) or a PayPal payment to that affiliate is on its way (`away`).
  */
 export async function recordBatch(
   store: Store,
   book: Book,
+  lines: PaidLine[],
   input: { date: string; reference: string },
-  /** Affiliates with a PayPal payment on its way (lib/paypal-payouts.ts): never written down twice. */
   away: Set<string> = new Set(),
-): Promise<RecordedBatch> {
-  const lines = owedLines(book).filter((line) => !away.has(line.affiliate.id));
+): Promise<{ written: number; cents: number } | "already" | "differs"> {
+  const there = new Set(book.payouts.map((payout) => payout.id));
+  const left = lines.filter((line) => !there.has(line.id));
+  if (!left.length) return "already";
+  const owed = new Map(book.rows.map((row) => [row.affiliate.id, row.owed]));
+  if (left.some((line) => away.has(line.aff) || line.cents > (owed.get(line.aff) ?? 0))) return "differs";
   const reference = input.reference.replace(/\s+/g, " ").trim().slice(0, MAX_REFERENCE_LENGTH);
   let written = 0;
   let cents = 0;
-  const skipped: string[] = [];
-  for (const line of lines) {
-    const payout = await addPayout(store, {
-      aff: line.affiliate.id,
-      cents: line.cents,
-      currency: store.currency,
-      date: input.date,
-      reference,
-    });
-    if (payout) {
-      written += 1;
-      cents += line.cents;
-    } else {
-      skipped.push(line.affiliate.email);
-    }
+  for (const line of left) {
+    if ((await addPayoutOnce(store, { ...line, currency: store.currency, date: input.date, reference })) !== "written") continue;
+    written += 1;
+    cents += line.cents;
   }
-  return { written, cents, skipped };
+  return { written, cents };
 }

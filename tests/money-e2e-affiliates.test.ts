@@ -16,7 +16,7 @@
  */
 import { NO_AFFILIATES } from "@/lib/affiliate-setting";
 import { creditPayPalSale, noteSession, readBook } from "@/lib/affiliates";
-import { batchFile, batchTotal, owedLines, recordBatch } from "@/lib/affiliate-payouts";
+import { batchFile, batchTotal, owedLines, readPaidFile, recordBatch } from "@/lib/affiliate-payouts";
 import { connectPayPal, onTheirWay, payableLines, payWithPayPal, settlePayPal } from "@/lib/paypal-payouts";
 import { type Paid } from "@/lib/paypal-sales";
 import { claimHandle, ensureStatsId, setAffiliateSetting, setStripeAccount, storeForEmail, type Store } from "@/lib/store";
@@ -220,11 +220,12 @@ async function payouts(): Promise<void> {
   const { body } = batchFile("paypal", lines, store, "2026-11-12");
   const fileSum = body.trim().split("\r\n").reduce((sum, row) => sum + Math.round(Number(row.split(",")[1]) * 100), 0);
   is("the file's total is the sum of its lines", [fileSum, batchTotal(lines)], [4_500, 4_500]);
-  const first = await recordBatch(store, book, { date: "2026-11-12", reference: "PayPal batch 1" });
-  is("marked as paid: one payout line each", [first.written, first.cents, await payoutsCount()], [2, 4_500, 2]);
+  const paid = readPaidFile(body, book, store.currency)!;
+  const first = await recordBatch(store, book, paid, { date: "2026-11-12", reference: "PayPal batch 1" });
+  is("marked as paid: one payout line each", [first, await payoutsCount()], [{ written: 2, cents: 4_500 }, 2]);
   book = await readBook(store);
-  const second = await recordBatch(store, book, { date: "2026-11-12", reference: "PayPal batch 1" });
-  is("marked as paid twice: nothing written the second time", [second.written, await payoutsCount()], [0, 2]);
+  const second = await recordBatch(store, book, paid, { date: "2026-11-12", reference: "PayPal batch 1" });
+  is("marked as paid twice: nothing written the second time", [second, await payoutsCount()], ["already", 2]);
   is("ANA paid once, owes nothing", [(await row(ANA))?.paid, (await row(ANA))?.owed], [3_000, 0]);
 
   part("A refund after the commission was paid: a balance below zero, carried");
@@ -309,11 +310,12 @@ async function paypalPayouts(): Promise<void> {
   await redis.pipeline([["DEL", `nl:pp:open:${statsId}`]]);
   await note(session("cs_q1"));
   part("PayPal payday: one batch, paid once however often it is settled");
+  const file = batchFile("worksheet", owedLines(await readBook(store)), store, "2026-11-12").body;
   const sent = await payWithPayPal(store);
   is("sent", sent.ok ? [sent.people, sent.cents] : sent.reason, [1, 3_000]);
   is("on its way: out of the next file", payableLines(await readBook(store), await onTheirWay(store)).length, 0);
-  const again = await recordBatch(store, await readBook(store), { date: "2026-11-12", reference: "x" }, await onTheirWay(store));
-  is("\"Mark as paid\" while on its way writes nothing", again.written, 0);
+  const again = await recordBatch(store, await readBook(store), readPaidFile(file, await readBook(store), store.currency)!, { date: "2026-11-12", reference: "x" }, await onTheirWay(store));
+  is("\"Mark as paid\" while on its way writes nothing", again, "differs");
   itemStatus = { [ANA]: "SUCCESS" };
   await Promise.all([settlePayPal(store), settlePayPal(store)]);
   await settlePayPal(store);

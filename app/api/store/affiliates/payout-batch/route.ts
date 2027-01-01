@@ -3,7 +3,7 @@ import { creatorFrom } from "@/lib/studio-route";
 import { storeForEmail } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { MAX_REFERENCE_LENGTH, readBook } from "@/lib/affiliates";
-import { type BatchProvider, batchFile, batchTotal, recordBatch } from "@/lib/affiliate-payouts";
+import { type BatchProvider, batchFile, readPaidFile, recordBatch } from "@/lib/affiliate-payouts";
 import { onTheirWay, payableLines, unsettledBook } from "@/lib/paypal-payouts";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -77,15 +77,16 @@ export async function GET(request: NextRequest) {
   }
 }
 
+/** The most a payout file sent back may hold, in bytes: MAX_BATCH_ROWS rows of some 300 bytes, and its JSON. */
+const PAID_FILE_BYTES = 2_000_000;
+
 /**
- * `{ date: "2026-09-30", reference: "PayPal batch 4821" }` — the creator
- * confirming they have just paid the batch in their own provider, which
- * writes one payout per affiliate against what the book says is owed at this
- * moment. A sale refunded between the download and this call is not paid out
- * on, because the book is read again here.
+ * `{ file, date: "2026-09-30", reference: "PayPal batch 4821" }` — the creator
+ * confirming they have just paid a file in their own provider, which writes
+ * down that file's lines (recordBatch), never what is owed at this moment.
  */
 export async function POST(request: NextRequest) {
-  const guarded = await guardStoreWrite(request, "settings", 8_000);
+  const guarded = await guardStoreWrite(request, "settings", PAID_FILE_BYTES);
   if (!guarded.ok) return guarded.response;
   const body = guarded.body;
   const fail = (error: string, status = 400) => Response.json({ ok: false, error }, { status });
@@ -106,26 +107,11 @@ export async function POST(request: NextRequest) {
     const unsettled = unsettledBook(book);
     if (unsettled) return fail(unsettled, 409);
 
-    const away = await onTheirWay(store);
-    const lines = payableLines(book, away);
-    if (!lines.length) return fail("nothing", 409);
-
-    const done = await recordBatch(
-      store,
-      book,
-      {
-        date,
-        reference: text(body.reference, MAX_REFERENCE_LENGTH * 2),
-      },
-      away,
-    );
-    return Response.json({
-      ok: true,
-      written: done.written,
-      cents: done.cents,
-      total: batchTotal(lines),
-      skipped: done.skipped,
-    });
+    const lines = readPaidFile(typeof body.file === "string" ? body.file : "", book, store.currency);
+    if (!lines) return fail("file");
+    const done = await recordBatch(store, book, lines, { date, reference: text(body.reference, MAX_REFERENCE_LENGTH * 2) }, await onTheirWay(store));
+    if (typeof done === "string") return fail(done === "already" ? "file_already" : "file_differs", 409);
+    return Response.json({ ok: true, ...done });
   } catch (error) {
     console.error("writing down the affiliate payout batch failed", error);
     return fail("server_error", 500);

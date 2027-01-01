@@ -3,6 +3,7 @@
  * Codex X8, money): somebody who earned after the download was written down as paid for money nobody sent.
  * The real routes, over the in-memory Redis; Stripe is a stand-in with no refund; synthetic affiliates.
  */
+import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { GET, POST } from "@/app/api/store/affiliates/payout-batch/route";
 import { NO_AFFILIATES } from "@/lib/affiliate-setting";
@@ -81,6 +82,7 @@ async function main(): Promise<void> {
     ["an empty one", ""],
     ["another program's code", both.replace('"ben"', '"bea"')],
     ["an amount that does not read", both.replace("6.00", "six")],
+    ["more decimals than the currency has", both.replace("6.00", "6.005")],
     ["an amount of zero", both.replace("6.00", "0.00")],
     ["another currency", both.replace("USD", "EUR")],
     ["no time in the note", both.replace(/, \d{4}[^"]*UTC/, "")],
@@ -114,6 +116,9 @@ async function main(): Promise<void> {
   await reset();
   await earns(ANA, 2_005_000);
   const all = await readBook(store);
+  const at = (time: string) => readPaidFile(batchFile("paypal", owedLines(all), store, "2026-11-12", new Date(time)).body, all, "usd")?.[0].id;
+  is("the same amounts on another day are another payment", [at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:00Z"), at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:01Z")], [true, false]);
+  is("yen as a spreadsheet groups them are not read as one", readPaidFile(batchFile("worksheet", owedLines(all), { ...store, currency: "jpy" }, "2026-11-12").body.replace(/"601500"/, '"1,234"'), all, "jpy"), null);
   is("the note fits where it did", batchFile("worksheet", owedLines(all), { ...store, name: "N".repeat(200) }, "2026-11-12").body.split('","')[13]?.length, 120);
   for (const currency of ["usd", "eur", "jpy"] as const) {
     for (const provider of ["paypal", "worksheet"] as const) {
@@ -121,6 +126,11 @@ async function main(): Promise<void> {
       is(`${currency}, ${provider}`, readPaidFile(made, all, currency)?.map((l) => [l.aff, l.cents]), [[ANA, 601_500]]);
     }
   }
+
+  part("The studio's form sends the file (components/affiliate-studio.tsx)");
+  const studio = readFileSync("components/affiliate-studio.tsx", "utf8");
+  is("its chooser is the field that is read", [/name="file" type="file"/.test(studio), studio.includes('new FormData(e.currentTarget).get("file")')], [true, true]);
+  is("one that cannot be read any more is sent empty, and refused with words", studio.includes('file: chosen instanceof File ? await chosen.text().catch(() => "") : ""'), true);
   done();
 }
 

@@ -207,8 +207,10 @@ export function readPaidFile(text: string, book: Book, currency: string): PaidLi
     const aff = ids.get(affiliate ?? "");
     const made = /, (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC$/.exec(note ?? "")?.[1];
     const plain = (amount ?? "").replace(",", ".");
-    const cents = /^\d{1,12}(\.\d{1,3})?$/.test(plain) ? Math.round(Number(plain) * 10 ** decimalsOf(currency)) : 0;
-    if (!aff || !made || cents <= 0 || code !== currency.toUpperCase() || seen.has(aff)) return null;
+    const exact = /^\d{1,12}(\.\d{1,3})?$/.test(plain) ? Number(plain) * 10 ** decimalsOf(currency) : 0;
+    const cents = Math.round(exact);
+    // More decimals than the currency has: "1,234" yen is not 1.
+    if (!aff || !made || cents <= 0 || Math.abs(exact - cents) > 0.001 || code !== currency.toUpperCase() || seen.has(aff)) return null;
     seen.add(aff);
     out.push({ aff, cents, id: createHash("sha256").update(`payout-file|${made}|${aff}|${cents}`).digest("hex").slice(0, 12) });
   }

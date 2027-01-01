@@ -49,8 +49,8 @@ export const SIDE_GAP_PX = 20;
 export const EDIT_COLUMN_MIN_PX = 420;
 
 /**
- * The editor's width at the narrowest wide screen (1520 pixels): the one measured in a browser at 1280
- * on 4 November 2026, before the studio's menu took 240 beside it: 182 + 240 + 392 + 2 × 20 pixels with the
+ * The editor's width at 1520 pixels, the narrowest wide screen: the one at 1280 before the studio's menu, measured
+ * in a browser on 4 November 2026: 182 + 240 + 392 + 2 × 20 pixels with the
  * three columns. The studio's own navigation and margins take the rest.
  */
 export const EDITOR_WIDTH_AT_1520 = 854;

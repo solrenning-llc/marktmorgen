@@ -6,10 +6,14 @@
  * that address is known there — on its list, as a buyer, or as having joined
  * it — a link is emailed to it; the page says the same whether or not it is,
  * so the form cannot be used to learn who buys from whom, and nothing is
- * sent to an address the stores do not know. The link works for an hour and
+ * sent to an address the stores do not know. A store that deleted it once
+ * knows it by the fingerprint it keeps, so they can ask again when that
+ * deletion did not finish (#4601). The link works for an hour and
  * opens a page that says what will be deleted and what is kept; pressing
  * the button there deletes them (lib/person-erasure.ts), and each store's
- * owner is told it was done. Nobody is asked to approve it.
+ * owner is told it was done. Nobody is asked to approve it. A link whose
+ * deletion did not finish goes on working for ERASE_UNFINISHED_DAYS days
+ * from its last press, so it can be pressed until it does.
  *
  * Every store is the stores the address bought from or joined itself, as
  * lib/buyer-library.ts notes them: a store whose list an import alone put
@@ -26,7 +30,8 @@
  * since anything else would depend on which stores know the address, and the
  * page that answer opens always gives the same contact.
  *
- *   nl:erase:link:<hash of a token>  { e: address, s: [store ids still to do] }, an hour
+ *   nl:erase:link:<hash of a token>  { e: address, s: [store ids still to do] }, an hour, or
+ *                                       ERASE_UNFINISHED_DAYS days once a deletion of its did not finish
  */
 import { after } from "next/server";
 import { createHash, randomBytes } from "node:crypto";
@@ -39,6 +44,8 @@ import { storeForIdExactly } from "@/lib/store-exact";
 import { leadsKey } from "@/lib/contacts";
 import { storesKnownFor } from "@/lib/buyer-library";
 import { erasePerson } from "@/lib/person-erasure";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { allowanceWindow } from "@/lib/allowance-window";
 import { allowancesUsedStrict } from "@/lib/store-allowance";
 import { allowanceFor, askedCeiling } from "@/lib/store-allowance-rules";
@@ -47,6 +54,7 @@ import {
   ERASE_ASKS_PER_IP_HOUR,
   ERASE_LINK_SECONDS,
   ERASE_TOKEN,
+  ERASE_UNFINISHED_DAYS,
   MAX_ERASE_STORES,
 } from "@/lib/erasure-rules";
 
@@ -89,12 +97,19 @@ export const nextWholeDay = (ms: number) => Math.ceil(ms / DAY_MS) * DAY_MS;
 
 const sooner = (a: number, b: number) => (a && b ? Math.min(a, b) : a || b);
 
-/** Whether this store holds the address: on its list, or as a buyer or a joiner it noted. */
+/**
+ * Whether this store holds the address: on its list, as a buyer or a joiner it noted, or by the fingerprint it keeps of
+ * one it was asked to delete. A deletion that could not finish has already taken the first three, and what it left
+ * stayed for good: they asked again and no link came (#4601). The fingerprint does not say whether that deletion
+ * finished, so one that did is emailed a link too when they ask: it finds nothing more to delete.
+ */
 async function knows(store: Store, email: string, known: Set<string>): Promise<boolean> {
   if (store.sid && known.has(store.sid)) return true;
   if (!store.listId) return false;
-  const [held] = await redisPipeline([["HEXISTS", leadsKey(store.listId), email]]);
-  return Number(held) === 1;
+  const replies = repliesFor(await redisPipeline([["HEXISTS", leadsKey(store.listId), email], ["HEXISTS", suppressedKey(store.listId), suppressionPrint(store.listId, email)]]), 2);
+  // An answer that does not read is never "not known": it goes to the log (afterAnswer), as any other failure here.
+  if (!replies || replies.some((reply) => reply !== 0 && reply !== 1)) throw new UnknownReplyError("whether a store knows an address");
+  return replies.includes(1);
 }
 
 /** The same, as the status alone. */
@@ -298,8 +313,8 @@ export type EraseDone = {
 
 /**
  * Deletes the address from the link's stores, one after the other, until
- * they are done or PRESS_MS have gone; what is left stays on the link, so
- * pressing again finishes it. Each store's owner is told, with the address,
+ * they are done or PRESS_MS have gone; what is left stays on the link, which
+ * then works for ERASE_UNFINISHED_DAYS days more, so pressing again finishes it. Each store's owner is told, with the address,
  * so they can delete it from their own tools too (Stripe, an email platform).
  */
 export async function confirmErasure(token: string, now = Date.now()): Promise<EraseDone> {
@@ -336,7 +351,7 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
     await tellOwner(store, grant.e).catch((error: unknown) => console.error("telling a store's owner about a deletion failed", error));
   }
   if (later.length) {
-    await redisPipeline([["SET", key, JSON.stringify({ e: grant.e, s: later } satisfies Grant), "EX", Math.max(60, ttl)]]);
+    await redisPipeline([["SET", key, JSON.stringify({ e: grant.e, s: later } satisfies Grant), "EX", ERASE_UNFINISHED_DAYS * 86_400]]);
     return { state: "more", deleted, later };
   }
   await redisPipeline([["DEL", key]]);

@@ -6,7 +6,7 @@ import { SiteFooter } from "@/components/site-footer";
 import { storeForHandleExact } from "@/lib/store";
 import { readErasureLink } from "@/lib/erasure-request";
 import { readErasureReceipt } from "@/lib/erasure-receipt";
-import { ERASE_TOKEN } from "@/lib/erasure-rules";
+import { ERASE_TOKEN, ERASE_UNFINISHED_DAYS } from "@/lib/erasure-rules";
 
 export const metadata: Metadata = {
   title: "Delete your data — Marktmorgen",
@@ -123,7 +123,7 @@ export default async function DeletePage({ searchParams }: Params) {
             <div className="max-w-2xl">
               {statusKey === "more" && confirmed ? (
                 <p className="notice notice-info mb-6" role="status">
-                  {`Deleted from ${n} ${n === 1 ? "store" : "stores"} so far. The rest could not be finished just now. Press the button again in a while; this link works for an hour, and you can ask for a new one at any time.`}
+                  {`Deleted from ${n} ${n === 1 ? "store" : "stores"} so far. The rest could not be finished just now. Press the button again in a while, until it is finished. This link works for ${ERASE_UNFINISHED_DAYS} days from your last press.`}
                 </p>
               ) : null}
               <h2 className="t-h3 [overflow-wrap:anywhere]">{`Delete ${link.email}`}</h2>

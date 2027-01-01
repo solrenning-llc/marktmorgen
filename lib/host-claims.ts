@@ -16,11 +16,15 @@
  *
  * `until` is 0 for a paid booking and the moment a hold runs out otherwise;
  * a hold that ran out, and anything that ended two days ago, is dropped by
- * the script as it reads. A move of the owner's own time takes the new one
- * under an id of its own (moveClaimId), which the booking's claims at its
- * other times never refuse, and those are let go only once the move is
- * written (#3490). A team's booking keeps its id for life: its move is the
- * same script with the same id at the new time.
+ * the script as it reads. A team booking's claim keeps its id for life, so
+ * moving it is the same script with the same id at the new time (it never
+ * conflicts with itself). A booking on the owner's own time takes another id
+ * at its new time: one of its own when the call has one seat (moveClaimId,
+ * lib/calls.ts), let go at the old time once the move is written, or the one
+ * that every seat of a group call at that time shares (ownGroupClaim), not
+ * let go when one seat moves or is refunded: only one just made for a checkout
+ * or a move that did not happen, or a hold that ran out. `own` names the others
+ * of its own booking, which never refuse it. Letting one go deletes that one field.
  *
  * The host id is a hash of the sign-in address, the same on every store, so
  * the list is the person's and not a store's.
@@ -49,7 +53,8 @@ local e = tonumber(ARGV[3])
 local claim = ARGV[4]
 local hold = tonumber(ARGV[5])
 local ref = ARGV[6]
-local own = "," .. (ARGV[7] or "") .. ","
+local own = {}
+for id in string.gmatch(ARGV[7] or "", "[^,]+") do own[id] = true end
 if not now or not s or not e or e <= s or not hold or claim == "" or #ARGV ~= 7 + 4 * #KEYS or #KEYS == 0 then return {-3, 0} end
 for i = 1, #KEYS do
   local kind = redis.call("TYPE", KEYS[i]).ok
@@ -77,7 +82,7 @@ for i = 1, #KEYS do
       stale[#stale + 1] = rows[j]
     elseif rows[j] == claim then
       if u == 0 then paid[i] = true end
-    elseif not string.find(own, "," .. rows[j] .. ",", 1, true) then
+    elseif not own[rows[j]] then
       if s < b + gap and e + gap > a then return {-1, i} end
       if a >= d0 and a < d1 then count = count + 1 end
     end
@@ -208,7 +213,7 @@ export async function claimHosts(input: {
   now?: number;
 }): Promise<ClaimResult> {
   const now = input.now ?? Date.now();
-  if (!input.hosts.length || !isClaimId(input.claim) || !/^[A-Za-z0-9:_-]{1,120}$/.test(input.ref)) return { ok: false, reason: "invalid", host: 0 };
+  if (!input.hosts.length || ![input.claim, ...(input.own ?? [])].every(isClaimId) || !/^[A-Za-z0-9:_-]{1,120}$/.test(input.ref)) return { ok: false, reason: "invalid", host: 0 };
   const args: (string | number)[] = [now, input.start, input.end, input.claim, input.until, input.ref, (input.own ?? []).join(",")];
   for (const h of input.hosts) args.push(Math.max(0, Math.round(h.gapMs)), h.day[0], h.day[1], h.cap);
   const replies = repliesFor(await redisPipeline([["EVAL", CLAIM_HOST_TIMES, input.hosts.length, ...input.hosts.map((h) => claimsKey(h.id)), ...args]]), 1);

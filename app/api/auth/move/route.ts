@@ -17,7 +17,7 @@ import {
   spendMoveLink,
   takeMoveRoom,
 } from "@/lib/auth";
-import { accountStoresExact, moveAccount, storeForEmail } from "@/lib/store";
+import { accountStoresExact, moveAccount, storeForRefExact } from "@/lib/store";
 import { costStandingOf } from "@/lib/plan-standing";
 import { dropMemberships, moveMemberships } from "@/lib/team";
 import type { Role } from "@/lib/team-roles";
@@ -188,8 +188,8 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
     const undone = await undo();
     // The new address's sessions could not be read (lib/two-step.ts moveTwoStep; review of #2556 at df8030300):
     // it holds no way in of its own, so that is never what the person is told. Put back cleanly, the account
-    // stays where it was; otherwise it is kept marked to repair, said as a move that did not finish.
-    if (error instanceof SessionsUnknownError) return away(undone ? "/signin?status=move-unread" : "/signin?status=move-error");
+    // stays where it was; otherwise it is kept marked to repair, said as an account in the middle of a move.
+    if (error instanceof SessionsUnknownError) return away(undone ? "/signin?status=move-unread" : "/signin?status=move-busy");
     return away("/signin?status=move-has-login");
   }
 
@@ -263,16 +263,19 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
     await pendingRemoval(to).catch(() => console.error("applying a passkey removal failed"));
   } catch {
     console.error("address move failed");
-    // Undone only when the store is known to be still at `from` alone: a passing error reading it never undoes
-    // a move whose store already landed at `to`. Known at `to` alone, the move stands with its ways in. Any
+    // Undone only when the store is known to be still at `from` alone, with no record at `to` rather than one that
+    // could not be read: a passing error reading it never undoes a move whose store already landed at `to`. Known at `to` alone, the move stands with its ways in. Any
     // other state (unknown, or on both addresses) is kept marked until it is repaired.
-    const [there, here] = await Promise.all([storeForEmail(to).catch(() => undefined), storeForEmail(from).catch(() => undefined)]);
-    if (there === null && here) await undo();
+    const [there, here] = await Promise.all([storeForRefExact(to).catch(() => undefined), storeForRefExact(from).catch(() => undefined)]);
+    let held = false;
+    if (there === null && here) held = !(await undo());
     else if (!(there && here === null)) {
       console.error("a failed move left in an unknown state");
       broke();
+      held = true;
     }
-    return away("/signin?status=move-error");
+    // Kept marked, the login page says what to do until it is repaired, not that nothing was changed.
+    return away(`/signin?status=${held ? "move-busy" : "move-error"}`);
   }
 
   const response = away(`/studio?address=${closed ? "moved" : "moved-sessions-open"}${carried ? "" : "-no-recovery"}${teams ? "" : "-no-teams"}${keys ? "" : "-keys-open"}`);

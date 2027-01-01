@@ -121,7 +121,7 @@ import {
 } from "@/lib/team-booking";
 
 /** How far back Stripe is read for paid bookings. Longer than any horizon. */
-const LOOKBACK_DAYS = 120;
+export const LOOKBACK_DAYS = 120;
 const MAX_PAGES = 5;
 
 /**
@@ -662,11 +662,12 @@ type OwnBusy = TeamBusy & { own?: string };
  * read is never read as free: nothing is held or moved (rule 24).
  *
  * A one-seat booking has a claim of its own, let go when its hold is given
- * back or it is refunded in full. Its move takes the new time under another
- * (moveClaimId) and lets go of the old one once the move is written.
+ * back or it is refunded in full. A move takes another one at the new time
+ * (moveClaimId), and lets the old one go once the move is written.
  * The seats of a group call at one time share one claim, named after the
- * time itself (ownGroupClaim): it is never let go before the call is over,
- * since another seat may still hold it, so the owner may show as taken
+ * time itself (ownGroupClaim): it is not let go when one seat moves or is
+ * refunded, since another seat may still hold it (only one just made for a
+ * checkout or a move that did not happen is, or a hold that ran out), so the owner may show as taken
  * elsewhere a little longer, never be sold twice. The owner's own calls have
  * no daily cap of their own (OWN_CLAIM_CAP); a team's host cap counts them.
  * Dated sessions are not claimed here.
@@ -718,7 +719,7 @@ function groupOf(store: Store, product: { id: string; call: CallSetup }): { call
 /**
  * Takes the store owner's time for an ordinary weekly booking, or says why
  * not, under the store's lock. `keep` is the claim that a one-seat booking's
- * move takes, and `own` those it has at its other times. A group call's shared claim already kept for good is left as it is
+ * move takes at its new time, and `own` those it has at its other times. A group call's shared claim already kept for good is left as it is
  * (a hold never shortens a paid seat's); one still held is held on for this
  * seat as well. `fresh` says the claim did not exist before, so a checkout
  * that never opens may let it go.
@@ -1789,7 +1790,7 @@ export async function moveBooking(input: {
         return { ok: false, reason: "error" };
       }
     } else {
-      // Weekly hours: the owner's time other stores claimed is busy, and the booking takes its new time of them too (claimOwner).
+      // Weekly hours: the owner's time other stores claimed is busy, and the booking claims its new time on them too (claimOwner).
       let claims: HostClaim[] = [];
       try {
         if (at.kind === "weekly") claims = await ownerClaims(store, now);

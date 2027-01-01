@@ -355,8 +355,8 @@ function blobSigner(now: () => number): Signer {
     const signed: unknown = await blob.presignUrl({ delegationToken: held.delegationToken, clientSigningToken: held.clientSigningToken }, { operation: "get", pathname: key, access: "private", validUntil: held.validUntil });
     const url = (signed as { presignedUrl?: unknown } | null)?.presignedUrl;
     if (typeof url !== "string" || !url.startsWith("https://") || url.includes(held.clientSigningToken)) fail("a signed URL it cannot hand out");
-    // Blob signs the raw pathname and puts it into the address as it is (@vercel/blob 2.8.0, constructBlobUrl): a key
-    // with "?", "#" or an encoded part gives an address whose request path is not the signed one. As R2's signer
+    // Blob signs the raw pathname, and lib/blob.ts escapes "?", "#" and "%" in the address (the SDK alone puts it there
+    // as it is). A dot segment still gives an address whose request path is not the signed one. As R2's signer
     // checks (lib/backup-files-r2.ts), the address must decode back to exactly this key, with no fragment, or the page
     // is not answered, never handed out as signed (Claude 7's LEVE on #3313).
     // That one key is left out, and its listing is never called complete (backupFilesPage, Claude 5's MEDIUM on #3313).
@@ -431,7 +431,7 @@ export async function backupFilesPage(
   }
   const entries: BackupFilesEntry[] = [];
   let bytes = PAGE_HEAD_BYTES;
-  // A key that cannot be signed as itself ("%" or "#" kept in a Blob name: Claude 5's MEDIUM on #3313) is left out,
+  // A key that cannot be signed as itself (for example, one with a "." or ".." part: Claude 5's MEDIUM on #3313) is left out,
   // never handed out, and never takes the other entries down with it; the listing carries it in its cursor, so its
   // end is "unsignable", never complete, and the Worker alarms and applies no orphan end.
   let refused = state.refused === true;

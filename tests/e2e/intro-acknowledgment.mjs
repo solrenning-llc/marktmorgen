@@ -77,7 +77,7 @@ export async function checkIntroAcknowledgment({browser,LOCAL,fixture,axeSource,
     if(scenario.confirmed){
      await page.locator(".nb-toast-region [role=status]").getByText("Welcome video settings saved.",{exact:true}).waitFor({state:"attached"});
      is("confirmed intro had released unload protection when its toast appeared "+name,await page.evaluate(()=>window.__introGuardAtToast),false);
-     is("confirmed intro releases unload protection "+name,await page.evaluate(()=>!window.dispatchEvent(new Event("beforeunload",{cancelable:true}))),false);
+     is("confirmed intro releases unload protection "+name,await page.waitForFunction(()=>window.dispatchEvent(new Event("beforeunload",{cancelable:true})),undefined,{timeout:5000}).then(()=>false,()=>true),false);
     }else{
      const alert=form.getByRole("alert");await alert.waitFor();
      is("intro uncertainty is honest "+name,(await alert.innerText()).includes("Reload this page to check before trying again"),true);

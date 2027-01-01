@@ -69,6 +69,21 @@ async function main() {
   // refund never promise the plan goes on (Claude 1 on #3190, LEVE).
   is("an undecided refund never promises the plan goes on", ["unsure", "error-stop", "busy"].every((k) => !/plan goes on/.test(REFUND_DONE[k].body) && /ended/.test(REFUND_DONE[k].body)), true);
   is("a refund that may have been made is never 'Nothing was refunded'", ["unsure", "error-stop", "busy", "review", "changed", "ending"].every((k) => !REFUND_DONE[k].title.startsWith("Nothing was refunded")), true);
+  const c = await paidShop();
+  who.store = await c.store();
+  const made = await page({ done: "made" });
+  const own = `/studio?store=${who.store.sid}`;
+  is("a refund that was made: the page is this and nothing else, but for its class names", made.replace(/ class="[^"]*"/g, ""), [
+    '<div><main id="content" tabindex="-1"><div><nav aria-label="Breadcrumb"><ol>',
+    `<li><a href="${own}">Studio</a><span aria-hidden="true">/</span></li>`,
+    `<li><a href="${own}#billing">What you pay us</a><span aria-hidden="true">/</span></li>`,
+    '<li aria-current="page">Refund your payment</li></ol></nav></div>',
+    `<div><h1>Refund your payment for ${who.store.name}</h1>`,
+    '<div role="status" data-refund-done="made"><p>A refund was made</p>',
+    "<p>Your plan has ended. Something went wrong on our side as we finished, so our email with the amount may not reach you. Your bank may take a few days to show the refund. If more than one payment was to be refunded, another refund may still be on its way. Questions: support@marktmorgen.com.</p></div>",
+    `<p><a href="${own}#billing">Back to the studio</a></p></div></main></div>`,
+  ].join(""));
+  is("and no new pass", await pass(who.store.sid), null);
   is("a pending refund is not called refunded", REFUND_DONE.ending.title, "Your refund is on its way");
   is("the days said are the daily job's", REFUND_CHECK_DAYS, GIVE_UP_DAYS);
   done();

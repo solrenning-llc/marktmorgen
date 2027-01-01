@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { BADGE_HOME } from "@/lib/badge-link";
 import { canRecover } from "@/lib/buyer-orders";
 import { photoUrl } from "@/lib/photo-limits";
 import type { Store } from "@/lib/store";
@@ -54,24 +55,27 @@ export function StoreResting({ store, suspended = false, buyer = false }: { stor
           <div className="mt-10">
             {canRecover(store) ? (
               <p className="mb-4">
-                <Link href={`/@${store.handle}/orders`} className="st-footer-link text-sm font-semibold">
+                <Link href={`/@${store.handle}/orders`} className="st-footer-link inline-flex min-h-11 items-center text-sm font-semibold">
                   {w.getAgain}
                 </Link>
               </p>
             ) : null}
             {store.community?.on ? (
               <p className="mb-4">
-                <Link href={`/@${store.handle}/community`} className="st-footer-link text-sm font-semibold">
+                <Link href={`/@${store.handle}/community`} className="st-footer-link inline-flex min-h-11 items-center text-sm font-semibold">
                   {w.communityTitle}
                 </Link>
               </p>
             ) : null}
             <p className="mb-4">
-              <Link href="/studio" className="st-footer-link text-sm font-semibold">
+              <Link href="/studio" className="st-footer-link inline-flex min-h-11 items-center text-sm font-semibold">
                 {w.restingOwner}
               </Link>
             </p>
-            <Link href="/" className="st-footer-link text-sm font-semibold">
+            {/* Absolute on Marktmorgen, as the store page's badge is: on a creator's own domain "/" is that creator's
+                page, so "Made with Marktmorgen" would lead back to the store (Claude 6's LEVE on #5304, #5285 row
+                #3429). "/studio" there is sent on to Marktmorgen (proxy.ts). */}
+            <Link href={BADGE_HOME} prefetch={false} className="st-footer-link text-sm font-semibold">
               {w.madeWith}
             </Link>
           </div>

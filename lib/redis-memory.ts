@@ -186,7 +186,7 @@ export class MemoryRedis {
   /** Drops a key whose time is up, before anything reads it. */
   private live(key: string): void {
     const ends = this.until.get(key);
-    if (ends !== undefined && this.clock() >= ends) {
+    if (ends !== undefined && this.clock() > ends) {
       this.data.delete(key);
       this.until.delete(key);
     }
@@ -2223,6 +2223,13 @@ export class MemoryRedis {
           for (const target of targets) this.run(["DEL", target]);
           return 1;
         }
+        // lib/paypal-payouts.ts UNWATCH_IF_NONE_OPEN: a store out of the settling's set only while it has no open batch.
+        if (key.startsWith("-- marktmorgen:paypal-unwatch-if-none:v1\n") && args[0] === "2" && args.length === 4) {
+          this.scriptCalls += 1;
+          if (Number(this.run(["HLEN", args[1]])) > 0) return 0;
+          this.scriptCalls += 1;
+          return this.run(["SREM", args[2], args[3]]);
+        }
         // lib/paypal-sales.ts PAYPAL_WATCH_IF_LIVE: an order put back on a store's refund watch only while the store is live.
         if (key.startsWith("-- marktmorgen:paypal-watch-if-live:v1\n") && args[0] === "3" && args.length === 7) {
           const [, storeId, erasing, watch, field, score, order] = args;
@@ -2787,6 +2794,48 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           this.run(["SET", link, value]);
           return 1;
+        }
+        // lib/paypal-payouts.ts MARK_MANUAL_IF_LIVE: a batch marked for the creator's own check and counted for the
+        // month, in one step, only while the store is live (-1, nothing written); {0, 0} when it already carries the mark
+        // or is there no more, otherwise {HSET's answer, 1} with the month's "manual" count gone up (Claude 5 idCF's MEDIUM on #5074).
+        if (key.startsWith("-- marktmorgen:paypal-manual-mark:v1\n") && args[0] === "4" && args.length === 11) {
+          const [, live, erasing, open, month, field, batch, value, statsId, ref, seconds] = args;
+          this.scriptCalls += 1;
+          if (this.run(["HGET", erasing, field]) !== null) return -1;
+          this.scriptCalls += 1;
+          if (statsId === "") {
+            if (this.run(["GET", live]) !== ref) return -1;
+          } else {
+            const raw = this.run(["GET", live]);
+            if (raw === null) return -1;
+            let record: unknown;
+            try {
+              record = JSON.parse(String(raw));
+            } catch {
+              return -1;
+            }
+            if (!record || typeof record !== "object" || Array.isArray(record) || (record as { statsId?: unknown }).statsId !== statsId) return -1;
+          }
+          this.scriptCalls += 1;
+          const kept = this.run(["HGET", open, batch]);
+          if (kept === null) return [0, 0];
+          {
+            let marked = false;
+            try {
+              const parsed = JSON.parse(String(kept)) as unknown;
+              marked = Boolean(parsed) && typeof parsed === "object" && !Array.isArray(parsed) && (parsed as { m?: unknown }).m === 1;
+            } catch {
+              marked = false;
+            }
+            if (marked) return [0, 0];
+          }
+          this.scriptCalls += 1;
+          const held = this.run(["HSET", open, batch, value]);
+          this.scriptCalls += 1;
+          this.run(["HINCRBY", month, "manual", "1"]);
+          this.scriptCalls += 1;
+          this.run(["EXPIRE", month, seconds]);
+          return [held, 1];
         }
         // lib/paypal-payouts.ts KEEP_OPEN_IF_LIVE: an open PayPal batch written (and its store watched) only while the
         // store is live; -1, nothing written, when it is gone, being erased or (from before ids) its owner's record is
@@ -4277,6 +4326,14 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:store-data:v1\n") && args[0] === "1") return this.storeData(args.slice(1));
         if (key.startsWith("-- marktmorgen:store-for-hit:v1\n") && args[0] === "1" && args.length === 5) return this.storeForHit(args.slice(1));
         if (key.startsWith("-- marktmorgen:order-write:v1\n")) return this.orderWrite(args);
+        // lib/order-data.ts ORDER_WRITE_IF_HELD: ORDER_WRITE, only while the last key still holds the last argument.
+        if (key.startsWith("-- marktmorgen:order-write-if-held:v1\n")) {
+          const count = Number(args[0]);
+          if (!Number.isSafeInteger(count) || count < 2) return [-1];
+          this.scriptCalls += 1;
+          if (this.run(["GET", args[count]]) !== args[args.length - 1]) return [-3];
+          return this.orderWrite([String(count - 1), ...args.slice(1, count), ...args.slice(1 + count, -1)]);
+        }
         if (key.startsWith("-- marktmorgen:order-write-if-new:v1\n")) return this.orderWriteIfNew(args);
         // lib/order-data.ts ORDER_WRITE_IF_STORE_LIVE: the ordinary measured write, only while the store id still
         // exists and the closing walk has not installed its erasure field. The final two keys and final argument are
@@ -4646,7 +4703,12 @@ export class MemoryRedis {
           : (v as Entry);
         this.data.set(key, entry);
         this.until.delete(key);
-        if (ttl > 0) this.until.set(key, options.includes("ABSTTL") ? ttl : this.clock() + ttl);
+        if (ttl > 0) {
+          const end = options.includes("ABSTTL") ? ttl : this.clock() + ttl;
+          // An end already reached keeps nothing, as Redis does (restoreCommand, checkAlreadyExpired: `when <= now`).
+          if (end <= this.clock()) this.data.delete(key);
+          else this.until.set(key, end);
+        }
         return "OK";
       }
       case "TYPE": {
@@ -5575,13 +5637,14 @@ export class MemoryRedis {
       if (held !== undefined) return 0;
       const [end, day, startedAt, expiresAt, bytes, ...values] = argv;
       if (values.length !== n - 1) throw new Error("ERR studio-demo: arguments");
+      // Each command is counted before it runs: Redis runs, and Upstash bills, the one that is refused too.
+      this.scriptCalls += 1;
       this.data.set(keys[0], new Map([["day", day], ["startedAt", startedAt], ["expiresAt", expiresAt], ["actions", "0"], ["bytes", bytes]]));
-      this.until.set(keys[0], Number(end) * 1000);
-      this.scriptCalls += 2;
+      this.scriptCalls += 1;
+      this.run(["EXPIREAT", keys[0], end]);
       keys.slice(1).forEach((k, i) => {
-        this.data.set(k, values[i]);
-        this.until.set(k, Number(end) * 1000);
         this.scriptCalls += 1;
+        this.run(["SET", k, values[i], "EXAT", end]);
       });
       return 1;
     }
@@ -5781,7 +5844,7 @@ export class MemoryRedis {
     const [now, s, e] = argv.slice(0, 3).map(Number);
     const claim = argv[3];
     const hold = Number(argv[4]);
-    const [ref, own] = [argv[5], (argv[6] ?? "").split(",")];
+    const [ref, own] = [argv[5], (argv[6] ?? "").split(",").filter(Boolean)];
     if (!Number.isFinite(now) || !Number.isFinite(s) || !Number.isFinite(e) || e <= s || !Number.isFinite(hold) || claim === "" || argv.length !== 7 + 4 * keys.length || keys.length === 0) return [-3, 0];
     for (let i = 0; i < keys.length; i += 1) {
       this.live(keys[i]);

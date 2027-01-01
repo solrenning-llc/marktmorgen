@@ -84,7 +84,7 @@ def main():
         assert 0 < redis.command("PTTL", keys[5]) <= start + 90 * 60_000 - now - 120_000 + 2 * DAY
         print("PASS: an expired hold gives its time back; a booking moves onto its own time; the list expires")
 
-        # A move takes the new time under an id of its own, beside the claims that the booking has (lib/host-claims.ts moveClaimId).
+        # A move takes the new time under an id of its own, beside the claims that the booking has (lib/calls.ts moveClaimId).
         first, moved, other = ("k" + letter * 24 for letter in "def")
         redis.command("DEL", keys[5], keys[6])
         both = [keys[5], keys[6]]
@@ -103,6 +103,14 @@ def main():
         assert redis.command("HLEN", keys[5]) == 2
         redis.command("DEL", *both)
         print("PASS: a booking's own claims never refuse its move nor count for the day, stay until let go, and another's still refuses it")
+
+        # An entry with an empty name, or one named like two ids, is nobody's own: its time stays taken.
+        for odd in ("", first + "," + other):
+            redis.command("HSET", keys[5], odd, f"{start}|{start + HOUR}|0|calls1:prod1")
+            for own in ("", first + "," + other, ",,"):
+                assert claim(redis, [keys[5]], start, start + HOUR, moved, own=own) == -1, (odd, own)
+            redis.command("DEL", keys[5])
+        print("PASS: an entry with an empty name, or one named like two ids, keeps its time taken")
 
         assert claim(redis, [keys[3]], start + 4 * HOUR, start + 5 * HOUR, "k" + "a" * 24) == 1
         assert claim(redis, [keys[3]], start + 4 * HOUR, start + 5 * HOUR, "k" + "a" * 24, hold=now + 60_000) == 1
@@ -125,6 +133,15 @@ def main():
         assert claim(redis, [keys[1]], start + 10 * HOUR, start + 11 * HOUR, "k" + "8" * 24) == -3
         assert redis.command("HLEN", keys[1]) == held
         assert claim(redis, [keys[2]], start + HOUR, start, "k" + "9" * 24) == -3
+        kept = redis.command("HGETALL", keys[2])
+        for odd in [dict(at="soon"), dict(start="soon"), dict(end="soon"), dict(hold="soon"), dict(claim_id=""), dict(end=start)]:
+            whole = dict(start=start, end=start + HOUR, claim_id="k" + "c" * 24)
+            assert claim(redis, [keys[2]], **{**whole, **odd}) == -3, odd
+        whole = [now, start, start + HOUR, "k" + "c" * 24, 0, "calls1:prod1", "", 0, day[0], day[1], 10]
+        for args in [whole[:-1], whole[:6] + whole[7:]]:
+            assert redis.command("EVAL", script, 1, keys[2], *args) == [-3, 0], args
+        assert redis.command("EVAL", script, 0, *whole[:7]) == [-3, 0]
+        assert redis.command("HGETALL", keys[2]) == kept
         print("PASS: malformed claims, wrong-type storage and an inverted time refuse without writes")
 
         # A paid claim kept for good (lib/host-claims.ts confirmClaim): many bookings of one host confirmed at once.

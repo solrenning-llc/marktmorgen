@@ -23,8 +23,7 @@ const onHash = (changed: () => void) => {
  *
  * "More" is a <details>, so it opens with no JavaScript; with it, Escape, a click elsewhere and opening a place
  * close it. A link never loads its page before the click (prefetch off): a studio page drawn is counted against the
- * store's window (lib/studio-allowance-rules.ts, STUDIO_PAGE_UNITS). To a part of the page already open it is a
- * plain link, which the browser follows without drawing the page again.
+ * store's window (lib/studio-allowance-rules.ts, STUDIO_PAGE_UNITS). To a part of the page open it is a plain link.
  */
 export function StudioMenu({ links }: { links: MenuLink[] }) {
   const pathname = usePathname() ?? "";
@@ -42,12 +41,8 @@ export function StudioMenu({ links }: { links: MenuLink[] }) {
         box.querySelector("summary")?.focus();
       } else if (event.target instanceof Node && !box.querySelector("summary")?.contains(event.target)) box.open = false;
     };
-    document.addEventListener("click", close);
-    document.addEventListener("keydown", close);
-    return () => {
-      document.removeEventListener("click", close);
-      document.removeEventListener("keydown", close);
-    };
+    for (const type of ["click", "keydown"]) document.addEventListener(type, close);
+    return () => ["click", "keydown"].forEach((type) => document.removeEventListener(type, close));
   }, []);
 
   const entry = ({ id, label, icon, href }: MenuLink) => {

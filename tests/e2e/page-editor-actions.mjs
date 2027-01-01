@@ -70,7 +70,7 @@ const browser = await driver.launch(engine === "chromium" && process.env.CHROMIU
 const errors = [];
 const uploads = [];
 try {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: "block" });
+  const context = await browser.newContext({ viewport: { width: 1520, height: 900 }, serviceWorkers: "block" });
   const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(String(error)));
   // Only http and https are routed: WebKit sends a blob: URL through request interception too (playwright-core wkPage

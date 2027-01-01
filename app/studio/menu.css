@@ -1,6 +1,5 @@
 /* The studio's menu (components/studio-menu.tsx, 795 [WB1]). The page makes room for it by the body's padding, so
-   nothing of the page is ever under it. Every target is at least 44 by 44 px (WCAG 2.5.5); the place the person is
-   in is said by its shape and weight as well as its color (1.4.1), and by a border in forced colors. */
+   nothing of the page is ever under it. Targets are 44 by 44 px or more (WCAG 2.5.5). */
 [data-studio-menu] {
   --sm-text: #33447f; /* 9.3:1 on --sm-ground, 7:1 or more on --sm-tint */
   --sm-strong: #12225c;
@@ -133,8 +132,7 @@
     bottom: calc(5rem + env(safe-area-inset-bottom));
   }
   [data-studio-menu] > ul > li {
-    flex: 1 1 0;
-    min-width: 0;
+    flex: 1 1 auto;
   }
   .sm-brand,
   .sm-rest {
@@ -144,7 +142,7 @@
     flex-direction: column;
     justify-content: center;
     gap: 0.125rem;
-    padding: 0.25rem 0;
+    padding: 0.25rem;
     font-size: 0.75rem;
     line-height: 1.25;
   }
@@ -169,17 +167,13 @@
     font-size: 1rem;
   }
 }
-/* A phone on its side, or a page zoomed to 400%: too low a window to give a strip of it away, so the menu takes its
-   place at the top of the page and scrolls with it. */
+/* A phone on its side, or 400% zoom: the window is too low to give a strip away, so the menu scrolls with the page. */
 @media (max-width: 47.999rem) and (max-height: 30rem) {
   [data-studio-menu] {
     position: relative;
   }
   body:has([data-studio-menu]) {
     padding-bottom: 0;
-  }
-  html:has([data-studio-menu]) {
-    scroll-padding-bottom: 0;
   }
   .sm-more ul {
     top: calc(100% + 0.5rem);
@@ -197,10 +191,10 @@
   }
 }
 @media print {
-  [data-studio-menu] {
-    display: none;
-  }
   body:has([data-studio-menu]) {
     padding: 0;
+  }
+  [data-studio-menu] {
+    display: none;
   }
 }

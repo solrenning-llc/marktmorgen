@@ -2,8 +2,7 @@
  * The studio's menu (795 [WB1], phase 7): seven places, always the same and always in this order, and which of them
  * each studio screen belongs to, so the menu says where the person is. Pure data and pure helpers; nothing is read.
  *
- * A place is shown only to a role that may open it. Its permission is the one the part it opens asks for. The five
- * that open a part of the studio home name the id of that part.
+ * A place is shown only to a role that may open it: its permission is the one the part it opens asks for.
  *
  * Every folder of app/studio with a page is in one place's `screens` or in NO_MENU with why it is in neither
  * (tests/studio-menu.test.ts).

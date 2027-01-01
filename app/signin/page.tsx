@@ -69,8 +69,8 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
   },
   // Another store moved away from it, and its files are still in the folders named from it (lib/store.ts heldByAnother).
   "move-left": {
-    title: "Another store's files are under that address",
-    body: "Another store used that address, and its files may still be kept under it. So your account cannot move there. Nothing was changed. Log in, then choose another address. If that store was closed or deleted, try again in a few days.",
+    title: "Another store used that address",
+    body: "Its files may still be kept under it. So your account cannot move there. Nothing was changed. Log in, then choose another address. If that store was closed or deleted, try again in a few days.",
   },
   // A store in its closing, with a break set or on one (its pause is kept under its address) or whose plan just started
   // again with its members still held keeps its address until that is over (lib/store.ts closingUnderway).

@@ -2326,13 +2326,16 @@ export async function moveAllStores(deadline: number): Promise<MoveCounts> {
  * Whether the files of another store, one that moved to another address and still exists, are in the folders named from
  * this one (#6025). `left` is this address's leftKey as read. Two stores never share those folders: closing one empties
  * them, and the other would lose its files. A store exists while its id has a key, which goes with its record. A list
- * that does not read throws, and an answer about an id that does not read is not "gone" (rule 24).
+ * that does not read throws, and so does an answer about their ids (rule 24).
  */
 async function heldByAnother(left: unknown, sid = ""): Promise<boolean> {
   const stores = stringList(left);
   if (!stores?.every((one) => STORE_ID_PATTERN.test(one))) throw new UnknownReplyError("the stores that moved away from an address");
-  for (const one of stores) if (one !== sid && !(await storeIdGone(one))) return true;
-  return false;
+  // One command for all of them: the closed ones stay on the list until the daily walk takes them out.
+  const others = stores.filter((one) => one !== sid).map(storeIdKey);
+  const leads = others.length ? repliesFor(repliesFor(await redisPipeline([["MGET", ...others]]), 1)?.[0], others.length) : [];
+  if (!leads?.every((one) => one === null || typeof one === "string")) throw new UnknownReplyError("whether the stores that moved away from an address exist");
+  return leads.some((one) => one !== null);
 }
 
 export type ClaimResult =
@@ -3072,13 +3075,14 @@ const isScore = (reply: unknown): boolean =>
 async function closingUnderway(store: Store): Promise<boolean> {
   if (!store.subscriptionActive && closesStore(Date.parse(store.planEndedAt))) return true;
   const ref = storeRef(store);
-  const scores = repliesFor(await redisPipeline([["ZSCORE", CLOSING_FINAL_LINE, ref], ["ZSCORE", CLOSING_WALK_LINE, ref], ["ZSCORE", CLOSING_HELD_LINE, ref]]), 3);
-  if (!scores || !scores.every(isScore)) throw new UnknownReplyError("a store's place in the closing lines (ZSCORE)");
+  const read = repliesFor(await redisPipeline([["ZSCORE", CLOSING_FINAL_LINE, ref], ["ZSCORE", CLOSING_WALK_LINE, ref], ["ZSCORE", CLOSING_HELD_LINE, ref], ["EXISTS", breakKey(ref)], ["ZSCORE", BREAK_LINE, ref]]), 5);
+  const scores = read?.slice(0, 3);
+  if (!scores?.every(isScore)) throw new UnknownReplyError("a store's place in the closing lines (ZSCORE)");
   if (scores.some((score) => score !== null)) return true;
-  const kept = repliesFor(await redisPipeline([["EXISTS", breakKey(ref)], ["ZSCORE", BREAK_LINE, ref]]), 2);
-  const record = kept ? existsReply(kept[0]) : null;
-  if (!kept || record === null || !isScore(kept[1])) throw new UnknownReplyError("a store's break (EXISTS, ZSCORE)");
-  return record === 1 || kept[1] !== null;
+  const [broke, due] = read!.slice(3);
+  const record = existsReply(broke);
+  if (record === null || !isScore(due)) throw new UnknownReplyError("a store's break (EXISTS, ZSCORE)");
+  return record === 1 || due !== null;
 }
 
 /**

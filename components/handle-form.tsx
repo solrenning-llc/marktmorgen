@@ -15,7 +15,7 @@ const MESSAGES: Record<string, string> = {
   reserved: "That name belongs to the site itself. Pick another one.",
   taken: "Someone already has that address. Pick another one.",
   already: "This account already has a store.",
-  left: "A store started with this email address and later moved to another one. Its files stay under this address, so a new store cannot start here. Nothing was made. If that store is yours, log in with the address it uses now. To start a new store, use another email address.",
+  left: "A store used this email address before, and then moved to another one. Its files from that time stay under this address, so a new store cannot start here. Nothing was made. If that store is yours, log in with the address it uses now. To start a new store, use another email address.",
   too_many: "An account runs five stores at most.",
   first: "Make your first store before another one.",
   signed_out: "Your session ended. Log in again.",

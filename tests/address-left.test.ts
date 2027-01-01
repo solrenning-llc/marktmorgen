@@ -7,6 +7,8 @@
  */
 import { NextRequest } from "next/server";
 import { claimHandle, closeStoreRecord, moveAccount, ownerKey, storeFolder, storeForEmail } from "@/lib/store";
+import { createHash } from "node:crypto";
+import { POST as tapMove } from "@/app/api/auth/move/route";
 import { POST as claim } from "@/app/api/store/claim/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { type Batched, walkPage } from "@/lib/closed-store-data";
@@ -17,6 +19,7 @@ import { done, is, part } from "./check";
 const OLD = "maker@example.test";
 const NEW = "maker-new@example.test";
 const OTHER = "other@example.test";
+const hex = (value: string) => createHash("sha256").update(value).digest("hex");
 const pipe = redis.pipeline.bind(redis);
 const one = async (...command: (string | number)[]) => (await pipe([command]))[0];
 
@@ -76,18 +79,57 @@ async function main(): Promise<void> {
   await one("SET", `nl:store:id:${sid}`, OLD);
   is("a store whose id leads nowhere still exists", await start(OLD, "second-maker"), "left");
   await one("SET", `nl:store:id:${sid}`, NEW);
-  redis.pipeline = async (batch: (string | number)[][]) => (await pipe(batch)).map((reply, i) => (batch[i][0] === "EXISTS" && batch[i][1] === `nl:store:id:${sid}` ? null : reply));
-  is("whether it exists does not read: not taken as gone", await start(OLD, "second-maker"), "left");
+  redis.pipeline = async (batch: (string | number)[][]) => (await pipe(batch)).map((reply, i) => (batch[i][0] === "MGET" && batch[i][1] === `nl:store:id:${sid}` ? null : reply));
+  is("whether it exists does not read: not taken as gone", await start(OLD, "second-maker"), "unknown");
   redis.pipeline = pipe;
+
+  part("Was RED: a refused move whose ways in did not go back is never \"Nothing was changed\"");
+  await fresh();
+  await move(OLD, NEW);
+  await start(OTHER, "other-maker");
+  const tapped = async (broken: boolean) => {
+    const asking = await openSession(OTHER);
+    const token = hex(`address-left-${broken}`);
+    await pipe([["SET", `nl:auth:move:${hex(`nimbus-auth-move:${token}`).slice(0, 40)}`, JSON.stringify({ from: OTHER, to: OLD, session: asking }), "EX", 900]]);
+    let refused = false;
+    redis.pipeline = async (batch: (string | number)[][]) => {
+      if (batch.some((command) => command[1] === list)) refused = true;
+      // From the refusal on, the old address's sessions cannot be read, so they are not logged out.
+      if (broken && refused && batch.some((command) => command[0] === "SMEMBERS" && String(command[1]).startsWith("nl:auth:sessions:"))) throw new Error("down for a while");
+      return pipe(batch);
+    };
+    const body = new URLSearchParams({ token }).toString();
+    const headers = { "content-type": "application/x-www-form-urlencoded", origin: "https://marktmorgen.com", host: "marktmorgen.com" };
+    const answer = await tapMove(new NextRequest("https://marktmorgen.com/api/auth/move", { method: "POST", headers, body })).finally(() => { redis.pipeline = pipe; });
+    return new URL(answer.headers.get("location") ?? "").searchParams.get("status");
+  };
+  is("everything back: said as another store's address", await tapped(false), "move-left");
+  is("not everything back: an account in the middle of a move", await tapped(true), "move-busy");
+  is("its store stays", await where(OTHER), "other-maker");
+
+  part("Many stores that left and closed are asked for in one command");
+  await fresh();
+  await pipe([["SADD", list, ...Array.from({ length: 40 }, (_, i) => hex(`closed-${i}`).slice(0, 32))]]);
+  let asked = 0;
+  redis.pipeline = async (batch: (string | number)[][]) => {
+    asked += batch.filter((command) => command[0] === "MGET" && command.length > 30).length;
+    return pipe(batch);
+  };
+  is("the living one among them refuses another store", [await move(OLD, NEW), await start(OTHER, "other-maker"), await move(OTHER, OLD)], ["moved", "made", "left"]);
+  redis.pipeline = pipe;
+  is("in one command", asked, 1);
+  await fresh();
+  await move(OLD, NEW);
 
   part("Once the store that left is gone, the address is free");
   const gone = (await storeForEmail(NEW))!;
-  is("its id is in the address's list", await one("SMEMBERS", list), [sid]);
+  const id = gone.sid;
+  is("its id is in the address's list", await one("SMEMBERS", list), [id]);
   await closeStoreRecord(gone);
   is("its record is gone", await where(NEW), null);
   is("a store starts there", await start(OLD, "second-maker"), "made");
-  const entry: Batched = { ref: NEW, email: NEW, sid, statsId: null, name: "", handle: gone.handle, handles: [gone.handle], marks: [sid], endedAt: 0, at: 0 };
-  const owners = { byMark: new Map([[sid, NEW]]), byHandle: new Map<string, string>(), byRef: new Map([[NEW, NEW]]) };
+  const entry: Batched = { ref: NEW, email: NEW, sid: id, statsId: null, name: "", handle: gone.handle, handles: [gone.handle], marks: [id], endedAt: 0, at: 0 };
+  const owners = { byMark: new Map([[id, NEW]]), byHandle: new Map<string, string>(), byRef: new Map([[NEW, NEW]]) };
   await walkPage([list], new Map([[NEW, entry]]), owners);
   is("and the walk takes the id out: nothing of it is kept", await one("EXISTS", list), 0);
 

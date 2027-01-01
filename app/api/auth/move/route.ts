@@ -209,8 +209,8 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
   try {
     const result = await moveAccount(from, to, (copy) => noteMoveCopy(from, to, copy, op));
     if (!result.ok) {
-      await undo();
-      return away(`/signin?status=move-${result.reason}`);
+      // "Nothing was changed" only once the ways in are back: otherwise it is an account in the middle of a move.
+      return away(`/signin?status=move-${(await undo()) ? result.reason : "busy"}`);
     }
     // What belongs to the person rather than to a store goes with them: the
     // teams they are on, the browsers they sign in from, the recovery address.

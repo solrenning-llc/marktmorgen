@@ -219,7 +219,7 @@ export const fr: BuyerWords = {
     },
     "paypal-changed": {
       title: "Ce que vous achetiez vient de changer",
-      body: "Le créateur l'a modifié pendant que vous étiez sur PayPal. Rien n'a été débité. Regardez-le de nouveau, puis cliquez sur acheter si vous le voulez toujours.",
+      body: "Le créateur l'a modifié pendant que vous étiez sur PayPal. Rien n'a été débité. Regardez-le de nouveau avant d'acheter.",
     },
     "paypal-confirming": {
       title: "Ce paiement PayPal est en cours de confirmation",

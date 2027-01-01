@@ -3,7 +3,7 @@
  *
  * The order kept only the bundle's id, and the hand-over gives what the bundle holds by then: a creator who swapped a
  * product in between changed what the buyer got. An order now keeps a print of what the page offered, and PayPal is not
- * asked for the money once the bundle holds something else, or once an ordinary product is a bundle. Through the two real routes. Synthetic only: PayPal is a
+ * asked for the money, on the first try, once the bundle holds something else, or once an ordinary product is a bundle. Through the two real routes. Synthetic only: PayPal is a
  * stand-in for fetch, Redis is lib/redis-memory.ts.
  */
 import { NextRequest } from "next/server";
@@ -125,6 +125,12 @@ async function main(): Promise<void> {
   await hold([b, a]);
   is("the same products in another order are the same bundle", await back(order), { said: "thanks", asked: 1, given: [b, a] });
 
+  const empty = await product("Map taken away");
+  await hold([a, b, empty]);
+  await setProductLink(OWNER, empty, "");
+  order = await press(pack);
+  is("one that had nothing to hand over when the page offered the others, and still has not", (await back(order)).said, "thanks");
+
   part("Was RED: the bundle changes while the buyer is on PayPal's page");
   for (const [what, items] of [["a product swapped", [a, c]], ["one more", [a, b, c]], ["an ordinary product again", null]] as const) {
     await hold([a, b]);
@@ -171,7 +177,7 @@ async function main(): Promise<void> {
     is(`a print of ${JSON.stringify(wrong)}`, await back(order), { said: "paypal-error", asked: 0, given: "nothing" });
   }
 
-  part("Once PayPal was asked, the money may be taken: the order goes on as before");
+  part("Once a try to ask PayPal was counted, the money may be taken: the order goes on as before");
   await hold([a, b]);
   order = await press(pack);
   declines = true;

@@ -242,7 +242,7 @@ export const en = {
     },
     "paypal-changed": {
       title: "What you were buying just changed",
-      body: "The creator changed it while you were on PayPal. Nothing was charged. Look at it again, and press buy if you still want it.",
+      body: "The creator changed it while you were on PayPal. Nothing was charged. Look at it again before you buy.",
     },
     "paypal-confirming": {
       title: "This PayPal payment is being confirmed",

@@ -1232,7 +1232,7 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     return { ok: false, reason: "unknown" };
   };
   if (tries >= CAPTURE_TRIES_PER_ORDER) return standing(order, opened).catch((error) => unread(error, "standing"));
-  // Only before PayPal is asked for the first time: from then on the money may have been taken, and is looked for.
+  // Only before the first try to ask PayPal is counted: from then on the money may have been taken, and is looked for (#6363).
   if (tries === 0) {
     try {
       if (await bundleChanged(store, opened)) return { ok: false, reason: "changed" };

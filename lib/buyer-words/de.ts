@@ -213,7 +213,7 @@ export const de: BuyerWords = {
     },
     "paypal-changed": {
       title: "Das gewählte Angebot hat sich gerade geändert",
-      body: "Der Anbieter hat es geändert, während Sie bei PayPal waren. Es wurde nichts berechnet. Sehen Sie es sich noch einmal an und klicken Sie auf Kaufen, wenn Sie es weiterhin möchten.",
+      body: "Der Anbieter hat es geändert, während Sie bei PayPal waren. Es wurde nichts berechnet. Sehen Sie es sich vor dem Kauf noch einmal an.",
     },
     "paypal-confirming": {
       title: "Diese PayPal-Zahlung wird gerade bestätigt",

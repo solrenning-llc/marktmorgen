@@ -1797,7 +1797,7 @@ export const NUMBERS_SUMMARY_RETRY_COMMANDS = NUMBERS_SUMMARY_RETRY.triesPerPeri
  * return already sends (the paid record's GET, then the order's record and its count in one round trip), under the
  * route's own limit per connection and store ("paypal-return", line orders). What the record and the count keep for
  * those thirty days is in tests/store-data-registry.ts (nl:ppsell:o:, nl:ppsell:try:).
- * Only until PayPal is asked for the first time, the return also reads the product and what it holds if it is a bundle
+ * Only until the first try to ask PayPal is counted, the return also reads the product and what it holds if it is a bundle
  * (bundleReadsAtMost: the product and a bundle's twenty, a GET each, and none for those that the store record holds). One that
  * finds it changed asks PayPal nothing and writes nothing, so it can be sent again: a cost per return, under that same
  * limit (tests/paypal-bundle-changed.test.ts).

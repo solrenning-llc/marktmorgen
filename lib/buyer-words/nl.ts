@@ -210,7 +210,7 @@ export const nl: BuyerWords = {
     },
     "paypal-changed": {
       title: "Wat je wilde kopen is net veranderd",
-      body: "De maker heeft het gewijzigd terwijl je bij PayPal was. Er is niets afgeschreven. Bekijk het opnieuw en druk op kopen als je het nog steeds wilt.",
+      body: "De maker heeft het gewijzigd terwijl je bij PayPal was. Er is niets afgeschreven. Bekijk het opnieuw voordat je koopt.",
     },
     "paypal-confirming": {
       title: "Deze PayPal-betaling wordt bevestigd",

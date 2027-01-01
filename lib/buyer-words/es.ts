@@ -216,7 +216,7 @@ export const es: BuyerWords = {
     },
     "paypal-changed": {
       title: "Lo que ibas a comprar acaba de cambiar",
-      body: "El creador lo cambió mientras estabas en PayPal. No se ha cobrado nada. Vuelve a mirarlo y pulsa comprar si todavía lo quieres.",
+      body: "El creador lo cambió mientras estabas en PayPal. No se ha cobrado nada. Vuelve a mirarlo antes de comprar.",
     },
     "paypal-confirming": {
       title: "Este pago de PayPal se está confirmando",

@@ -14,7 +14,8 @@
  * Driven through the real send, accept, inbox, requestCount, thread and conversationsOf on the in-memory store; the
  * race is made by running the accept when the follow-up reads its conversation's length (the step after its checks).
  */
-import { accept, conversationsOf, inbox, parseDmSetting, requestCount, send, thread } from "@/lib/community-dm";
+import { accept, conversationsOf, inbox, parseDmSetting, requestCount, thread } from "@/lib/community-dm";
+import { send } from "./community-members";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";

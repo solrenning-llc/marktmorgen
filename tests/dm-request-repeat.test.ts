@@ -12,7 +12,8 @@
  * still takes it all and shuts the stranger out. Controls: the creator and a
  * community without requests go straight through as before.
  */
-import { accept, decline, inbox, parseDmSetting, requestCount, send, thread } from "@/lib/community-dm";
+import { accept, decline, inbox, parseDmSetting, requestCount, thread } from "@/lib/community-dm";
+import { send } from "./community-members";
 import { CREATOR } from "@/lib/community";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";

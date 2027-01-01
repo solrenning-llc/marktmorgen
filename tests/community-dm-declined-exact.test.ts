@@ -18,7 +18,8 @@
  * full inbox still refuses a new conversation, and confirmed replies still
  * send as before.
  */
-import { MAX_CONVERSATIONS, decline, inbox, parseDmSetting, send } from "@/lib/community-dm";
+import { MAX_CONVERSATIONS, decline, inbox, parseDmSetting } from "@/lib/community-dm";
+import { send } from "./community-members";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";

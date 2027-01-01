@@ -136,6 +136,12 @@ async function act(request: NextRequest, progress: Progress): Promise<Response> 
       if (error instanceof DataRoomError) return back(`${box}/${pairOf(key, to)}`, "noroom");
       throw error;
     }
+    if (!sent.ok && sent.reason === "gone") {
+      // Deleted from the store while this was on its way, and nothing was written. The writer is told what anyone not in
+      // the community is; of a reader, what is said above of a key nobody holds, which tells nothing about them.
+      if (sent.who === "from") return back(home, "out");
+      return config.dm.ask && key !== CREATOR ? back(box, "dmasked") : back(`${box}/${pairOf(key, to)}`, "dmsent");
+    }
     if (!sent.ok) {
       const why =
         sent.reason === "declined"

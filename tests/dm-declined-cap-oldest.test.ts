@@ -14,7 +14,8 @@
  * (the 501st): exactly the oldest must be let back in; every other, above all
  * the newest, must still be refused.
  */
-import { MAX_DECLINED, decline, parseDmSetting, send } from "@/lib/community-dm";
+import { MAX_DECLINED, decline, parseDmSetting } from "@/lib/community-dm";
+import { send } from "./community-members";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";

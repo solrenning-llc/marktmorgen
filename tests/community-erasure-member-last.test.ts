@@ -1,7 +1,7 @@
 /**
  * Deleting one person from a community (lib/community-erasure.ts), Claude 6 on #2957: the member's own record names
  * their handle and their unsubscribe token, and it is the only place that names them. It is deleted after the
- * handle and the token (the room's lines come after it, #4670), so when deleting either of those fails, the
+ * handle and the token (the room's lines and the private messages come after it, #4670 and #4672), so when deleting either of those fails, the
  * record is still there for the retry, which then reaches what was left. Synthetic data only. Brought to #3095 from #2957 (Claude 4); the handle's step is this PR's
  * one compare-and-delete.
  */

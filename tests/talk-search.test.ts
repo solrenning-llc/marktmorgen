@@ -10,7 +10,8 @@
  */
 import { holdsAll, queryWords } from "@/lib/community-search";
 import { say, searchRoom, NO_CHAT } from "@/lib/community-chat";
-import { accept, pairOf, searchMessages, send } from "@/lib/community-dm";
+import { accept, pairOf, searchMessages } from "@/lib/community-dm";
+import { send } from "./community-members";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";

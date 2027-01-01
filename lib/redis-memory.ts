@@ -1284,6 +1284,21 @@ export class MemoryRedis {
           this.run(["DEL", pass]);
           return 1;
         }
+        // lib/community-dm.ts DM_SEND_IF_MEMBERS: a private message's five writes, made only while the members in it have a record.
+        if (key.startsWith("-- marktmorgen:dm-send-if-members:v1\n") && args[0] === "5" && args.length >= 12) {
+          const [, members, chat, sent, got, read, message, keep, at, pair, mode, from, ...looked] = args;
+          for (const [i, who] of looked.entries()) {
+            this.scriptCalls += 1;
+            if (this.run(["HEXISTS", members, who]) === 0) return i + 1;
+          }
+          this.scriptCalls += 5;
+          this.run(["RPUSH", chat, message]);
+          this.run(["LTRIM", chat, keep, -1]);
+          this.run(["ZADD", sent, at, pair]);
+          this.run(mode === "NX" ? ["ZADD", got, "NX", at, pair] : ["ZADD", got, at, pair]);
+          this.run(["HSET", read, from, at]);
+          return 0;
+        }
         // lib/community-chat.ts CHAT_SAY_IF_MEMBER: a member's room message, written only while their record is there.
         if (key.startsWith("-- marktmorgen:chat-say-if-member:v1\n") && args[0] === "2" && args.length === 7) {
           const [, members, room, who, number, message, past] = args;

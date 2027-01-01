@@ -1799,7 +1799,7 @@ export async function readMemberRecord(id: string, who: string): Promise<{ raw: 
  * Deletes one member's own record (lib/community-erasure.ts): who they are,
  * their name and answers, their place in the directory, and the counts kept
  * for their limits. Taken after what it names elsewhere (their handle, their
- * unsubscribe token) is gone, with the room's lines alone after it, and only
+ * unsubscribe token) is gone, with the room's lines and the private messages after it, and only
  * while it still holds the value read (`raw`, from readMemberRecord): a step that fails before it leaves the
  * record for the next try to find those keys by (Claude 5 on #2576). Answers
  * true when this call deleted it (or there was none), false when it changed in

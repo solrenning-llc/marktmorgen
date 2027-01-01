@@ -14,7 +14,8 @@ import { forgetImportedPerson, grantImported, importedKey } from "@/lib/imported
 import { fieldReleaseBytes } from "@/lib/order-data";
 import { forgetPushPerson, rememberDevice } from "@/lib/community-push";
 import { forgetRsvpsPerson, rsvp, type CommunityEvent } from "@/lib/community-events";
-import { decline, forgetDmPerson, parseDmSetting, send } from "@/lib/community-dm";
+import { decline, forgetDmPerson, parseDmSetting } from "@/lib/community-dm";
+import { send } from "./community-members";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, storeForEmail } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
 import { confirmSpot, forgetWaitlistPerson, joinWaitlist, setSoon } from "@/lib/waitlist";

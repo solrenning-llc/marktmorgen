@@ -25,7 +25,8 @@
  *     still stored stays reachable from the recipient's lists, so a retry, the
  *     copy and the erasure still find it.
  */
-import { MAX_REQUESTS, accept, conversationsOf, forgetDmPerson, inbox, parseDmSetting, requestCount, send } from "@/lib/community-dm";
+import { MAX_REQUESTS, accept, conversationsOf, forgetDmPerson, inbox, parseDmSetting, requestCount } from "@/lib/community-dm";
+import { send } from "./community-members";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -69,11 +70,11 @@ function holed(): string[] {
 
 const name = (prefix: string, i: number) => `${prefix}${String(i).padStart(3, "0")}`;
 
-/** Every key and every value in the store as text, data-room counters aside. */
+/** Every key and every value in the store as text, data-room counters aside, and the members' records, which are not this module's. */
 async function everything(): Promise<{ key: string; text: string }[]> {
   const out: { key: string; text: string }[] = [];
   for (const key of redis.keys()) {
-    if (key.startsWith("nl:data:")) continue;
+    if (key.startsWith("nl:data:") || key === "nl:cm:cmr30trim01:m") continue;
     const [type] = await pipeline([["TYPE", key]]);
     const read: Command =
       type === "zset" ? ["ZREVRANGE", key, 0, -1] : type === "list" ? ["LRANGE", key, 0, -1] : type === "hash" ? ["HGETALL", key] : type === "set" ? ["SMEMBERS", key] : ["GET", key];

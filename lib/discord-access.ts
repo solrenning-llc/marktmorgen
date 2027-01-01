@@ -52,8 +52,9 @@ const cacheKey = (store: Store, email: string, productId: string) => `nl:dc:ok:$
  */
 export const MEMBER_LOCK_SECONDS = 360;
 /**
- * The lock's key. It names nobody: a digest of the store and the account, since a lock whose letting go failed is there
- * until it runs out, after the person's deletion said that it was done (review of #6010).
+ * The lock's key: a digest of the store and the account, or of the store and the person's address (personOf), never
+ * either as it is, since a lock whose letting go failed is there until it runs out, after the person's deletion said
+ * that it was done (review of #6010).
  */
 export const memberLockKey = (room: string, userId: string): string =>
   `nl:dc:mlock:${createHash("sha256").update(`nimbus-discord-member:${room}:${userId}`).digest("hex").slice(0, 32)}`;
@@ -141,7 +142,7 @@ export async function joinServer(input: { store: Store; email: string; accessTok
  */
 const personOf = (email: string): string => `person:${normaliseEmail(email)}`;
 
-/** How far back a deletion of the person is looked for: one that began before this may still run, 300 seconds at the most, after a join as long. */
+/** How far back a deletion of the person is looked for: one that began longer ago is over. It runs 300 seconds at the most, and so does a join. */
 const DELETED_WITHIN_SECONDS = 15 * 60;
 
 /** Whether the person was deleted from the store so shortly before that the deletion may still run, or that is not known: a join then gives nothing. */
@@ -345,8 +346,8 @@ async function checkHeld(store: Store, room: string, sid: string, userId: string
   if (!(await keepCheckedMember(room, sid, userId, row.raw, { ...member, p: held, r: given, checked: at }, now))) {
     // The store disconnected the server while this check gave them a role (forgetServer does not wait for a check; a
     // join and an erasure do, withMembers). Whoever deleted the row, or wrote it over, knew the roles it named, not this
-    // one, and no later check would take it back, so it is taken back here unless the row there now names it (review of
-    // #6010).
+    // one, and no later check would take it back, so this asks Discord to, unless the row there now names it (review of
+    // #6010). Refused, only the log says it.
     const added = diff.add.filter((role) => given.includes(role));
     if (added.length) {
       try {

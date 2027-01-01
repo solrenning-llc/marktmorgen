@@ -153,7 +153,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
     if (server && (await readMember(room, userId))) await checkSoon(sid, userId);
     return "gone";
   }
-  const { member, raw } = row;
+  const { member } = row;
   const byProduct = await productRolesOrThrow(room);
   let held: string[];
   try {
@@ -161,7 +161,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
   } catch (error) {
     // Stripe could not be asked: nothing is taken on a guess.
     console.error("checking a Discord member's purchases failed", error);
-    await keepCheckedMember(room, sid, userId, raw, member, now);
+    await keepCheckedMember(room, sid, userId, row.raw, member, now);
     return "later";
   }
   const wanted = rolesFor(held, byProduct);
@@ -177,7 +177,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
       if (done === "failed") failed = true;
     }
     if (failed) {
-      await keepCheckedMember(room, sid, userId, raw, member, now);
+      await keepCheckedMember(room, sid, userId, row.raw, member, now);
       return "later";
     }
     if (server.kick && !left) {
@@ -187,7 +187,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
       const out = await removeMember(server.id, userId, reason);
       const tried = (member.k ?? 0) + 1;
       if (out === "failed" && tried <= KICK_TRIES) {
-        await keepCheckedMember(room, sid, userId, raw, { ...member, p: held, r: [], checked: at, k: tried }, now);
+        await keepCheckedMember(room, sid, userId, row.raw, { ...member, p: held, r: [], checked: at, k: tried }, now);
         return "later";
       }
     }
@@ -213,11 +213,14 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
     await forgetMember(room, sid, userId, member.e);
     return "gone";
   }
-  if (!(await keepCheckedMember(room, sid, userId, raw, { ...member, p: held, r: given, checked: at }, now))) {
+  if (!(await keepCheckedMember(room, sid, userId, row.raw, { ...member, p: held, r: given, checked: at }, now))) {
     // Deleted, disconnected or joined again meanwhile: their row is left as it is, and a role given just now that it
     // does not name has nobody else to take it back.
-    const kept = (await readMember(room, userId))?.r ?? [];
-    for (const role of given) if (!member.r.includes(role) && !kept.includes(role)) await takeRole(server.id, userId, role, "Marktmorgen: no longer held");
+    const fresh = given.filter((role) => !member.r.includes(role));
+    const kept = fresh.length ? (await readMember(room, userId))?.r ?? [] : [];
+    for (const role of fresh) {
+      if (!kept.includes(role) && (await takeRole(server.id, userId, role, "Marktmorgen: no longer held")) === "failed") console.error("a Discord role given while its member was deleted could not be taken back");
+    }
     return "gone";
   }
   return diff.add.length || diff.take.length ? "changed" : "kept";

@@ -109,6 +109,13 @@ async function main(): Promise<void> {
   await ready([]);
   whileGiven = async () => void (await erase());
   is("while a role is being given: it is taken back, as nobody else is left to do it", [await checkMember(store.sid, USER), await kept(), roles], ["gone", NONE, [`PUT ${ROLE}`, `DELETE ${ROLE}`]]);
+  await ready([]);
+  whileGiven = async () => { refused = ROLE; await erase(); };
+  const logged: unknown[] = [];
+  const log = console.error;
+  console.error = (...said) => void logged.push(said[0]);
+  is("and when Discord keeps it, the log says so", [await checkMember(store.sid, USER), await kept(), logged.some((one) => String(one).includes("could not be taken back"))], ["gone", NONE, true]);
+  console.error = log;
   await ready([ROLE], false);
   stripeDown = true;
   meanwhile = erase;

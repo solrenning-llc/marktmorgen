@@ -8,12 +8,14 @@
  *
  * Each public request the press takes pays for a page's commands (COMMANDS.laterPage + laterCount); the page the button
  * is on takes none. A script is one command and every redis.call it makes, as Upstash bills them. The sign-up counts at
- * its figure, CONTACT_COMMANDS_MOST.upsertPublic. Not in the figure held here: the data room's charge scripts and the
- * Path lead, each with a line of its own in tests/plan-cost-registry.ts; an affiliate's lead, which takes a request of
- * its own (tests/affiliate-leads.test.ts); and what the press spends on workflows, which is counted apart below. Every
- * moment that starts a workflow spends it alike. Only a run that starts, with its first step, is priced
- * (lib/flow-limits.ts RUN_START_COMMANDS); its claim, the day's count of runs, and the two commands that find somebody
- * already in a workflow are on no line (#6346).
+ * its figure, CONTACT_COMMANDS_MOST.upsertPublic.
+ *
+ * Left out of the figure is what a sign-up sets off, here as from the other moments that set it off: the data room's
+ * charge, the Path lead, an affiliate's lead, the delivery to the creator's webhooks, email platform and ad platforms
+ * (the reading of their settings is in the figure), and the tries to start workflows, counted apart below. Of a
+ * workflow, only a run that starts, with its first step, is priced (lib/flow-limits.ts RUN_START_COMMANDS): the claim,
+ * the day's count of runs, a start refused by that count, and the two commands that find somebody already in it are on
+ * no line (#6346).
  * Synthetic only (in-memory Redis stand-in, no email sent).
  */
 import { createHash, randomBytes } from "node:crypto";
@@ -188,6 +190,7 @@ async function main(): Promise<void> {
     is(`${language}: the busy notice is there, apart from the others`, [Boolean(busy?.title && busy.body), new Set([busy?.title, expired.title, error.title]).size], [true, 3]);
   }
   is("in English", joinWords("en").notices.busy, { title: "We could not confirm your sign-up just now", body: "Your link works for 7 days from when you signed up. Press it again later." });
+  is("a link already used is told the truth: used, or expired", joinWords("en").notices.expired.title, "This link was used or has expired");
   is("the page shows the notice its status names", readFileSync("app/[handle]/join/page.tsx", "utf8").includes("const notice = w.notices[status] ?? w.notices.error;"), true);
   const registry = readFileSync("tests/plan-cost-registry.ts", "utf8");
   is("tests/plan-cost-registry.ts names JOIN_CONFIRM_UNITS for lib/store-join.ts", /file: "lib\/store-join\.ts", names: \[[^\]]*"JOIN_CONFIRM_UNITS"/.test(registry), true);

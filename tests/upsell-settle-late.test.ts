@@ -238,18 +238,41 @@ async function main(): Promise<void> {
       }
     }
     // Past the second day, a look whose write is refused is no answer: the offer is not let go on it.
-    const late = `cs_test_settlelate0000${(n += 1)}`;
-    ahead = 0;
-    nextCharge = "processing";
-    sessions[late] = paidCheckout(late, front, browser.fingerprint);
-    await take(late, "kit001", "yes");
-    made[made.length - 1].status = "succeeded";
-    ahead = 2 * DAY + 120_000;
-    await unwritten("paid", "refused", job);
-    is("paid on the third day, not written: looked at again", await standing(late), ["pending", true]);
-    ahead = 4 * DAY;
-    await job();
-    is("and written down then", await standing(late), ["paid", false]);
+    for (const [ends, state] of [["succeeded", "paid"], ["canceled", "failed"], ["nowhere", "failed"]] as const) {
+      const late = `cs_test_settlelate0000${(n += 1)}`;
+      ahead = 0;
+      nextCharge = ends === "nowhere" ? "lost" : "processing";
+      sessions[late] = paidCheckout(late, front, browser.fingerprint);
+      await take(late, "kit001", "yes");
+      if (ends === "nowhere") made.pop();
+      else made[made.length - 1].status = ends;
+      ahead = 2 * DAY + 120_000;
+      await unwritten(state, "refused", job);
+      is(`${ends}, seen on the third day, not written: looked at again`, await standing(late), ["pending", true]);
+      ahead = 4 * DAY;
+      await job();
+      is("and written down then", await standing(late), [state, false]);
+    }
+    // The write lands, and its answer is unclear or never comes: the record says so, and the purchase is handed over.
+    for (const answer of ["unclear", "lost"] as const) {
+      const landed = `cs_test_settlelate0000${(n += 1)}`;
+      ahead = 0;
+      nextCharge = "processing";
+      sessions[landed] = paidCheckout(landed, front, browser.fingerprint);
+      await take(landed, "kit001", "yes");
+      made[made.length - 1].status = "succeeded";
+      const from = emails.length;
+      ahead = 5 * 60_000;
+      redis.pipeline = async (list: (string | number)[][]) => {
+        const reply = await plain(list);
+        if (list[0]?.[0] !== "SET" || !String(list[0][2]).startsWith('{"state":"paid"')) return reply;
+        if (answer === "lost") throw new Error("synthetic: the answer was lost");
+        return [null];
+      };
+      await job();
+      redis.pipeline = plain;
+      is(`written, the answer ${answer}: off the list, and the confirmation goes, once`, [...(await standing(landed)), emails.length - from], ["paid", false, 1]);
+    }
     redis.run(["DEL", "nl:upsell:pending"]);
     ahead = 0;
     nextCharge = "processing";

@@ -1392,7 +1392,7 @@ try {
   part("On a wide screen, the page beside its blocks as they are edited");
   {
     const was = studio.viewportSize();
-    await studio.setViewportSize({ width: 1440, height: 900 });
+    await studio.setViewportSize({ width: 1536, height: 900 });
     await open(studio, `${LOCAL}/studio/pages?product=${ids["Knife Skills"]}`);
     const beside = studio.getByRole("complementary", { name: "The page as visitors see it" });
     is("drawn beside the blocks", await beside.isVisible(), true);

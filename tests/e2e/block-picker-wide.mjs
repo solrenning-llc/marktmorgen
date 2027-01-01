@@ -25,7 +25,7 @@ export async function checkBlockPickerTurnsWide({browser,LOCAL,session,sid,produ
   const below=page.getByRole("region",{name:/^Add a block /});
   await below.waitFor({state:"visible"});
   is("narrow: the picker opens under the blocks, its search focused",await page.evaluate(()=>document.activeElement?.id??""),"block-find");
-  await page.setViewportSize({width:1300,height:900});
+  await page.setViewportSize({width:1540,height:900});
   const beside=page.locator("#side-panel").getByRole("region",{name:/^Add a block /});
   const shown=await beside.waitFor({state:"visible",timeout:10000}).then(()=>true,()=>false);
   is("made wide with a place waiting: the column beside shows the picker, not the page",shown,true);

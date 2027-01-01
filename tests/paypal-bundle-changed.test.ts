@@ -1,0 +1,226 @@
+/**
+ * A buyer is never charged for a PayPal bundle that changed while they were on PayPal's page (#4351, Codex X5; #6349).
+ *
+ * The order kept only the bundle's id, and the hand-over gives what the bundle holds by then: a creator who swapped a
+ * product in between changed what the buyer got. An order now keeps a print of what the page offered, and PayPal is not
+ * asked for the money once the bundle holds something else, or once an ordinary product is a bundle. Through the two real routes. Synthetic only: PayPal is a
+ * stand-in for fetch, Redis is lib/redis-memory.ts.
+ */
+import { NextRequest } from "next/server";
+import { POST as payPayPal } from "@/app/api/store/paypal/checkout/route";
+import { GET as comeBack } from "@/app/api/store/paypal/return/route";
+import { withConsent } from "./digital-consent-fixture";
+import { MAX_BUNDLE_ITEMS } from "@/lib/bundle-rules";
+import { wordsIn } from "@/lib/buyer-words";
+import { importedKey } from "@/lib/imported-purchases";
+import { ORDER_KEY_BYTES } from "@/lib/order-data";
+import { LANGUAGES, type LanguageCode } from "@/lib/store-language";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, removeProduct, setPayPalSeller, setProductBundle, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
+import { channelCookieName, nextChannelCookie } from "@/lib/visit-channel";
+import { productIds } from "@/lib/catalog";
+import { COMMAND, ORDER_COMPUTE, PAYPAL_CAPTURE_WATCH } from "./plan-cost-registry";
+import { FAMILIES } from "./store-data-registry";
+import { paidPeriod } from "./billing-period-fixture";
+import { done, is, part } from "./check";
+import { store as redis } from "./redis-stub";
+
+const SELLER = "7KNGBPH2U58GQ";
+const OWNER = "paypal-bundle@example.com";
+process.env.PAYPAL_PARTNER_CLIENT_ID = "AZpartnerClientId0123456789";
+process.env.PAYPAL_PARTNER_SECRET = "EPpartnerSecret0123456789";
+process.env.PAYPAL_PARTNER_MERCHANT_ID = "PARTNERMERCH01";
+process.env.PAYPAL_BN_CODE = "NimbusLabs_SP";
+process.env.RESEND_API_KEY = "re_test_paypal_bundle";
+delete process.env.PAYPAL_ENV;
+
+let made = 0;
+/** How many times PayPal was asked to take a payment, and whether it says no. */
+let captures = 0;
+let declines = false;
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(String(input));
+  const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
+  if (url.hostname === "api.resend.com") return json({ id: "e" });
+  if (url.hostname !== "api-m.paypal.com") return json({ object: "list", data: [], has_more: false });
+  if (url.pathname === "/v1/oauth2/token") return json({ access_token: "A21AApartner", token_type: "Bearer", expires_in: 32400 });
+  if (url.pathname === "/v2/checkout/orders" && init?.method === "POST") {
+    made += 1;
+    const id = `5O190127TN36473${String(made).padStart(2, "0")}`;
+    return json({ id, status: "PAYER_ACTION_REQUIRED", links: [{ href: `https://www.paypal.com/checkoutnow?token=${id}`, rel: "payer-action" }] });
+  }
+  const order = /^\/v2\/checkout\/orders\/([A-Z0-9]+)\/capture$/.exec(url.pathname)?.[1];
+  if (order) {
+    captures += 1;
+    if (declines) return json({ name: "UNPROCESSABLE_ENTITY", details: [{ issue: "INSTRUMENT_DECLINED" }] }, 422);
+    const capture = { id: `3C679366HH9089${order.slice(-2)}`, status: "COMPLETED", amount: { currency_code: "USD", value: "49.00" } };
+    return json({ id: order, status: "COMPLETED", payer: { email_address: `buyer${order.slice(-2)}@example.com` }, purchase_units: [{ payee: { merchant_id: SELLER }, payments: { captures: [capture] } }] }, 201);
+  }
+  return json({ name: "RESOURCE_NOT_FOUND" }, 404);
+}) as typeof fetch;
+console.error = () => {};
+
+async function product(title: string): Promise<string> {
+  const added = await addProduct(OWNER, title, "", "49", null);
+  if (!added.ok) throw new Error("no product");
+  await setProductLink(OWNER, added.product.id, "https://example.com/guide");
+  return added.product.id;
+}
+
+async function main(): Promise<void> {
+  redis.clear();
+  await claimHandle(OWNER, "paypal-bundle-shop", "Harbor Kitchen", "");
+  await ensureStatsId(OWNER);
+  await ensureListId(OWNER);
+  await setSubscription(OWNER, { customerId: "cus_PayPalBundle1", subscriptionId: "sub_PayPalBundle1", active: true, period: paidPeriod() });
+  await setPayPalSeller(OWNER, SELLER);
+  const [a, b, c] = [await product("Guide"), await product("Notes"), await product("Cards")];
+  const added = await addProduct(OWNER, "The pack", "", "49", null);
+  if (!added.ok) throw new Error("no pack");
+  const pack = added.product.id;
+  const fresh = async () => (await storeForEmail(OWNER))!;
+  const hold = async (items: string[] | null) => {
+    if (!(await setProductBundle(OWNER, pack, items)).ok) throw new Error("the bundle was not changed");
+  };
+  const statsId = (await fresh()).statsId!;
+  const record = async (order: string) => String((await redis.pipeline([["GET", `nl:ppsell:o:${order}`]]))[0]);
+
+  /** Presses "Pay with PayPal" on the product's page, with the longest tags a visit may carry; the order PayPal opened. */
+  const press = async (id: string): Promise<string> => {
+    const store = await fresh();
+    const before = made;
+    const long = (letter: string) => letter.repeat(80);
+    const earlier = nextChannelCookie(undefined, { source: long("f").slice(0, 60), medium: "", campaign: "" }, Date.now() / 1000);
+    await payPayPal(new NextRequest("https://marktmorgen.com/api/store/paypal/checkout", {
+      method: "POST",
+      headers: {
+        host: "marktmorgen.com",
+        origin: "https://marktmorgen.com",
+        "content-type": "application/x-www-form-urlencoded",
+        "x-vercel-ip-country": "US",
+        cookie: `${channelCookieName(store.handle)}=${earlier}`,
+        referer: `https://marktmorgen.com/@${store.handle}/p/${id}?utm_source=${long("s")}&utm_medium=${long("m")}&utm_campaign=${long("c")}&utm_content=${long("t")}`,
+      },
+      body: withConsent(new URLSearchParams({ handle: store.handle, product: id, billing_country: "US" })).toString(),
+    })).catch((error) => {
+      // Outside Next's request scope, the visit's count that the route leaves for after its answer throws; the order is open by then.
+      if (!/outside a request scope/.test(String(error))) throw error;
+    });
+    if (made !== before + 1) throw new Error("PayPal opened no order");
+    return `5O190127TN36473${String(made).padStart(2, "0")}`;
+  };
+  /** The buyer comes back from PayPal: what the page says, how many times PayPal was asked, and what they were given. */
+  const back = async (order: string, id = pack) => {
+    const before = captures;
+    const answer = await comeBack(new NextRequest(`https://marktmorgen.com/api/store/paypal/return?store=paypal-bundle-shop&token=${order}`, { headers: { host: "marktmorgen.com" } }));
+    const where = new URL(answer.headers.get("location") ?? "https://none.example");
+    const [raw] = await redis.pipeline([["HGET", importedKey(statsId, `buyer${order.slice(-2)}@example.com`), id]]);
+    return { said: where.searchParams.get("status") ?? where.pathname.split("/").pop(), asked: captures - before, given: raw === null ? "nothing" : (JSON.parse(String(raw)) as { items: string[] | null }).items };
+  };
+  const refused = { said: "paypal-changed", asked: 0, given: "nothing" };
+
+  part("Control: the bundle as it was offered");
+  await hold([a, b]);
+  is("paid, and handed over", await back(await press(pack)), { said: "thanks", asked: 1, given: [a, b] });
+  let order = await press(pack);
+  await hold([b, a]);
+  is("the same products in another order are the same bundle", await back(order), { said: "thanks", asked: 1, given: [b, a] });
+
+  part("Was RED: the bundle changes while the buyer is on PayPal's page");
+  for (const [what, items] of [["a product swapped", [a, c]], ["one more", [a, b, c]], ["an ordinary product again", null]] as const) {
+    await hold([a, b]);
+    order = await press(pack);
+    await hold(items === null ? null : [...items]);
+    is(what, await back(order), refused);
+    is(`${what}: nothing is left waiting on PayPal`, (await redis.pipeline([["ZCARD", `nl:ppsell:pending:${statsId}`]]))[0], 0);
+  }
+  await hold([a, b, c]);
+  order = await press(pack);
+  await hold([a, b]);
+  is("one less", await back(order), refused);
+  await hold([a, b, c]);
+  is("put back as it was, the same order is paid", await back(order), { said: "thanks", asked: 1, given: [a, b, c] });
+  const d = await product("Map");
+  await hold([a, b, d]);
+  order = await press(pack);
+  await setProductLink(OWNER, d, "");
+  is("one of its products with nothing to hand over any more", await back(order), refused);
+  await removeProduct(OWNER, d);
+  is("one of its products deleted from the store", await back(order), refused);
+
+  const alone = await product("Alone");
+  order = await press(alone);
+  await setProductLink(OWNER, alone, "");
+  if (!(await setProductBundle(OWNER, alone, [a, b])).ok) throw new Error("not a bundle");
+  is("an ordinary product that became a bundle (#6349)", await back(order, alone), refused);
+
+  part("An order from before, and a product that is no bundle, are paid as before");
+  await hold([a, b]);
+  order = await press(pack);
+  const { b: print, ...old } = JSON.parse(await record(order)) as Record<string, unknown>;
+  is("the print is sixteen characters", typeof print === "string" && /^[0-9a-f]{16}$/.test(print), true);
+  await redis.pipeline([["SET", `nl:ppsell:o:${order}`, JSON.stringify(old)]]);
+  await hold([a, c]);
+  is("an order with no print", await back(order), { said: "thanks", asked: 1, given: [a, c] });
+  is("a product that is no bundle", await back(await press(a), a), { said: "thanks", asked: 1, given: null });
+
+  part("What does not read is never \"the same\": PayPal is not asked");
+  for (const wrong of ["", "0", 7, null, [a, b], "G".repeat(16)]) {
+    await hold([a, b]);
+    order = await press(pack);
+    await redis.pipeline([["SET", `nl:ppsell:o:${order}`, JSON.stringify({ ...(JSON.parse(await record(order)) as object), b: wrong })]]);
+    is(`a print of ${JSON.stringify(wrong)}`, await back(order), { said: "paypal-error", asked: 0, given: "nothing" });
+  }
+
+  part("Once PayPal was asked, the money may be taken: the order goes on as before");
+  await hold([a, b]);
+  order = await press(pack);
+  declines = true;
+  is("PayPal says no", await back(order), { said: "paypal-declined", asked: 1, given: "nothing" });
+  declines = false;
+  await hold([a, c]);
+  is("approved again after the bundle changed", await back(order), { said: "thanks", asked: 1, given: [a, c] });
+
+  part("The notice, and the record's weight");
+  is("the notice is there in every language", (Object.keys(LANGUAGES) as LanguageCode[]).every((lang) => Boolean(wordsIn(lang).notices["paypal-changed"]?.title)), true);
+  const many: string[] = [];
+  for (let i = 0; i < MAX_BUNDLE_ITEMS; i += 1) many.push(await product(`Part ${i + 1}`));
+  await hold(many);
+  const key = `nl:ppsell:o:${await press(pack)}`;
+  const bytes = ORDER_KEY_BYTES + Buffer.byteLength(key) + Buffer.byteLength(await record(key.slice("nl:ppsell:o:".length)));
+  const priced = (FAMILIES["nl:ppsell:o:@lib/paypal-sales.ts"] as { parts: { bytes: number }[] }).parts.map((one) => one.bytes);
+  is(`${bytes} bytes, priced at ${priced.join(" and ")}`, priced.every((most) => bytes <= most), true);
+
+  part("A store too long for its own record: each product is read, once, before PayPal is asked");
+  for (let i = 0; i < 25; i += 1) await product(`Later ${i + 1}`);
+  const held = (await fresh()).catalog;
+  const later = productIds(await fresh()).filter((id) => id !== pack && !held.head.some((listing) => listing.id === id)).slice(0, MAX_BUNDLE_ITEMS);
+  await hold(later);
+  const away = (command: (string | number)[]) => command[0] === "GET" && String(command[1]).includes(":l:");
+  order = await press(pack);
+  const pipe = redis.pipeline.bind(redis);
+  let reads = 0;
+  let total = 0;
+  let wrong: unknown;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    const replies = await pipe(commands);
+    reads += commands.filter(away).length;
+    total += commands.length;
+    return replies.map((reply, i) => (wrong !== undefined && away(commands[i]) ? wrong : reply));
+  }) as typeof redis.pipeline;
+  for (wrong of [7, "", "{}"]) is(`a product's record answers ${JSON.stringify(wrong)}`, await back(order), { said: "paypal-error", asked: 0, given: "nothing" });
+  wrong = undefined;
+  reads = 0;
+  total = 0;
+  const all = await back(order);
+  const first = reads;
+  redis.pipeline = pipe;
+  is("as it was offered: paid, and the twenty handed over", [all.said, all.asked, [...(all.given as string[])].sort()], ["thanks", 1, [...later].sort()]);
+  is(`${first} product records read by the return that takes the payment, at most ${PAYPAL_CAPTURE_WATCH.bundleReadsAtMost}`, first > 0 && first <= PAYPAL_CAPTURE_WATCH.bundleReadsAtMost, true);
+  is(`the ${total} commands that return sent, inside half of the order's own work`, total * COMMAND < ORDER_COMPUTE / 2, true);
+  done();
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

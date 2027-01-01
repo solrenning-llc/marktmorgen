@@ -210,6 +210,10 @@ export const pt: BuyerWords = {
       title: "O PayPal não aceitou o pagamento",
       body: "Nada foi cobrado. Tente novamente com outro cartão ou outra conta no PayPal, ou pague aqui com cartão.",
     },
+    "paypal-changed": {
+      title: "O que estava a comprar acabou de mudar",
+      body: "O criador alterou-o enquanto estava no PayPal. Nada foi cobrado. Veja-o de novo e carregue em comprar se ainda o quiser.",
+    },
     "paypal-confirming": {
       title: "Este pagamento PayPal está sendo confirmado",
       body: "Outra aba ou um segundo clique está concluindo o pagamento agora. Veja no seu e-mail se o recibo chegou antes de pagar de novo. Se o PayPal mostrar uma cobrança e nenhum recibo chegar, escreva para a loja respondendo ao recibo do PayPal.",

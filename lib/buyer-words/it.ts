@@ -209,6 +209,10 @@ export const it: BuyerWords = {
       title: "PayPal non ha accettato il pagamento",
       body: "Non è stato addebitato nulla. Riprova con un'altra carta o un altro conto su PayPal, oppure paga qui con la carta.",
     },
+    "paypal-changed": {
+      title: "Quello che stavi acquistando è appena cambiato",
+      body: "Il creatore l'ha modificato mentre eri su PayPal. Non è stato addebitato nulla. Guardalo di nuovo e premi acquista se lo vuoi ancora.",
+    },
     "paypal-confirming": {
       title: "Questo pagamento PayPal è in fase di conferma",
       body: "Un'altra scheda o un secondo clic lo sta completando ora. Controlla la tua email per la ricevuta prima di pagare di nuovo. Se PayPal mostra un addebito e non arriva nessuna ricevuta, scrivi al negozio rispondendo alla ricevuta di PayPal.",

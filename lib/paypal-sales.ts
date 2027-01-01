@@ -48,7 +48,7 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { fairOff } from "@/lib/fair-price";
 import { admitOrders } from "@/lib/order-admission";
 import { countOrder } from "@/lib/orders";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { orderWrite } from "@/lib/order-data";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { releaseLock } from "@/lib/redis-lock";
@@ -59,6 +59,8 @@ import { plainAmount, formatMoney } from "@/lib/money";
 import { saleOff, salePrice } from "@/lib/store-sale";
 import { sendEmailPinned } from "@/lib/email";
 import { isPaidUp } from "@/lib/billing";
+import { deliverableItems } from "@/lib/bundle-rules";
+import { readListingsExact } from "@/lib/catalog";
 import { ERASING_KEY, type Listing, type Store, erasingField, setPastBuyers, storeIdCommand, storeRef } from "@/lib/store";
 import { speech } from "@/lib/buyer-words";
 import { givingWords } from "@/lib/buyer-words/giving";
@@ -698,6 +700,8 @@ type Opened = {
   via?: { aff: string; rate: number };
   off?: number;
   sale?: number;
+  /** The print of the bundle that the page offered when the order was opened, or of no bundle (#4351, bundlePrint). */
+  b?: string;
 };
 
 /** What a visit carried into an order, read by the checkout route. */
@@ -706,7 +710,13 @@ export type OrderExtras = {
   via?: { aff: string; rate: number } | null;
   /** The buyer's yes to start access at once (lib/digital-consent.ts): everything PayPal sells here is handed over digitally, so it is needed. */
   digitalConsent?: DigitalConsent | null;
+  /** The products that the page offers in a bundle, none for any other product (lib/bundle-rules.ts deliverableItems). */
+  items?: string[];
 };
+
+const BUNDLE_PRINT = /^[0-9a-f]{16}$/;
+/** The products of a bundle, whatever their order, in sixteen characters: what an order keeps of them (none: no bundle). */
+const bundlePrint = (ids: string[]): string => createHash("sha256").update([...ids].sort().join(",")).digest("hex").slice(0, 16);
 
 const META_KEY = /^[a-z_]{1,40}$/;
 /** The metadata kept on an order: short keys and values only, as Stripe would take them. Pure. */
@@ -759,6 +769,7 @@ export async function openOrder(store: Store, product: Listing, origin: string, 
       meta: cleanMeta(digital && extras.digitalConsent ? { [CONSENT_META]: consentMetaValue(extras.digitalConsent, "digital"), ...fairNote, ...extras.meta } : { ...fairNote, ...extras.meta }),
       ...(extras.via && /^[a-z0-9]{12}$/.test(extras.via.aff) ? { via: { aff: extras.via.aff, rate: Math.max(0, Math.min(100, Number(extras.via.rate) || 0)) } } : {}),
       ...(salePercent > 0 ? { off: Math.max(0, product.priceCents - cents), sale: salePercent } : fairPercent > 0 ? { off: Math.max(0, product.priceCents - cents) } : {}),
+      ...(extras.items ? { b: bundlePrint(extras.items) } : {}),
     };
     await redisPipeline([["SET", orderKey(order), JSON.stringify(opened), "EX", PAYPAL_OPEN_ORDER_SECONDS]]);
     return { ok: true, url: approve.href, order };
@@ -793,7 +804,7 @@ export type Paid = {
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
   /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). */
-  | { ok: false; reason: "unknown" | "pending" | "declined" | "mismatch" | "error" | "confirming" };
+  | { ok: false; reason: "unknown" | "pending" | "declined" | "mismatch" | "error" | "confirming" | "changed" };
 
 /** Whether PayPal is still being waited on for an order this store opened. */
 export async function stillPending(store: Store, order: string): Promise<boolean> {
@@ -1172,6 +1183,21 @@ async function settle(order: string, opened: Opened, captureId: string, email: s
 }
 
 /**
+ * Whether a bundle no longer holds what the page offered when this order was opened, or a product became one since: the
+ * hand-over gives what it holds by then (lib/paypal-delivery.ts), so the buyer would pay for one thing and get another
+ * (#4351, #6349). An order from before 1 January
+ * 2027 does not say what was offered, and is taken as before. Anything that does not read throws.
+ */
+async function bundleChanged(store: Store, opened: Opened): Promise<boolean> {
+  const offered: unknown = opened.b;
+  if (offered === undefined) return false;
+  if (typeof offered !== "string" || !BUNDLE_PRINT.test(offered)) throw new UnknownReplyError("what a PayPal order's bundle held");
+  const [product] = await readListingsExact(store, [opened.p]);
+  const held = product?.bundle ? deliverableItems(product, await readListingsExact(store, product.bundle)).map((item) => item.id) : [];
+  return bundlePrint(held) !== offered;
+}
+
+/**
  * Takes the payment the buyer approved, once, and checks it is what was
  * asked: this store's order, the creator's account as payee, the price in
  * full. Returns the purchase, and whether this call is the one that took it.
@@ -1206,6 +1232,14 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     return { ok: false, reason: "unknown" };
   };
   if (tries >= CAPTURE_TRIES_PER_ORDER) return standing(order, opened).catch((error) => unread(error, "standing"));
+  // Only before PayPal is asked for the first time: from then on the money may have been taken, and is looked for.
+  if (tries === 0) {
+    try {
+      if (await bundleChanged(store, opened)) return { ok: false, reason: "changed" };
+    } catch (error) {
+      return unread(error, "bundle");
+    }
+  }
   // Watched first: no capture is asked for an order the sweep could not find (watchFirst throws on anything unknown,
   // and a record ended since it was read, or less than a day from thirty past its opening, is no order to take a payment
   // for).

@@ -58,7 +58,8 @@ export async function POST(request: NextRequest) {
   if (comingSoon === null) return away(`/@${store.handle}?status=error`);
   if (comingSoon) return away(`/@${store.handle}/p/${product.id}#waitlist`);
   const bundled = product.bundle ? await readListings(store, product.bundle) : [];
-  if (product.bundle && deliverableItems(product, bundled).length < MIN_BUNDLE_ITEMS) {
+  const offered = deliverableItems(product, bundled);
+  if (product.bundle && offered.length < MIN_BUNDLE_ITEMS) {
     return away(`/@${store.handle}`);
   }
   // EU VAT art. 9a (lib/eu-vat-gate.ts consumerGate), as the card checkout asks it: before PayPal is asked for anything,
@@ -89,7 +90,7 @@ export async function POST(request: NextRequest) {
   // Where the buyer's connection is, for the fair price the page showed them: from the edge, as the Stripe
   // checkout reads it (app/api/store/checkout/route.ts), never from the form.
   const visitor = { ...store, visitorCountry: readCountry(request.headers.get("x-vercel-ip-country")) };
-  const opened = await openOrder(visitor, product, linkOrigin(request, store), { meta, via: via && via.rate > 0 ? { aff: via.aff, rate: via.rate } : null, digitalConsent });
+  const opened = await openOrder(visitor, product, linkOrigin(request, store), { meta, via: via && via.rate > 0 ? { aff: via.aff, rate: via.rate } : null, digitalConsent, items: offered.map((item) => item.id) });
   if (!opened.ok && opened.reason === "consent") return away(`/@${store.handle}/p/${product.id}?consent=needed#buy`);
   if (!opened.ok) return away(opened.reason === "paused" ? `/@${store.handle}?status=paused` : `/@${store.handle}/p/${product.id}?paypal=error`);
   after(() => countHit(request, store, { kind: "checkout", id: product.id }));

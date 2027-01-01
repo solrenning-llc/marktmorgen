@@ -1565,10 +1565,10 @@ export type AddOnMonth = {
  * 32 day windows that touch a month, each at the commands of a kept one, those inside its script among them, and 4 KiB for
  * its keys, its script and the sentence. Then the job (sendAssistReminders) passes each one: it looks for what is due,
  * takes it from the line, finds its store, whose record it reads at its longest, reads the yes and its checkout at Stripe
- * and, when it could not go on, puts it back: lib/reminder-retry.ts REMINDER_RETRIES times after the first, and as many passes again once its
- * checkout was found still open. tests/assistant-reminder-erasure-race.test.ts holds these figures to the real code.
+ * and, when it could not go on, puts it back: lib/reminder-retry.ts REMINDER_RETRIES times after the first, and as many
+ * passes again once its checkout was found still open. Each is priced as one that comes as far as the email and sends none. tests/assistant-reminder-erasure-race.test.ts holds these figures to the real code.
  */
-export const ASSIST_REMIND_YES = { aDay: 50, windowsAMonth: 32, commands: 10, bytes: 4_096, passes: 8, passCommands: 10, passBytes: STORE_RECORD_BYTES + 4_096 } as const;
+export const ASSIST_REMIND_YES = { aDay: 50, windowsAMonth: 32, commands: 10, bytes: 4_096, passes: 8, passCommands: 32, passBytes: STORE_RECORD_BYTES + 4_096 } as const;
 /** What a month of those yeses costs at the most, in cents rounded up. */
 export function assistRemindYesCents(): number {
   const { aDay, windowsAMonth, commands, bytes, passes, passCommands, passBytes } = ASSIST_REMIND_YES;

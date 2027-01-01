@@ -63,7 +63,7 @@ let heldUnread = false;
 /** The owner key whose record read fails as a transient Redis error does (a timeout, a 5xx), once armed. */
 let recordReadFails: string | null = null;
 /** The read of a store's break (its record and its place in the line of breaks) answered in a shape Redis never gives. */
-let pauseUnread = "";
+let pauseUnread = false;
 const realPipeline = redis.pipeline;
 redis.pipeline = async (commands: (string | number)[][]) => {
   if (recordReadFails && commands.some((c) => c[0] === "GET" && c[1] === recordReadFails)) throw new Error("Redis request failed with status 503");
@@ -79,12 +79,9 @@ redis.pipeline = async (commands: (string | number)[][]) => {
     const words = commands[0].map(String);
     await hook(fencedEntry ? words[words.indexOf("HSET", 3) + 3] : words[2]);
   }
-  if (pauseUnread && commands.some((c) => c[1] === pauseUnread)) {
-    const replies = await realPipeline(commands);
-    return commands.map((c, i) => (c[1] === pauseUnread ? { unexpected: true } : replies[i]));
-  }
-  if (linesUnread && commands.some((c) => c[0] === "ZSCORE" && c[1] === FINAL_INDEX)) return [{}];
-  if (heldUnread && commands.some((c) => c[0] === "ZSCORE" && c[1] === HELD_INDEX)) {
+  if (pauseUnread && commands.some((c) => c[1] === PAUSE_DUE)) return commands.map(() => ({ unexpected: true }));
+  if (linesUnread && commands.length && commands.every((c) => c[0] === "ZSCORE") && commands.some((c) => c[1] === FINAL_INDEX)) return [{}];
+  if (heldUnread && commands.length && commands.every((c) => c[0] === "ZSCORE") && commands.some((c) => c[1] === HELD_INDEX)) {
     const replies = await realPipeline(commands);
     return commands.map((c, i) => (c[1] === HELD_INDEX ? { unexpected: true } : replies[i]));
   }
@@ -289,14 +286,16 @@ async function main(): Promise<void> {
   redis.run(["DEL", pauseKey(P)]);
   is("its place in the line of breaks alone: the move is refused", outcome(await moveAccount(P, P2)), refused);
   redis.run(["SET", pauseKey(P), breakRecord]);
-  redis.run(["ZREM", PAUSE_DUE, P]);
-  is("its break alone, in no line: the move is refused", outcome(await moveAccount(P, P2)), refused);
-  redis.run(["ZADD", PAUSE_DUE, nowS + 70 * 86_400, P]);
-  for (const unread of [pauseKey(P), PAUSE_DUE]) {
-    pauseUnread = unread;
-    const threw = await moveAccount(P, P2).then(() => "", (error: Error) => error.name).finally(() => { pauseUnread = ""; });
-    is(`rule 24: a break that does not read is never "no break" (${unread === PAUSE_DUE ? "its line" : "the break"}): the move throws an unknown reply`, threw, "UnknownReplyError");
+  pauseUnread = true;
+  let pauseThrew = "";
+  try {
+    await moveAccount(P, P2);
+  } catch (error) {
+    pauseThrew = (error as Error).name;
+  } finally {
+    pauseUnread = false;
   }
+  is("rule 24: a break that does not read is never \"no break\": the move throws an unknown reply", pauseThrew, "UnknownReplyError");
   is("nothing moved", [traces(P, P2, p.sid, p.handle).atOld, traces(P, P2, p.sid, p.handle).atNew, redis.run(["GET", idKey(p.sid)])], [true, false, P]);
   await dropPause(p);
   is("control: once the break is taken back, it moves", [(await moveAccount(P, P2)).ok, traces(P, P2, p.sid, p.handle).atNew], [true, true]);

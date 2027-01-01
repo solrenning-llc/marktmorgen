@@ -66,7 +66,7 @@ async function main(): Promise<void> {
   is("and it moves to a free one later", await move(OLD, NEW), "moved");
 
   part("An answer that does not read is never \"free\", and never \"written down\"");
-  for (const answer of [null, "x", 7, ["x"]] as const) {
+  for (const answer of [null, "x", -1, ["x"]] as const) {
     is(`starting a store, the list answering ${JSON.stringify(answer)}`, await answering(answer, () => start(OLD, "second-maker")), "unknown");
     is("moving one there", await answering(answer, () => move(OTHER, OLD)), "unknown");
   }
@@ -79,9 +79,9 @@ async function main(): Promise<void> {
   await one("SET", `nl:store:id:${sid}`, OLD);
   is("a store whose id leads nowhere still exists", await start(OLD, "second-maker"), "left");
   await one("SET", `nl:store:id:${sid}`, NEW);
-  redis.pipeline = async (batch: (string | number)[][]) => (await pipe(batch)).map((reply, i) => (batch[i][0] === "MGET" && batch[i][1] === `nl:store:id:${sid}` ? null : reply));
-  is("whether it exists does not read: not taken as gone", await start(OLD, "second-maker"), "unknown");
-  redis.pipeline = pipe;
+  await one("DEL", `nl:store:id:${sid}`);
+  await one("LPUSH", `nl:store:id:${sid}`, "x");
+  is("nor is what is kept under its id ever asked", await start(OLD, "second-maker"), "left");
 
   part("Was RED: a refused move whose ways in did not go back is never \"Nothing was changed\"");
   await fresh();
@@ -128,31 +128,33 @@ async function main(): Promise<void> {
   is("a passkey that could not be put back: an account in the middle of a move", await tapped(false, SPLIT, "split-new@example.test"), "move-busy");
   down = false;
 
-  part("Many stores that left and closed are asked for in one command");
+  part("However many stores left an address, it is two counts and no list");
   await fresh();
   await pipe([["SADD", list, ...Array.from({ length: 40 }, (_, i) => hex(`closed-${i}`).slice(0, 32))]]);
-  let asked = 0;
+  const sent: string[] = [];
   redis.pipeline = async (batch: (string | number)[][]) => {
-    asked += batch.filter((command) => command[0] === "MGET" && command.length > 30).length;
+    sent.push(...batch.filter((command) => command[1] === list).map((command) => String(command[0])));
     return pipe(batch);
   };
-  is("the living one among them refuses another store", [await move(OLD, NEW), await start(OTHER, "other-maker"), await move(OTHER, OLD)], ["moved", "made", "left"]);
+  is("leaving it, starting there, moving there", [await move(OLD, NEW), await start(OTHER, "other-maker"), await start(OLD, "second-maker"), await move(OTHER, OLD)], ["moved", "made", "left", "left"]);
   redis.pipeline = pipe;
-  is("in one command", asked, 1);
+  is("the commands on its list", sent, ["SADD", "SCARD", "SCARD", "SISMEMBER"]);
   await fresh();
   await move(OLD, NEW);
 
-  part("Once the store that left is gone, the address is free");
+  part("Once the store that left is deleted, and the daily walk took it out, the address is free");
   const gone = (await storeForEmail(NEW))!;
   const id = gone.sid;
-  is("its id is in the address's list", await one("SMEMBERS", list), [id]);
+  const ids = await one("SMEMBERS", list);
+  is("its id is in the address's list", ids, [id]);
   await closeStoreRecord(gone);
   is("its record is gone", await where(NEW), null);
-  is("a store starts there", await start(OLD, "second-maker"), "made");
+  is("its files may still be there: not yet", await start(OLD, "second-maker"), "left");
   const entry: Batched = { ref: NEW, email: NEW, sid: id, statsId: null, name: "", handle: gone.handle, handles: [gone.handle], marks: [id], endedAt: 0, at: 0 };
   const owners = { byMark: new Map([[id, NEW]]), byHandle: new Map<string, string>(), byRef: new Map([[NEW, NEW]]) };
   await walkPage([list], new Map([[NEW, entry]]), owners);
   is("and the walk takes the id out: nothing of it is kept", await one("EXISTS", list), 0);
+  is("a store starts there", await start(OLD, "second-maker"), "made");
 
   part("What the creator is told");
   await fresh();

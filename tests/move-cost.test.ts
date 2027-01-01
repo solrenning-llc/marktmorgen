@@ -28,7 +28,7 @@ import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { MAX_EMAIL_LENGTH, MAX_OPEN_BROKEN_MOVES, MOVES_PER_MONTH, markBrokenMove, openSession } from "@/lib/auth";
 import { POST as moveRoute } from "@/app/api/auth/move/route";
-import { MAX_STORES_PER_ACCOUNT, MAX_STORE_BYTES, claimHandle, createStore, ensureStatsId, ensureStoreId, renameHandle, storeFolder, storeForEmail } from "@/lib/store";
+import { MAX_STORES_PER_ACCOUNT, MAX_STORE_BYTES, claimHandle, createStore, ensureStatsId, ensureStoreId, renameHandle, storeForEmail } from "@/lib/store";
 import { MAX_ADDRESSES } from "@/lib/store-field-rules";
 import { MAX_PASSKEYS } from "@/lib/passkeys";
 import { keepRecoveryAddress } from "@/lib/recovery-address";
@@ -238,8 +238,6 @@ async function main(): Promise<void> {
   // The same account back at its first address, the key of its first store's id missing: the move writes that key first.
   const id = (await storeForEmail(TO))!.sid;
   await realPipeline([["DEL", `nl:store:id:${id}`]]);
-  // And stores that left that address and closed since, which the daily walk has not taken out yet: one command asks for all.
-  await realPipeline([["SADD", `nl:store:left:${await storeFolder(FROM)}`, ...Array.from({ length: 40 }, (_, i) => sha(`closed-${i}`).slice(0, 32))]]);
   is("the full account moves with its id's key missing", await tap(TO, FROM), "moved");
   is("and that key leads to the new address", (await realPipeline([["GET", `nl:store:id:${id}`]]))[0], FROM);
   is(`its commands then (${seen.commands}) are within MOVE_TAP_COMMANDS_UNCONTENDED`, seen.commands <= num("MOVE_TAP_COMMANDS_UNCONTENDED"), true);

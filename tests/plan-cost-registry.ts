@@ -3991,17 +3991,16 @@ export const MOVE_TAP_LOCKS: Record<string, { takes: number; waitMs: number; sou
   "nl:2fa:lock:": { takes: 2, waitMs: 4_000, source: { file: "lib/two-step.ts", text: "return withLock(lockKey(email), 5, 4_000, work);" } },
 };
 /**
- * Commands a tap runs when no lock is waited on, every EVAL's own commands included: measured 237 (tests/move-cost.test.ts),
- * and 246 when the account moves back, the key of its first store's id is missing and stores that left that address have
- * closed since (one command for all of them). It was 235 before the address
- * left was written down and the one moved to was read (#6025), 234 before that key was read, 226 before main's per-store pace (lib/move-pace.ts takeMove reads the store and takes its count first; the
+ * Commands a tap runs when no lock is waited on, every EVAL's own commands included: measured 238 (tests/move-cost.test.ts),
+ * and 246 when the account moves back and the key of its first store's id is missing. It was 235 before the address left
+ * was written down and the one moved to was looked at (#6025), 234 before that key was read, 226 before main's per-store pace (lib/move-pace.ts takeMove reads the store and takes its count first; the
  * owner's decision of 18 November 2026 on #2271), and 213 before #2271's place among the open broken moves and the
  * exact read of every store of the account.
  */
 export const MOVE_TAP_COMMANDS_UNCONTENDED = 246;
 /**
- * Pipelines a tap sends, each a trip to the database one after another: measured 104, and 106 when the key of the first
- * store's id is missing and the move writes it, and stores that left the address have closed (tests/move-cost.test.ts).
+ * Pipelines a tap sends, each a trip to the database one after another: measured 105, and 106 when the key of the first
+ * store's id is missing and the move writes it (tests/move-cost.test.ts).
  */
 export const MOVE_TAP_PIPELINES = 106;
 /**
@@ -4055,7 +4054,7 @@ export const MOVES_MONTH_KEPT = MOVE_BROKEN_OPEN_MOST * (2 * MOVE_BROKEN_RECORD_
 export const MOVES_MONTH_COST = MOVES_PER_MONTH * MOVE_TAP_COST + MOVES_MONTH_KEPT;
 /** What MOVES_MONTH_COST does not bound, each open, never zero: while any is, the fixed-cost line's reviewed ceiling stays unknown. */
 export const MOVE_COST_UNKNOWNS: readonly string[] = [
-  "Addresses left: what a move writes of the address it left (MOVE_LEFT_BYTES, nl:store:left:) stays while the store exists, so a month also keeps those of the months before; no count of the open stores bounds them. The walk of a closing reads each of those sets too, two commands a set. A set also holds the stores that closed since, until the next daily walk: a move there reads and asks for all of them in two commands, and no count bounds their bytes. Priced with the month's own.",
+  "Addresses left: what a move writes of the address it left (MOVE_LEFT_BYTES, nl:store:left:) stays while the store exists, so a month also keeps those of the months before; no count of the open stores bounds them. The walk of a closing reads each of those sets too, two commands a set. Priced with the month's own.",
   "Sessions: the tap logs out every session of both addresses (lib/auth.ts endAllSessions: one SMEMBERS, then two DEL a session); no count of an account's sessions bounds them. Priced with the one session the move was asked from.",
   "Memberships: each team the address is on (lib/team.ts moveMemberships) takes its team's lock (4 s), reads and writes the team, copies its pipeline access and moves its API keys (lib/api-key-pause.ts movedMaker); no count bounds the teams one address may be on. Priced with none.",
   "Phone devices: lib/phone-alerts.ts movePhoneDevices reads every store of the account and every store the address helps run, with up to four compare-and-set tries of each one's device list; the lists' bytes are not bounded here and the member stores are counted with the memberships. Priced with no device lists.",

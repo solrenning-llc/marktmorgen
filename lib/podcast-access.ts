@@ -42,6 +42,7 @@ import { essentialLimitState, withinLimit } from "@/lib/request-guard";
 import { FEED_TOKEN } from "@/lib/podcast-rules";
 import { coursesWords } from "@/lib/buyer-words/courses";
 import { type Listing, MAX_STORE_BYTES, type Store, storeForHandle } from "@/lib/store";
+import { orderWriteIfHeld } from "@/lib/order-data";
 
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const addressKey = (email: string) => sha(`nimbus-podcast:${normaliseEmail(email)}`).slice(0, 32);
@@ -60,15 +61,19 @@ const pidsKey = (sid: string) => `nl:pod:pids:${sid}`;
 
 export type FeedGrant = { s: string; h: string; p: string; e: string };
 
-/** The feed token for this address and product: the one it already has, or a new one. */
-export async function feedToken(store: Store, productId: string, email: string): Promise<string | null> {
+/**
+ * The feed token for this address and product: the one it already has, or a new one. `making` is waited on before a new
+ * one, or a grant that is missing, is written: what it throws is thrown, and no grant is written.
+ */
+export async function feedToken(store: Store, productId: string, email: string, making: () => Promise<void> = async () => {}): Promise<string | null> {
   if (!store.statsId || !isRedisConfigured()) return null;
   const sid = store.statsId;
   // An unknown read of the index is not "no feed yet" (CX-123 rule 24): nothing is written on it.
   const existing = await indexedToken(sid, productId, email);
   if (existing === undefined) return null;
   const grant: FeedGrant = { s: sid, h: store.handle, p: productId, e: normaliseEmail(email) };
-  if (existing !== null && FEED_TOKEN.test(existing)) return handedAgain(store, existing, grant);
+  if (existing !== null && FEED_TOKEN.test(existing)) return handedAgain(store, existing, grant, making);
+  await making();
   const token = randomBytes(24).toString("hex");
   // A listener's access is kept for good: counted in the store's room at what it adds (lib/order-data.ts).
   // The index, the product's note and the grant that holds the address are written in one script behind the index's
@@ -81,7 +86,7 @@ export async function feedToken(store: Store, productId: string, email: string):
     ["SET", tokenKey(token), JSON.stringify(grant), "NX"],
   ]);
   // Another call kept a token first: that one is handed out, once its grant is there.
-  if ("held" in wrote) return FEED_TOKEN.test(wrote.held) ? handedAgain(store, wrote.held, grant) : null;
+  if ("held" in wrote) return FEED_TOKEN.test(wrote.held) ? handedAgain(store, wrote.held, grant, making) : null;
   // Only "OK" wrote the grant: on any other reply no link is given to a feed that may not open.
   return wrote.replies[2] === "OK" ? token : null;
 }
@@ -93,9 +98,9 @@ export async function feedToken(store: Store, productId: string, email: string):
  * already there charges nothing) and read exactly: orderWrite throws on any reply but 0 or 1, and no link is handed
  * out then. Feeds nobody asks for again are noted by the walk below (notePodcastProducts).
  */
-async function handedAgain(store: Store, token: string, grant: FeedGrant): Promise<string | null> {
+async function handedAgain(store: Store, token: string, grant: FeedGrant, making: () => Promise<void>): Promise<string | null> {
   await orderWrite(store, [["SADD", pidsKey(grant.s), grant.p]]);
-  return withGrant(store, token, grant);
+  return withGrant(store, token, grant, making);
 }
 
 /**
@@ -104,11 +109,18 @@ async function handedAgain(store: Store, token: string, grant: FeedGrant): Promi
  * again (SET NX, so a concurrent write is never overwritten), which keeps the buyer's existing feed address working.
  * An unknown reply, or a grant for another store, product or address, hands out nothing.
  */
-async function withGrant(store: Store, token: string, grant: FeedGrant): Promise<string | null> {
+async function withGrant(store: Store, token: string, grant: FeedGrant, making: () => Promise<void>): Promise<string | null> {
   const held = await grantOf(token);
   if (held === undefined) return null;
   if (held !== null) return sameGrant(held, grant) ? token : null;
-  const [made] = await orderWrite(store, [["SET", tokenKey(token), JSON.stringify(grant), "NX"]]);
+  await making();
+  // Written again only while its index still names this token (ORDER_WRITE_IF_HELD, #3968): the index was read before
+  // this write, and a person's deletion in between takes the index and the grant in one step (FORGET_FEEDS). A grant written after it
+  // would hold their address with no index leading to it, out of reach of any later deletion, also when they bought
+  // again meanwhile and the index names a new token. Then this hands out nothing.
+  const wrote = await orderWriteIfHeld(store, [["SET", tokenKey(token), JSON.stringify(grant), "NX"]], byKey(grant.s, grant.p, grant.e), token);
+  if (!wrote) return null;
+  const [made] = wrote;
   if (made === "OK") return token;
   if (made !== null) return null;
   // null: another call wrote it first; hand it out only if it is this address's grant.
@@ -250,6 +262,26 @@ export async function sendFeedLink(input: { store: Store; product: Listing; emai
 }
 
 /**
+ * Deletes a person's feed indexes, the grants they lead to and their cached answers in one step, and only while every
+ * index is still as it was read: a feed made in between would lose its index and keep its grant, which holds the
+ * address, with nothing leading to it. KEYS: the index of each product, then the rest; ARGV: what each index held, ""
+ * for none. -1: one changed, nothing deleted; else how many keys were. In parts of a thousand, below what one command
+ * takes from a script.
+ */
+export const FORGET_FEEDS = `-- marktmorgen:podcast-forget:v1
+for at = 1, #ARGV, 1000 do
+  local held = redis.call("MGET", unpack(KEYS, at, math.min(at + 999, #ARGV)))
+  for i = 1, #held do
+    if (held[i] or "") ~= ARGV[at + i - 1] then return -1 end
+  end
+end
+local gone = 0
+for at = 1, #KEYS, 1000 do
+  gone = gone + redis.call("DEL", unpack(KEYS, at, math.min(at + 999, #KEYS)))
+end
+return gone`;
+
+/**
  * Deletes one person's private feeds in this store (lib/person-erasure.ts):
  * the feed's address stops working in their podcast app. A buyer who still
  * holds the podcast asks for a new one, as on a new device.
@@ -261,9 +293,11 @@ export async function forgetPodcastPerson(store: Store, catalogIds: string[], em
   if (!productIds.length) return 0;
   // Read exactly before anything is deleted (CX-123 rule 24): the index is the only way back to the grant that holds
   // the address, so on an unknown read both stay, the step throws and the erasure says it is not finished.
-  const held = (await indexedTokens(sid, productIds, email)).filter((t): t is string => t !== null);
-  const keys = [...productIds.flatMap((p) => [byKey(sid, p, email), okKey(sid, p, email)]), ...held.map(tokenKey)];
-  const reply = repliesFor(await redisPipeline([["DEL", ...keys]]), 1);
+  const tokens = await indexedTokens(sid, productIds, email);
+  const held = tokens.filter((t): t is string => t !== null);
+  const keys = [...productIds.map((p) => byKey(sid, p, email)), ...productIds.map((p) => okKey(sid, p, email)), ...held.map(tokenKey)];
+  const reply = repliesFor(await redisPipeline([["EVAL", FORGET_FEEDS, keys.length, ...keys, ...tokens.map((t) => t ?? "")]]), 1);
+  if (reply?.[0] === -1) throw new Error("a person's podcast feed changed while it was being deleted; nothing was deleted, and the deletion can be asked for again");
   const gone = reply ? countOf(reply[0]) : null;
   // A DEL deletes at most the distinct keys it names: a larger count is no evidence of this command, so it is unknown
   // and the erasure stays not finished (rule 24; Codex V, #4791).

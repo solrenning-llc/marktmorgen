@@ -318,17 +318,14 @@ export const STOCK_CONFIRM_SHARE_OF_ORDER_COMPUTE = 0.12;
  * Every look the five-minute job takes at one offer after paying still waiting on Stripe (lib/upsell.ts,
  * settlePendingOffers), from its first minute to the day it is let go: a payment the bank asked the buyer to confirm,
  * one whose answer was lost on the way back, or one still processing. At most OFFER_WATCH_LOOKS_MOST looks an offer,
- * each at most OFFER_WATCH_LOOK_COMMANDS_MOST database commands (its record read twice, its next look written, what Stripe
- * said written over the record read: a script and its two calls, read back when that was not answered; the
+ * each at most OFFER_WATCH_LOOK_COMMANDS_MOST database commands (its record read twice, its next look written, the
  * store's record and the run's share of reading the list), and Stripe reads of the creator's account, which bill no API
  * call. Measured in tests/upsell-settle-late.test.ts and held to a declared share of ORDER_COMPUTE, an offer being its
- * own order (line orders). The look that hands a paid offer over also sends, once,
- * what a one-click payment sends when it is paid at once, which that order already carries.
- * What is left of ORDER_COMPUTE is more than the offer's own answer takes, measured there too.
+ * own order (line orders); what is left of ORDER_COMPUTE is more than the offer's own answer takes, measured there too.
  */
 export const OFFER_WATCH_LOOKS_MOST = 11;
-export const OFFER_WATCH_LOOK_COMMANDS_MOST = 11;
-export const OFFER_WATCH_SHARE_OF_ORDER_COMPUTE = 0.82;
+export const OFFER_WATCH_LOOK_COMMANDS_MOST = 7;
+export const OFFER_WATCH_SHARE_OF_ORDER_COMPUTE = 0.6;
 /**
  * The access emails a plan's window holds (lib/store-allowance-rules.ts):
  * since 17 October 2026 counted and refused past the figure, before sending

@@ -44,8 +44,8 @@ async function main(): Promise<void> {
   let store = await fresh();
   is("read on account A", [(await membershipNumbers(store, false, NOW))?.mrr, (await recoveryReport(store, false, NOW))?.cents], [4200, 4200]);
   asked = [];
-  const again = [await membershipNumbers(store, false, NOW + 1000), await recoveryReport(store, false, NOW + 1000)];
-  is("on the same account they are the kept ones: Stripe is not asked", [again[0]?.mrr, (again[1] as { cents: number }).cents, asked.length], [4200, 4200, 0]);
+  const again = [await membershipNumbers(store, false, NOW + 1000), await recoveryReport(store, false, NOW + 1000)] as const;
+  is("on the same account they are the kept ones: Stripe is not asked", [again[0]?.mrr, again[1]?.cents, asked.length], [4200, 4200, 0]);
   is("and they do not carry the account to whoever reads them", again.map((each) => Object.hasOwn(each as object, "account")), [false, false]);
   is("the reading with a bound takes them too", (await keptNumbersWithin(store, 100_000))?.mrr, 4200);
   store = await at(B);

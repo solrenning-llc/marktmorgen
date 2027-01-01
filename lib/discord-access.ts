@@ -122,8 +122,11 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   const wanted = rolesFor(held, byProduct);
   if (!wanted.length) return { ok: false, reason: "none" };
   try {
-    const before = await accountOf(room, email);
-    return await withMembers(room, before ? [user.id, before] : [user.id], MEMBER_LOCK_WAITS, () => placeMember({ ...input, sid: store.sid!, room, server, held, wanted, before }));
+    return await withMembers(room, [personOf(email)], MEMBER_LOCK_WAITS, async () => {
+      if (await justDeleted(store, email)) return { ok: false, reason: "failed" };
+      const before = await accountOf(room, email);
+      return withMembers(room, before ? [user.id, before] : [user.id], MEMBER_LOCK_WAITS, () => placeMember({ ...input, sid: store.sid!, room, server, held, wanted, before }));
+    });
   } catch (error) {
     if (!(error instanceof UnknownReplyError || error instanceof LockBusyError)) throw error;
     console.error("reading a buyer's Discord accounts failed", error);
@@ -131,78 +134,34 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   }
 }
 
-/** How far back a deletion of the person is looked for: longer than a join and a deletion may take one after the other, 300 seconds each at the most. */
+/**
+ * What a person is held by (withMembers), beside their Discord accounts: a join holds them before it gives anything, and
+ * their deletion before it looks for their account. So a deletion that starts during a join waits for what it wrote, and
+ * a join that starts after one finds its note (justDeleted).
+ */
+const personOf = (email: string): string => `person:${normaliseEmail(email)}`;
+
+/** How far back a deletion of the person is looked for: one that began before this may still run, 300 seconds at the most, after a join as long. */
 const DELETED_WITHIN_SECONDS = 15 * 60;
 
-/**
- * Whether the person was deleted from the store while they joined, or so shortly before that the deletion may still
- * run. It notes them first and looks for their Discord account later: asked here once the account is written, either
- * this finds the note or the deletion finds the account. Not read: `unread`.
- */
-async function deletedMeanwhile(store: Store, email: string, unread: boolean): Promise<boolean> {
+/** Whether the person was deleted from the store so shortly before that the deletion may still run, or that is not known: a join then gives nothing. */
+async function justDeleted(store: Store, email: string): Promise<boolean> {
   // A store read before it had a list may have one now, made by its first deletion: read again, never taken as "nobody".
   const listId = store.listId ?? (await ensureListId(storeRef(store)).catch(() => null))?.listId;
-  if (!listId) return unread;
+  if (!listId) return true;
   const replies = await redisPipeline([erasedWithinCommand(listId, email, DELETED_WITHIN_SECONDS)]).catch(() => null);
-  const noted = repliesFor(replies, 1)?.[0];
-  return noted === 1 || (noted !== 0 && unread);
+  return repliesFor(replies, 1)?.[0] !== 0;
 }
 
 /**
  * Keeps an account of a join, whose store and server were read before Discord was waited on. A store deleted meanwhile
- * is not written to: a role that Discord gave stays there, as every role does when a store goes or disconnects. A Disconnect that was over before the write had nobody to forget: with the server gone, or another
- * in its place, the account goes too, with the link from its address (#4669). Not read: it stays, and its next check
- * looks at the server again. Answers "kept", or why the join did not end well.
- * `before` is the account that the address led to once the locks were held. When it is this one, a deletion finds it and
- * waits (withMembers): whether the person was deleted not read, they stay. Otherwise nothing else would find them, so not
- * read is taken as deleted, and the buyer is asked to try again.
+ * is not written to: a role that Discord gave stays there, as every role does when a store goes or disconnects. A
+ * Disconnect that was over before the write had nobody to forget: with the server gone, or another in its place, the
+ * account goes too, with the link from its address (#4669). Not read: it stays, and its next check looks at the server
+ * again. Answers "kept", or why the join did not end well.
  */
-async function keepJoined(store: Store, room: string, serverId: string, userId: string, member: Member, before: string | null, at?: number): Promise<"kept" | "off" | "failed"> {
-  // One whose answer did not come may have been written: a deletion over by then is looked for all the same.
-  let unsaid: unknown;
-  const written = await keepJoinedMember(room, store, userId, member, at).catch((error: unknown) => {
-    unsaid = error ?? new Error("a Discord join's record");
-    return null;
-  });
-  if (written === false) return "off";
-  if (await deletedMeanwhile(store, member.e, before !== userId)) {
-    // Forgotten first: if that fails and the row is still there, nothing is taken that a check of it would give back.
-    // An answer that did not come may be of a row already deleted: looked for, and its roles are then nobody else's to take.
-    // Asked again until it answers, twice at the most, since the row can go and the link from their address stay: their deletion is over, so nothing would forget them before their access ends, or they join or are deleted again.
-    let row: Member | null | undefined;
-    let why: unknown;
-    let answered = false;
-    // A record whose answer did not come may not have been written: another buyer's found there stays, with its roles.
-    let theirs: Member | null = null;
-    const forget = async (): Promise<null> => {
-      const there = written === null ? await readMember(room, userId) : null;
-      theirs = isOf(there, member.e) ? null : there;
-      if (!theirs) await forgetMember(room, store.sid, userId, member.e);
-      answered = true;
-      return null;
-    };
-    for (let tries = 0; tries < 2 && !answered; tries += 1) {
-      row = await forget().catch((error: unknown) => {
-        why = error;
-        // Once read as gone, it stays known.
-        return readMember(room, userId).catch(() => (row === null ? null : undefined));
-      });
-    }
-    if (row === null && !answered) console.error(`The Discord record of a buyer deleted while they joined, or not known not to be, is gone, but the link from their address may be left (store ${store.sid})`, why);
-    if (row === undefined) console.error(`Up to ${member.r.length} Discord role(s) of a buyer deleted while they joined, or not known not to be, may have no record left: neither the deletion nor the read after it answered (store ${store.sid})`, why);
-    if (row) console.error(`The Discord record of a buyer deleted while they joined, or not known not to be, could not be taken away: it stays, with their address and ${row.r.length} role(s), until their access ends, or they join or are deleted again; a role given just now may not be in it (store ${store.sid})`, why);
-    if (row !== null) return "failed";
-    // The deletion that this looks for may already have said what was left, so a role that stays is said here, with nobody named.
-    const kept = (theirs as Member | null)?.r ?? [];
-    const taken = member.r.filter((role) => !kept.includes(role));
-    let left = Math.max(0, taken.length - ERASE_ROLE_CALLS);
-    for (const role of taken.slice(0, ERASE_ROLE_CALLS)) {
-      if ((await takeRole(serverId, userId, role, "Marktmorgen: deleted at their request").catch(() => "failed" as const)) === "failed") left += 1;
-    }
-    if (left) console.error(`${left} Discord role(s) given while their buyer was being deleted, or while that could not be read, could not be taken back (store ${store.sid})`);
-    return "failed";
-  }
-  if (written === null) throw unsaid;
+async function keepJoined(store: Store, room: string, serverId: string, userId: string, member: Member, at?: number): Promise<"kept" | "off" | "failed"> {
+  if (!(await keepJoinedMember(room, store, userId, member, at))) return "off";
   const server = await readServerOrThrow(room).catch(() => undefined);
   if (server === undefined || server?.id === serverId) return "kept";
   await forgetMember(room, store.sid, userId, member.e);
@@ -212,13 +171,12 @@ async function keepJoined(store: Store, room: string, serverId: string, userId: 
 /** Whether a member's row is this address's: the last buyer to join with a Discord account has its row. */
 const isOf = (member: Member | null, email: string): boolean => normaliseEmail(member?.e ?? "") === normaliseEmail(email);
 
-/** joinServer's changes, made with the buyer's account, and the one they joined with before, held (withMembers). */
+/** joinServer's changes, made with the buyer, their account, and the one they joined with before, held (withMembers). */
 async function placeMember(input: {
   store: Store; email: string; accessToken: string; user: { id: string; name: string }; now?: number;
   sid: string; room: string; server: NonNullable<Awaited<ReturnType<typeof readServer>>>; held: string[]; wanted: string[]; before: string | null;
 }): Promise<Joined> {
-  const { store, email, accessToken, user, sid, room, server, held, wanted } = input;
-  let { before } = input;
+  const { store, email, accessToken, user, sid, room, server, held, wanted, before } = input;
   const reason = `Marktmorgen: bought from ${store.name}`.slice(0, 200);
 
   // One Discord account per address: one brought in before gives its roles up. Every account is read before anything
@@ -227,11 +185,6 @@ async function placeMember(input: {
   let old: Member | null = null;
   let mine: Member | null;
   try {
-    const linked = await accountOf(room, email);
-    // Another account came in for this address since it was read, and is not held here. This one is, when the same buyer
-    // came in with it twice at once.
-    if (linked !== before && linked !== user.id) return { ok: false, reason: "failed" };
-    before = linked;
     if (before && before !== user.id) old = await readMember(room, before);
     // Another buyer joined with that earlier account since: its row and roles are theirs, and only this address's link
     // to it goes.
@@ -249,7 +202,7 @@ async function placeMember(input: {
         // Its record then lists only the roles Discord still gives it: one taken is not held any more, so the next
         // check (rolesDiff(member.r, wanted)) gives it back while the buyer still holds it, and the failed one stays
         // on the record to be taken later (#4087 review).
-        const left = old ? await keepJoined(store, room, server.id, before, { ...old, r: kept }, before, input.now) : "failed";
+        const left = old ? await keepJoined(store, room, server.id, before, { ...old, r: kept }, input.now) : "failed";
         return { ok: false, reason: left === "off" ? "off" : "failed" };
       }
       await forgetMember(room, sid, before, email, othersNow);
@@ -275,7 +228,7 @@ async function placeMember(input: {
   }
   const at = Math.floor((input.now ?? Date.now()) / 1000);
   // A role no longer held whose take failed stays in `r`, as checkMember keeps it, so the next check takes it back.
-  const left = await keepJoined(store, room, server.id, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, before, input.now);
+  const left = await keepJoined(store, room, server.id, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
   if (left !== "kept") return { ok: false, reason: left };
   // Somebody else's account until now: their address no longer leads to it. Left there, their deletion drops it.
   if (mine && !isOf(mine, email)) await forgetMember(room, sid, user.id, mine.e, true).catch((error) => console.error("a Discord account's earlier address was not forgotten", error));
@@ -447,30 +400,29 @@ export async function forgetDiscordPerson(store: Store, email: string, productId
   // Never "no Discord access" on an unknown read (sweep A2 finding 4, CX-123 rule 24): an error or a reply of another
   // shape from the link, the member or the server throws, so the erasure says this part did not finish
   // (lib/person-erasure.ts) and keeps what it would have deleted for the next try. Only the exact null is "none kept".
-  const userId = await accountOf(room, email);
   let records = 0;
   let rolesLeft = false;
-  // Held while it is done, so a check or a join that is under way ends first, and what it gave is taken back here. One
-  // that stays held throws, and this part is said not finished. A first join has no link yet, so it is not waited for:
-  // it looks for this deletion once it has written, and forgets the person itself (deletedMeanwhile).
-  if (userId) await withMembers(room, [userId], MEMBER_LOCK_WAITS, async () => {
-    const link = await accountOf(room, email);
-    if (link !== null && link !== userId) throw new LockBusyError("the person joined with another Discord account meanwhile");
-    const [server, member] = await Promise.all([readServerOrThrow(room), readMember(room, userId)]);
-    // Forgotten while this waited (a check found their access over, a Disconnect or another deletion): nothing of theirs
-    // is left in it, and a row there now is somebody else's who joined with that account since.
-    if (link === null && !isOf(member, email)) return;
-    // The same with their own link still there: only the link is theirs, never that buyer's row or roles.
-    const others = member !== null && !isOf(member, email);
-    if (member && server && !others) {
-      for (const role of member.r.slice(0, ERASE_ROLE_CALLS)) {
-        const done = await takeRole(server.id, userId, role, "Marktmorgen: deleted at their request").catch(() => "failed" as const);
-        if (done === "failed") rolesLeft = true;
+  // The person is held, and then their account, so a join or a check that is under way ends first, and what it gave is
+  // taken back here. One that stays held throws, and this part is said not finished.
+  await withMembers(room, [personOf(email)], MEMBER_LOCK_WAITS, async () => {
+    const userId = await accountOf(room, email);
+    if (userId) await withMembers(room, [userId], MEMBER_LOCK_WAITS, async () => {
+      const [link, server, member] = await Promise.all([accountOf(room, email), readServerOrThrow(room), readMember(room, userId)]);
+      // Forgotten while this waited (a check found their access over and took every role back, or a Disconnect): nothing of
+      // theirs is left, and a row there now is somebody else's who joined with that account since.
+      if (link === null && !isOf(member, email)) return;
+      // The same with their own link still there: only the link is theirs, never that buyer's row or roles.
+      const others = member !== null && !isOf(member, email);
+      if (member && server && !others) {
+        for (const role of member.r.slice(0, ERASE_ROLE_CALLS)) {
+          const done = await takeRole(server.id, userId, role, "Marktmorgen: deleted at their request").catch(() => "failed" as const);
+          if (done === "failed") rolesLeft = true;
+        }
+        if (member.r.length > ERASE_ROLE_CALLS) rolesLeft = true;
       }
-      if (member.r.length > ERASE_ROLE_CALLS) rolesLeft = true;
-    }
-    await forgetMember(room, store.sid, userId, email, others);
-    records += 1;
+      await forgetMember(room, store.sid, userId, email, others);
+      records += 1;
+    });
   });
   if (productIds.length) {
     const keys = productIds.map((id) => cacheKey(store, email, id));

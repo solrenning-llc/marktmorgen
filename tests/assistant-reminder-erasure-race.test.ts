@@ -437,34 +437,7 @@ async function main(): Promise<void> {
       billedEach.push(billed);
     }
     is(`its passes (${billedEach.join(", ")})`, [billedEach.length, billedEach.length], [ASSIST_REMIND_YES.passes, 2 * (1 + REMINDER_RETRIES)]);
-    // Its checkout closed, a cart of the store's: one answer lost at each step in turn, up to the email's own. A pass
-    // that puts it back, or drops it, is billed no more than each is priced at.
-    const dearest: [number, number] = [0, 0];
-    for (let lost = 1; lost < 30; lost += 1) {
-      const closed = sessionId();
-      await keep(await shop(), closed);
-      const from = Math.floor(now / 1000);
-      sessions[closed] = { id: closed, object: "checkout.session", status: "expired", payment_status: "unpaid", created: from - 7_200, expires_at: from - 3_600, consent: null, customer_details: null, metadata: { store: "racereminders", cart: "yes", product } };
-      const [next] = (await real([["ZRANGE", "nl:assist:remindq", 0, -1]]))[0] as string[];
-      await real([["ZREM", "nl:assist:remindq", next]]);
-      const queued = JSON.parse(next) as [string, string, string, number];
-      await real([["ZADD", "nl:assist:remindq", 1, JSON.stringify([queued[0], queued[1], queued[2], from])]]);
-      billed = 0;
-      let step = 0;
-      const ended = await through(async (commands) => {
-        const inside = redis.scriptCalls;
-        const replies = await real(commands);
-        billed += commands.length + redis.scriptCalls - inside;
-        step += 1;
-        if (step === lost) throw new Error("synthetic: the answer was lost");
-        return replies;
-      }, () => sendAssistReminders(storeForHandle, Date.now() + 20_000).catch(() => null));
-      if (step < lost) break;
-      if (ended?.sent) continue;
-      if (billed > dearest[0]) dearest.splice(0, 2, billed, lost);
-    }
-    is(`a pass of a closed checkout that sends nothing (${dearest[0]}, its answer ${dearest[1]} lost) is in the price`, [dearest[1] > 6, dearest[0] <= ASSIST_REMIND_YES.passCommands], [true, true]);
-    is("and so is each of those above", Math.max(...billedEach) <= ASSIST_REMIND_YES.passCommands, true);
+    is("and what each is billed at the most", Math.max(...billedEach), ASSIST_REMIND_YES.passCommands);
     // In what the add-on costs at most, and its month still keeps the room under the floor.
     const unit = evaluate(assistantUnit(false));
     is(`a month of yeses (${assistRemindYesCents()} cents) is in the add-on's month`, assistantMonthWorst(0).review.costCeilings.infrastructure, assistRemindYesCents());

@@ -2401,8 +2401,9 @@ export default function PrivacyPage() {
           </p>
           <p>
             What is kept, and why: a one-way fingerprint of your address, under
-            that store, so it never emails you again and no import brings you
-            back, which only you can lift by joining its list again yourself;
+            that store, so it never emails you again, no import brings you
+            back, and you can ask us for your deletion there again, which only
+            you can lift by joining its list again yourself;
             a one-way mark of you under that store, so none of its companies
             (the businesses the creator keeps notes on) takes you again, kept
             401 days or until you join its list again yourself;
@@ -2415,10 +2416,7 @@ export default function PrivacyPage() {
             they run on, gifts and group places,
             pre-orders, packages of calls, your place on a booked group
             call&apos;s guest list until 60 days after it, and when a physical
-            order shipped. The links emailed to you before stop working. If a
-            deletion you asked for could not be finished, the link that asks for
-            it, with your address in it, is kept until it is finished, or for 30
-            days after you last press it. A few
+            order shipped. The links emailed to you before stop working. A few
             records are not kept by your address and run out by themselves: a
             link that opens a page for a day or less; the list of addresses an
             email already going out is sent down, which passes a deleted address

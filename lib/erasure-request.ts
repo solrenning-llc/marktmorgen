@@ -11,9 +11,7 @@
  * deletion did not finish (#4601). The link works for an hour and
  * opens a page that says what will be deleted and what is kept; pressing
  * the button there deletes them (lib/person-erasure.ts), and each store's
- * owner is told it was done. Nobody is asked to approve it. A link whose
- * deletion did not finish goes on working for ERASE_UNFINISHED_DAYS days
- * from its last press, so it can be pressed until it does.
+ * owner is told it was done. Nobody is asked to approve it.
  *
  * Every store is the stores the address bought from or joined itself, as
  * lib/buyer-library.ts notes them: a store whose list an import alone put
@@ -30,8 +28,7 @@
  * since anything else would depend on which stores know the address, and the
  * page that answer opens always gives the same contact.
  *
- *   nl:erase:link:<hash of a token>  { e: address, s: [store ids still to do] }, an hour, or
- *                                       ERASE_UNFINISHED_DAYS days once a deletion of its did not finish
+ *   nl:erase:link:<hash of a token>  { e: address, s: [store ids still to do] }, an hour
  */
 import { after } from "next/server";
 import { createHash, randomBytes } from "node:crypto";
@@ -54,7 +51,6 @@ import {
   ERASE_ASKS_PER_IP_HOUR,
   ERASE_LINK_SECONDS,
   ERASE_TOKEN,
-  ERASE_UNFINISHED_DAYS,
   MAX_ERASE_STORES,
 } from "@/lib/erasure-rules";
 
@@ -313,8 +309,8 @@ export type EraseDone = {
 
 /**
  * Deletes the address from the link's stores, one after the other, until
- * they are done or PRESS_MS have gone; what is left stays on the link, which
- * then works for ERASE_UNFINISHED_DAYS days more, so pressing again finishes it. Each store's owner is told, with the address,
+ * they are done or PRESS_MS have gone; what is left stays on the link, so
+ * pressing again finishes it. Each store's owner is told, with the address,
  * so they can delete it from their own tools too (Stripe, an email platform).
  */
 export async function confirmErasure(token: string, now = Date.now()): Promise<EraseDone> {
@@ -351,7 +347,7 @@ export async function confirmErasure(token: string, now = Date.now()): Promise<E
     await tellOwner(store, grant.e).catch((error: unknown) => console.error("telling a store's owner about a deletion failed", error));
   }
   if (later.length) {
-    await redisPipeline([["SET", key, JSON.stringify({ e: grant.e, s: later } satisfies Grant), "EX", ERASE_UNFINISHED_DAYS * 86_400]]);
+    await redisPipeline([["SET", key, JSON.stringify({ e: grant.e, s: later } satisfies Grant), "EX", Math.max(60, ttl)]]);
     return { state: "more", deleted, later };
   }
   await redisPipeline([["DEL", key]]);

@@ -3,8 +3,8 @@
  *
  * A deletion link is emailed only for a store that knows the address. A deletion that could not finish had already taken
  * the person's row on the list and the store in their library, so once the link's hour ran out they asked again, no link
- * came, and what was left stayed for good. Now the link goes on working for 30 days from its last press, and the store
- * knows an address by the fingerprint that it keeps of one it deleted.
+ * came, and what was left stayed for good. Now the store knows an address by the fingerprint that it keeps of one that it
+ * was asked to delete.
  *
  * On the in-memory Redis, with the real form, link and deletion; one Redis request of the deletion fails.
  */
@@ -15,7 +15,6 @@ import { importContacts, leadsKey } from "@/lib/contacts";
 import { fileContact } from "@/lib/inbox";
 import { confirmErasure, requestErasureLink } from "@/lib/erasure-request";
 import { erasePerson } from "@/lib/person-erasure";
-import { ERASE_UNFINISHED_DAYS } from "@/lib/erasure-rules";
 import { suppressedKey } from "@/lib/suppression";
 import { paidPeriod } from "./billing-period-fixture";
 import { afterEnded } from "./erasure-timing-after-world";
@@ -102,7 +101,7 @@ async function main(): Promise<void> {
   const store = (await storeForEmail(owner))!;
   const inboxDelete = (command: (string | number)[]) => (command[0] === "DEL" || command[0] === "EVAL") && command.slice(1).some((word) => String(word).startsWith("nl:inbox:"));
 
-  const HOUR = 3_600_000, DAY = 24 * HOUR;
+  const HOUR = 3_600_000;
   const wrote = async (email: string) => is(`${email} wrote to the store`, [await fileContact({ store, email, name: "A person", text: "Where is my order?" }), (await inbox(email)) > 0], [true, true]);
   /** One press that leaves the inbox behind. */
   const stops = async (token: string, email: string) => {
@@ -121,28 +120,18 @@ async function main(): Promise<void> {
   const second = await ask(dana, HANDLE);
   is("a new link is emailed, and finishes it", [Boolean(second), (await confirmErasure(second)).state, await inbox(dana)], [true, "done", 0]);
 
-  part("The link that was pressed goes on working, for one store and for every store");
-  for (const [email, from] of [["bea@example.com", undefined], ["cleo@example.com", HANDLE]] as const) {
-    await rememberBuyers(store.sid as string, [email]);
-    await wrote(email);
-    const token = await ask(email, from);
-    await stops(token, email);
-    advance(ERASE_UNFINISHED_DAYS * DAY - HOUR);
-    await stops(token, email);
-    advance(ERASE_UNFINISHED_DAYS * DAY - HOUR);
-    is(`${email}: each press gives it its days again, and one finishes it`, [(await confirmErasure(token)).state, await inbox(email)], ["done", 0]);
-    is(`${email}: then it is gone`, (await confirmErasure(token)).state, "gone");
-  }
-  const finn = "finn@example.com";
-  await joinList(store, finn);
-  const unpressed = await ask(finn, HANDLE);
+  part("A buyer, stopped twice: each new link is another try, and the earlier one ends with its hour");
+  const bea = "bea@example.com";
+  await rememberBuyers(store.sid as string, [bea]);
+  await wrote(bea);
+  const first = await ask(bea);
+  await stops(first, bea);
   advance(HOUR + 1_000);
-  is("control: one never pressed works for its hour only", (await confirmErasure(unpressed)).state, "gone");
-  const late = await ask(finn, HANDLE);
-  await wrote(finn);
-  await stops(late, finn);
-  advance(ERASE_UNFINISHED_DAYS * DAY + 1_000);
-  is("and one that did not finish, for its days", (await confirmErasure(late)).state, "gone");
+  is("the link's hour is over", (await confirmErasure(first)).state, "gone");
+  await stops(await ask(bea, HANDLE), bea);
+  advance(HOUR + 1_000);
+  const third = await ask(bea, HANDLE);
+  is("the third finishes it", [Boolean(third), (await confirmErasure(third)).state, await inbox(bea)], [true, "done", 0]);
 
   part("Put on the list by the creator, who then deletes them: they can still ask");
   const eve = "eve@example.com";

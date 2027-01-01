@@ -6,7 +6,7 @@ import { SiteFooter } from "@/components/site-footer";
 import { storeForHandleExact } from "@/lib/store";
 import { readErasureLink } from "@/lib/erasure-request";
 import { readErasureReceipt } from "@/lib/erasure-receipt";
-import { ERASE_TOKEN, ERASE_UNFINISHED_DAYS } from "@/lib/erasure-rules";
+import { ERASE_TOKEN } from "@/lib/erasure-rules";
 
 export const metadata: Metadata = {
   title: "Delete your data — Marktmorgen",
@@ -38,7 +38,7 @@ const DELETED = [
 
 /** What is kept, and why; the registry's "kept" and "suppression" lines (lib/person-data.ts). */
 const KEPT = [
-  "A one-way fingerprint of your address, so that store never emails you again and no import puts you back. It cannot be turned back into your address. Only you can lift it, by joining that store's list again yourself.",
+  "A one-way fingerprint of your address, so that store never emails you again and no import puts you back. It cannot be turned back into your address. Only you can lift it, by joining that store's list again yourself. Marktmorgen still emails a link like this one when it is asked for from that store's page with your address.",
   "Your payments, on the creator's own Stripe account. They are the creator's sales and tax records; Marktmorgen does not store them.",
   "The few order records a purchase still needs for a refund or for delivery, with only what they need: PayPal orders, license keys you bought, gifts and group places, pre-orders, packages of calls, your place on a booked group call's guest list until 60 days after it, and when a physical order shipped.",
 ];
@@ -123,7 +123,7 @@ export default async function DeletePage({ searchParams }: Params) {
             <div className="max-w-2xl">
               {statusKey === "more" && confirmed ? (
                 <p className="notice notice-info mb-6" role="status">
-                  {`Deleted from ${n} ${n === 1 ? "store" : "stores"} so far. The rest could not be finished just now. Press the button again in a while, until it is finished. This link works for ${ERASE_UNFINISHED_DAYS} days from your last press.`}
+                  {`Deleted from ${n} ${n === 1 ? "store" : "stores"} so far. The rest could not be finished just now. Press the button again in a while; this link works for an hour. After that, ask for a new one from the page of each store that is left.`}
                 </p>
               ) : null}
               <h2 className="t-h3 [overflow-wrap:anywhere]">{`Delete ${link.email}`}</h2>

@@ -225,11 +225,6 @@ export const ERASE_ASKS_PER_IP_HOUR = 10;
 export const ERASE_ASKS_PER_ADDRESS_HOUR = 3;
 /** How long the emailed link that confirms a deletion works. */
 export const ERASE_LINK_SECONDS = 60 * 60;
-/**
- * How many days that link goes on working once a deletion it confirmed could not finish, from its last press (#4601):
- * long enough to press it again, whatever that deletion already took of what a new link is sent by.
- */
-export const ERASE_UNFINISHED_DAYS = 30;
 export const ERASE_TOKEN = /^[0-9a-f]{64}$/;
 /** The most stores one request for every store may delete an address from. */
 export const MAX_ERASE_STORES = 60;

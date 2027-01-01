@@ -110,6 +110,8 @@ async function main() {
   part("Ours under this invoice is taken off");
   run = await closing({ charges: SPLIT, made: [refund(A, 1000, INVOICE)] });
   is("and that payment is not asked again", [posts, run.saved.r, run.saved.back], [[[B, 4000]], "done", 5000]);
+  run = await closing({ charges: SPLIT, made: [refund(A, 400, INVOICE)] });
+  is("nor for what is left of its part: one refund of ours on each", [posts, run.saved.r, run.saved.back], [[[B, 4600]], "done", 5000]);
   run = await closing({ charges: SPLIT, made: [refund(A, 5000, INVOICE)] });
   is("one made before this fix, past its part, counts whole", [posts, run.saved.r, run.saved.back], [[], "done", 5000]);
 

@@ -455,7 +455,7 @@ export async function giveBackUnused(
           const share = Math.min(shares.get(intent) ?? amount, amount);
           const gone = share < amount ? Math.max(own, Math.min(share, refunded + away)) : refunded + away;
           // One refund of ours per charge under this invoice, and none on a disputed charge (Stripe refuses it).
-          const room = prior || charge.disputed === true ? 0 : Math.min(share - gone, amount - refunded);
+          const room = prior || charge.disputed === true ? 0 : share - gone;
           reads.push({ intent, charge, gone, room, prior, failures });
         }
         return reads;

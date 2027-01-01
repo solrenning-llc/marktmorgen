@@ -1434,6 +1434,16 @@ function paidAfterCheckout(invoice: Record<string, unknown>): boolean {
   return invoice.status === "paid" && typeof invoice.billing_reason === "string" && AFTER_CHECKOUT_REASONS.has(invoice.billing_reason);
 }
 
+/**
+ * When a paid invoice's money came in, in seconds: a renewal paid after a retry is paid days after it was made (#4371).
+ * Stripe says it of every paid invoice; one that does not say it is dated by its creation, as elsewhere.
+ */
+const paidSeconds = (invoice: Record<string, unknown>): number =>
+  Number((invoice.status_transitions as { paid_at?: unknown } | null | undefined)?.paid_at) || Number(invoice.created) || 0;
+
+/** How long before a window an invoice paid in it may have been made: Stripe retries a payment for up to two months (https://docs.stripe.com/billing/revenue-recovery/smart-retries). */
+const RENEWAL_RETRY_SECONDS = 62 * 86_400;
+
 /** A money amount Stripe gives in whole minor units: a safe integer, zero or more. Anything else is unreadable (null), never zero. */
 function minorUnits(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -1477,7 +1487,7 @@ export function renewalsFrom(
     // An amount that is not whole minor units is counted nowhere; readRenewals marks the reading partial for it.
     const cents = minorUnits(invoice.amount_paid);
     if (cents === null || cents === 0) continue;
-    const day = dayKey((typeof invoice.created === "number" ? invoice.created : 0) * 1000);
+    const day = dayKey(paidSeconds(invoice) * 1000);
     const windows: ("d7" | "d30" | "d90")[] = ["d90", ...(day >= cut30 ? (["d30"] as const) : []), ...(day >= cut7 ? (["d7"] as const) : [])];
     for (const w of windows) {
       out[w].payments += 1;
@@ -1516,7 +1526,7 @@ export function renewalEntries(store: Store, invoices: Record<string, unknown>[]
     const cents = minorUnits(invoice.amount_paid);
     if (cents === null || cents === 0) continue;
     const source = "channel" in meta ? (meta.channel === "direct" ? "" : meta.channel) : meta.utm_source || UNRECORDED;
-    out.push({ day: dayKey((typeof invoice.created === "number" ? invoice.created : 0) * 1000), cents, currency: currencyOf(invoice), source });
+    out.push({ day: dayKey(paidSeconds(invoice) * 1000), cents, currency: currencyOf(invoice), source });
   }
   return out;
 }
@@ -1530,10 +1540,10 @@ async function readRenewals(store: Store, since: number, now: number, pages: num
     const list = (await onAccount(
       "GET",
       store.stripeAccountId as string,
-      `/invoices?limit=100&status=paid&created[gte]=${since}${after ? `&starting_after=${encodeURIComponent(after)}` : ""}`,
+      `/invoices?limit=100&status=paid&created[gte]=${since - RENEWAL_RETRY_SECONDS}${after ? `&starting_after=${encodeURIComponent(after)}` : ""}`,
     )) as { data?: unknown; has_more?: unknown };
     const rows = financialPage(list, seen);
-    invoices.push(...rows);
+    invoices.push(...rows.filter((invoice) => paidSeconds(invoice) >= since));
     if (!list.has_more) break;
     const last = rows[rows.length - 1];
     after = typeof last.id === "string" ? last.id : "";
@@ -1579,6 +1589,7 @@ export function renewalPaymentIntents(store: Store, invoices: Record<string, unk
 /** One paid renewal of this store's memberships and payment plans, for the buyer ledger (lib/segments.ts, 270 [GR1] unit 2). */
 export type RenewalPayment = {
   email: string;
+  /** When it was paid, in milliseconds (paidSeconds). */
   created: number;
   cents: number;
   currency: string;
@@ -1739,7 +1750,7 @@ export async function readRenewalPayments(store: Store, since: number, pages: nu
       const channel = "channel" in meta ? (meta.channel === "direct" ? "" : meta.channel) : meta.utm_source || UNRECORDED;
       const currency = currencyOf(invoice);
       if (!currency) partial = true;
-      out.push({ email, created: (typeof invoice.created === "number" ? invoice.created : 0) * 1000, cents, currency, paymentIntent, paymentIntents, paymentsComplete, channel, invoice: typeof invoice.id === "string" ? invoice.id : "" });
+      out.push({ email, created: paidSeconds(invoice) * 1000, cents, currency, paymentIntent, paymentIntents, paymentsComplete, channel, invoice: typeof invoice.id === "string" ? invoice.id : "" });
     }
     if (!list.has_more) break;
     // Out of time: what was read is kept, and the reading says it is partial.

@@ -17,9 +17,9 @@
  *   - the same yes sent twice: one yes, one email; a store from before lists still keeps it;
  *   - what a kept yes is billed.
  */
-import { ERASING_KEY, addProduct, claimHandle, ensureListId, ensureStatsId, erasingField, ownerKey, setAssistReminder, setAssistantPlan, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, storeRef, type Store } from "@/lib/store";
+import { ERASING_KEY, addProduct, claimHandle, ensureListId, ensureStatsId, erasingField, ownerKey, setAssistReminder, setAssistantPlan, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, storeForHandle, storeRef, type Store } from "@/lib/store";
 import { ASSIST_REMIND_VERSION } from "@/lib/assistant-reminder-rules";
-import { forgetAssistReminderPerson, keepAssistReminder, remindFromConsent } from "@/lib/assistant-reminder";
+import { forgetAssistReminderPerson, keepAssistReminder, remindFromConsent, sendAssistReminders } from "@/lib/assistant-reminder";
 import { erasePerson } from "@/lib/person-erasure";
 import { liftCommand, suppressCommand } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
@@ -419,6 +419,20 @@ async function main(): Promise<void> {
       return replies;
     }, () => keep({ ...store, listId: null }, sessionId()));
     is(`and the first yes of a store from before lists (${typeof listId})`, billed - ASSIST_REMIND_YES.commands, ASSIST_REMIND_YES.firstListCommands);
+    // Switched off before it is due: nothing is sent, and the job still passes it.
+    const passed = sessionId();
+    await keep(await shop(), passed);
+    await setAssistReminder(OWNER, { on: false });
+    const [entry] = (await real([["ZRANGE", "nl:assist:remindq", 0, -1]]))[0] as string[];
+    await real([["ZADD", "nl:assist:remindq", 1, entry]]);
+    billed = 0;
+    const pass = await through(async (commands) => {
+      const inside = redis.scriptCalls;
+      const replies = await real(commands);
+      billed += commands.length + redis.scriptCalls - inside;
+      return replies;
+    }, () => sendAssistReminders(storeForHandle, Date.now() + 20_000));
+    is("a yes never sent, passed by the job", [pass, billed], [{ sent: 0, skipped: 1, retried: 0 }, ASSIST_REMIND_YES.passCommands]);
     // The add-on's unit counts its replies: its month of yeses fits beside them, in the room that the add-on keeps.
     const unit = evaluate(assistantUnit(false));
     is(`its month of yeses ($${ASSIST_REMIND_YES_MONTH.toFixed(4)}) is inside the room that the add-on keeps`, unit.usageRoomCents - unit.usageCents - ASSIST_REMIND_YES_MONTH * 100 >= ADD_ON_ROOM_CENTS, true);

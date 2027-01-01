@@ -3939,12 +3939,14 @@ export type AddOnLine = {
  * A yes to a checkout reminder (lib/assistant-reminder.ts keepAssistReminder; #4381), which is written whether its email
  * is ever sent or not: the store may switch the reminders off before it is due. At most ASSIST_REMINDERS_PER_STORE_DAY
  * are taken in each of the 32 day windows that touch a month, each at the commands of a kept one, those inside its script
- * among them, and 4 KiB for its keys, its script and the sentence. firstList is once in a store's life: the list given to
+ * among them, and 4 KiB for its keys, its script and the sentence. Then the job (sendAssistReminders) passes each one once: it looks for
+ * what is due, takes it from the line, finds its store, whose record it reads at its longest, and reads the yes. Past the
+ * yes's own day it is not read again. firstList is once in a store's life: the list given to
  * a store from before lists, its record read twice and written once at its longest. tests/assistant-reminder-erasure-race.test.ts holds both figures to the real code.
  */
-export const ASSIST_REMIND_YES = { windowsAMonth: 32, commands: 10, bytes: 4_096, firstListCommands: 7, firstListBytes: 3 * MAX_STORE_BYTES } as const;
+export const ASSIST_REMIND_YES = { windowsAMonth: 32, commands: 10, bytes: 4_096, passCommands: 7, passBytes: MAX_STORE_BYTES + 4_096, firstListCommands: 7, firstListBytes: 3 * MAX_STORE_BYTES } as const;
 export const ASSIST_REMIND_YES_MONTH =
-  ASSIST_REMIND_YES.windowsAMonth * ASSIST_REMINDERS_PER_STORE_DAY * (ASSIST_REMIND_YES.commands * COMMAND + ASSIST_REMIND_YES.bytes * DB_BYTE) + ASSIST_REMIND_YES.firstListCommands * COMMAND + ASSIST_REMIND_YES.firstListBytes * DB_BYTE;
+  ASSIST_REMIND_YES.windowsAMonth * ASSIST_REMINDERS_PER_STORE_DAY * ((ASSIST_REMIND_YES.commands + ASSIST_REMIND_YES.passCommands) * COMMAND + (ASSIST_REMIND_YES.bytes + ASSIST_REMIND_YES.passBytes) * DB_BYTE) + ASSIST_REMIND_YES.firstListCommands * COMMAND + ASSIST_REMIND_YES.firstListBytes * DB_BYTE;
 
 const assistant = assistantMonthWorst();
 export const ADD_ON_LINES: AddOnLine[] = [

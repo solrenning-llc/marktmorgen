@@ -1744,18 +1744,38 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
     if (emails === null) throw new UnknownReplyError("the addresses an import took to email");
     return "retry";
   }
-  // Every put-back below sends the queue's expiry with it: when the portion was the whole queue, the SREM emptied it
+  // Every put-back sends the queue's expiry with it: when the portion was the whole queue, the SREM emptied it
   // and Redis deleted the key, expiry and all, so a bare SADD would make a key holding those addresses for good
   // (tests/import-mail-putback-retention.test.ts).
   // Then SREM of exactly those, in its exact shape: all of them gone. Any other answer, or a reply lost on the way
   // back, puts the same addresses back (SADD of one still there changes nothing), gives the portion back and
   // throws, so the step is left as it was, still mailing (runImport), with every address queued.
-  const taken = countOf(repliesFor(await redisPipeline([["SREM", mailKey(job.id), ...emails]]), 1)?.[0]);
+  const taken = countOf(repliesFor(await redisPipeline([["SREM", mailKey(job.id), ...emails]]).catch(() => null), 1)?.[0]);
   if (taken !== emails.length) {
     await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
     if (!paused) await rampBack(job.sid, portion);
     throw new UnknownReplyError("the addresses an import took to email");
   }
+  // Whatever fails before the emails are handed to the service puts the same addresses back, and the import is saved
+  // as it was before this portion, so none is off the line with its email not sent and not counted (#6339). After that
+  // they may have gone, and never go back.
+  const before = { counts: { ...job.counts }, held: job.held?.n };
+  const send = { asked: false };
+  try {
+    return await mailPortion(job, store, emails, portion, paused, send);
+  } catch (error) {
+    if (send.asked) throw error;
+    await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+    job.counts = before.counts;
+    if (job.held && before.held !== undefined) job.held.n = before.held;
+    if (!paused) await rampBack(job.sid, portion).catch(() => undefined);
+    console.error("an import's emails wait for a later pass", error);
+    return "retry";
+  }
+}
+
+/** Emails one portion of an import's people, taken off its line by mailStep. `send.asked`: they may have gone. */
+async function mailPortion(job: ImportJob, store: Store, emails: string[], portion: number, paused: boolean, send: { asked: boolean }): Promise<"more" | "retry"> {
   if (paused) {
     job.counts.unmailed += emails.length;
     return "more";
@@ -1776,16 +1796,9 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   const messages: { from: string; to: string; subject: string; text: string; html: string; replyTo: string; headers?: Record<string, string>; tags: typeof tags }[] = [];
   // Each letter read whole (CX-123 rule 24): an invitation read in an unknown shape puts the same addresses back,
   // gives the portion back and throws, the step left as it was, never one dropped unsent.
-  let letters: ({ to?: string; subject: string; text: string } | null)[];
-  try {
-    letters = [];
-    // For members, what waits is the invitation's field; the address is in it.
-    for (const email of emails) letters.push(members ? await inviteEmail(store, email) : await movedEmail(store, job, email));
-  } catch (error) {
-    await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
-    await unsent(portion);
-    throw error;
-  }
+  const letters: ({ to?: string; subject: string; text: string } | null)[] = [];
+  // For members, what waits is the invitation's field; the address is in it.
+  for (const email of emails) letters.push(members ? await inviteEmail(store, email) : await movedEmail(store, job, email));
   letters.forEach((letter, i) => {
     if (!letter) return;
     messages.push({
@@ -1808,26 +1821,18 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // counts them twice.
   let refusedCount = 0;
   if (messages.length) {
-    let deleted: Set<string>;
-    let refused: Set<string>;
-    try {
-      const listId = await listFor(store).catch(() => {
-        throw new UnknownReplyError("the store's list");
-      });
-      // Every store email names its list (stopTags), so a bounce for good or a spam report on it takes the address off
-      // that list too (ALL-160 item 7; Codex L and U on #4245). The list read here, so a store given its list just now
-      // has it named as well.
-      const suppression = stopTags({ listId });
-      for (const message of messages) message.tags = { ...message.tags, ...suppression };
-      const tos = messages.map((m) => m.to);
-      deleted = await deletedAmong(listId, tos);
-      refused = await leftListAmong(listId, tos);
-      if (members) for (const stopped of await remindersStoppedAmong(store, tos)) refused.add(stopped);
-    } catch (error) {
-      await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
-      await unsent(portion);
-      throw error;
-    }
+    const listId = await listFor(store).catch(() => {
+      throw new UnknownReplyError("the store's list");
+    });
+    // Every store email names its list (stopTags), so a bounce for good or a spam report on it takes the address off
+    // that list too (ALL-160 item 7; Codex L and U on #4245). The list read here, so a store given its list just now
+    // has it named as well.
+    const suppression = stopTags({ listId });
+    for (const message of messages) message.tags = { ...message.tags, ...suppression };
+    const tos = messages.map((m) => m.to);
+    const deleted = await deletedAmong(listId, tos);
+    const refused = await leftListAmong(listId, tos);
+    if (members) for (const stopped of await remindersStoppedAmong(store, tos)) refused.add(stopped);
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (deleted.has(messages[i].to)) messages.splice(i, 1);
       else if (refused.has(messages[i].to)) {
@@ -1852,19 +1857,20 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // import sends from what it took for the whole file when it started (ImportJob.held), saved as taken before the
   // send, so an email that may have gone is never given back; one started before that takes from the month here.
   const held = job.held;
-  const room = held ? Math.min(messages.length, Math.max(0, held.n)) : await reserveMoved(store, messages.length);
+  const room = held
+    ? Math.min(messages.length, Math.max(0, held.n))
+    : await reserveMoved(store, messages.length).catch(async (error: unknown) => {
+        await releaseDay(messages.length, day);
+        throw error;
+      });
   const sending = messages.slice(0, room);
   if (held && room > 0) {
     held.n -= room;
     // That save confirmed in its exact shape before anything is sent (CX-123 rule 24; second review on #3384, LOW 1):
-    // on any other reply nothing is sent, the addresses wait again, and nothing is given back on it, since the
-    // import may have saved the smaller hold; those then stay counted, never given back for emails that may go.
-    const saved = repliesFor(await redisPipeline([saveJob(job)]), 1)?.[0];
+    // on any other reply nothing is sent, the addresses wait again, and the import is saved with its hold as it was.
+    const saved = repliesFor(await redisPipeline([saveJob(job)]).catch(() => null), 1)?.[0];
     if (saved !== "OK") {
-      held.n += room;
-      await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
       await releaseDay(messages.length, day);
-      await unsent(portion);
       throw new UnknownReplyError("an import's hold saved before its send");
     }
   }
@@ -1900,8 +1906,10 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
     }
   }
   for (const message of sending) message.html = letterHtml(store, message.subject, message.text);
+  send.asked = true;
   const sent = await sendBatch(sending, `nimbus-import:${job.id}:${emails.slice().sort()[0]}:${emails.length}`, { by: "monthly" });
   if (sent === "retry") {
+    send.asked = false;
     await giveBack();
     return "retry";
   }

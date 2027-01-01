@@ -23996,7 +23996,9 @@ Owner's request (December 25, 2026, about 17h53, Fortaleza time), with a study a
 
 **Position: the last item of the whole queue.** It comes after every item recorded above, in Group A, in Group B and in the FIM1 tail, whatever their numbers. No other item changes number, order or state. An item recorded later does not move behind this one unless the owner says so.
 
-**State: in the queue, not started.** Nothing below is built, published or available to a customer because of this entry (rule VR). Do not start before its turn.
+**The owner's decisions of January 1, 2027** (Fortaleza time). At 09h53: "Antes de consertar fora, quero consertar na area do cliente. Nada será consertado fora antes de consertar a area do cliente". So, for the site's appearance, phase 7 comes before phases 1 to 3; the order in which errors are corrected does not change. At about 10h08 and 10h20 the owner asked for the creator's studio to be better organized, more modern and better looking than Whop's. At 10h41 the owner approved the prototype shown at 10h40 as the model of every screen of the studio, blue and gold, with the menu of seven places (Home, Products, Orders, Customers, Store, Insights, Settings). The identity of the public pages (phase 2) still waits for the owner. Nothing is claimed to be better than Whop before the proof this item asks for.
+
+**State: phase 7 in progress since January 1, 2027, by order of the owner; the other phases in the queue, not started.** Nothing below is published or available to a customer because of this entry (rule VR). Do not start the others before their turn.
 
 **Repeated requests (rule "Pedidos repetidos"):** searched on main and in the open pull requests, by date, by the word Whop and by label. No item records this request. Many parts exist already, in the code or as items: each task below links them. Before a task starts, read its links: what is done is recorded and skipped, what is queued is done once, under the older number. The number 794 belongs to QA1, written on a branch and not yet on main; 795 was the next free one.
 

@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { orderWrite } from "@/lib/order-data";
+import { orderWrite, orderWriteIfSame } from "@/lib/order-data";
 import { emailKey, storeKey } from "@/lib/learn";
 import { normaliseEmail } from "@/lib/auth";
 import type { Store } from "@/lib/store";
@@ -299,14 +299,19 @@ export type Member = {
  * so nothing takes an unknown read as "nobody", whose roles would never be taken back (sweep A2 finding 4).
  */
 export async function readMember(room: string, userId: string): Promise<Member | null> {
+  return (await readMemberRow(room, userId))?.member ?? null;
+}
+
+/** readMember with the row's text as read, so a write decided from it is made only over that row (keepCheckedMember). */
+export async function readMemberRow(room: string, userId: string): Promise<{ member: Member; raw: string } | null> {
   if (!SNOWFLAKE.test(userId)) return null;
   const raw = oneReply(await redisPipeline([["HGET", membersKey(room), userId]]), "a Discord member record");
   if (raw === null) return null;
   const member = parse<Record<string, unknown>>(raw);
-  if (!member || typeof member !== "object" || Array.isArray(member) || typeof member.e !== "string" || !Array.isArray(member.r) || !member.r.every((r) => typeof r === "string")) {
+  if (typeof raw !== "string" || !member || typeof member !== "object" || Array.isArray(member) || typeof member.e !== "string" || !Array.isArray(member.r) || !member.r.every((r) => typeof r === "string")) {
     throw new UnknownReplyError("a Discord member record");
   }
-  return member as unknown as Member;
+  return { member: member as unknown as Member, raw };
 }
 
 /** Everyone given roles in this store's server, newest first, at most `limit`. */
@@ -333,14 +338,28 @@ export async function accountOf(room: string, email: string): Promise<string | n
   throw new UnknownReplyError("the Discord account an address brought in");
 }
 
+/** What keeps a person, and when they are checked next. */
+const memberWrites = (room: string, sid: string, userId: string, member: Member, now: number): (string | number)[][] => [
+  ["HSET", membersKey(room), userId, JSON.stringify({ ...member, e: normaliseEmail(member.e) })],
+  ["SET", addressKey(room, member.e), userId],
+  ["ZADD", DUE_KEY, Math.floor(now / 1000) + CHECK_HOURS * 3_600, `${sid}|${userId}`],
+];
+
 /** Keeps a person, and when they are checked next. */
 export async function keepMember(room: string, sid: string, userId: string, member: Member, now = Date.now()): Promise<void> {
   // A person given roles is kept for good: counted in the store's room at what it adds (lib/order-data.ts).
-  await orderWrite({ sid }, [
-    ["HSET", membersKey(room), userId, JSON.stringify({ ...member, e: normaliseEmail(member.e) })],
-    ["SET", addressKey(room, member.e), userId],
-    ["ZADD", DUE_KEY, Math.floor(now / 1000) + CHECK_HOURS * 3_600, `${sid}|${userId}`],
-  ]);
+  await orderWrite({ sid }, memberWrites(room, sid, userId, member, now));
+}
+
+/**
+ * keepMember for the check (lib/discord-access.ts checkMember), only while the person's row still holds the text it was
+ * read with (`raw`), in one step with the write: a deletion, a disconnect or a rejoin that ends in between is never
+ * written over, so a deleted person's row, link and place in line stay deleted (#4660). Answers whether it was written;
+ * an unknown reply throws. One command more than keepMember, the script's HGET of the row.
+ */
+export async function keepCheckedMember(room: string, sid: string, userId: string, raw: string, member: Member, now = Date.now()): Promise<boolean> {
+  const was = createHash("sha1").update(raw).digest("hex");
+  return (await orderWriteIfSame({ sid }, [{ key: membersKey(room), field: userId, sha1: was }], memberWrites(room, sid, userId, member, now))) !== null;
 }
 
 /** Forgets a person: their access ended and their roles were taken back, or they left. */

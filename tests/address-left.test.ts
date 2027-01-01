@@ -70,6 +70,11 @@ async function main(): Promise<void> {
     is(`starting a store, the list answering ${JSON.stringify(answer)}`, await answering(answer, () => start(OLD, "second-maker")), "unknown");
     is("moving one there", await answering(answer, () => move(OTHER, OLD)), "unknown");
   }
+  for (const answer of [null, "x", -1, 2]) {
+    redis.pipeline = async (batch: (string | number)[][]) => (await pipe(batch)).map((reply, i) => (batch[i][0] === "SISMEMBER" && batch[i][1] === list ? answer : reply));
+    is(`moving one there, whether it is the one that left answering ${JSON.stringify(answer)}`, await move(OTHER, OLD), "unknown");
+    redis.pipeline = pipe;
+  }
   is("nothing moved and nothing was made", [await where(OLD), await where(OTHER), await one("EXISTS", "nl:store:handle:second-maker")], [null, "other-maker", 0]);
   await fresh();
   for (const answer of [null, "OK", 2]) is(`leaving, written down with the answer ${JSON.stringify(answer)}: the store stays`, [await answering(answer, () => move(OLD, NEW)), await where(OLD), await where(NEW)], ["unknown", "first-maker", null]);

@@ -299,6 +299,28 @@ async function main(): Promise<void> {
   const looks = stripeReads.filter((path) => path.endsWith(id)).length - looksBefore + 1;
   is("still processing all week: looked at no more than its declared number of times after the second day", looks <= OFFER_WATCH_LOOKS_MOST, true);
   is("and let go by the eighth day", await listed("cs_test_settlelate000004"), null);
+  // Its dearest: how it went is written down, and the answer to that is lost. Written, or not, and read back.
+  for (const [n, landed] of [["91", true], ["92", false]] as const) {
+    const lost = `cs_test_settlelate0000${n}`;
+    ahead = 0;
+    sessions[lost] = paidCheckout(lost, front, browser.fingerprint);
+    await take(lost, "kit001", "yes");
+    made[made.length - 1].status = "canceled";
+    ahead = 5 * 60_000;
+    let bill = 0;
+    redis.pipeline = async (list: (string | number)[][]) => {
+      bill += list.length;
+      const result = list[0]?.[0] === "SET" && String(list[0][2]).startsWith('{"state":"failed"');
+      const reply = result && !landed ? [] : await plain(list);
+      if (result) throw new Error("synthetic: the answer was lost");
+      return reply;
+    };
+    await settlePendingOffers(storeForHandle, Date.now() + 60_000);
+    redis.pipeline = plain;
+    is("control: looked at, and left as it was written", [(await readUpsell(lost))?.state, (await listed(lost)) !== null], [landed ? "failed" : "pending", !landed]);
+    redis.run(["DEL", "nl:upsell:pending"]);
+    is(`a result ${landed ? "written" : "not written"}, its answer lost: ${bill}`, bill <= OFFER_WATCH_LOOK_COMMANDS_MOST, true);
+  }
 
   part("RED: every look at one waiting offer, from its first minute to its last day, inside a declared cost");
   ahead = 0;

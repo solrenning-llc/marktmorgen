@@ -14,7 +14,8 @@ import { guardStoreWrite } from "@/lib/store-request";
  * that cannot get its coupon made is refused, so the studio never says "on"
  * about an offer no member would ever see.
  *
- * The same percent and length saved twice keeps the coupon it already has: a
+ * The same percent and length saved twice keeps the coupon it already has, while
+ * the account connected now holds it (lib/offer-coupon-reuse.ts): a
  * creator pressing Save again should not litter their Stripe dashboard with
  * identical coupons.
  */

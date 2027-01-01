@@ -12,7 +12,8 @@ import { guardStoreWrite } from "@/lib/store-request";
  *
  * The coupon is made here, when the creator saves, on their own Stripe
  * account, so an email never goes out promising a discount that could not be
- * made. The same percent and length saved again keeps the coupon it has.
+ * made. The same percent and length saved again keeps the coupon it has, while
+ * the account connected now holds it (lib/offer-coupon-reuse.ts).
  */
 export async function POST(request: NextRequest) {
   const guarded = await guardStoreWrite(request, "settings");

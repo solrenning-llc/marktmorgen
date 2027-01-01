@@ -111,11 +111,13 @@ async function main(): Promise<void> {
   ] as [string, Record<string, unknown>][]) {
     const { before, coupon } = await kept();
     Object.assign(coupon, change);
-    is(what, (await stay()) === before, false);
+    const after = await stay();
+    is(what, [after === before, after?.startsWith("coupon_b_")], [false, true]);
   }
   const once = (await welcome())!;
   held.get(`${B}:${once}`)!.duration = "forever";
-  is("one payment off, and the coupon is for every one", (await welcome()) === once, false);
+  const anew = await welcome();
+  is("one payment off, and the coupon is for every one", [anew === once, anew?.startsWith("coupon_b_")], [false, true]);
 
   part("Stripe does not answer");
   const last = await stay();

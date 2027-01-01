@@ -12,7 +12,8 @@ import { guardStoreWrite } from "@/lib/store-request";
  * Sets the welcome offer with a deadline of each person's own
  * (lib/welcome-offer.ts), or switches it off. The coupon is made here, on the
  * creator's own Stripe account, when they save, so no page ever offers a
- * discount that could not be made; the same percent saved again keeps it.
+ * discount that could not be made; the same percent saved again keeps it
+ * while the account connected now holds it (lib/offer-coupon-reuse.ts).
  */
 export async function POST(request: NextRequest) {
   const guarded = await guardStoreWrite(request, "settings");

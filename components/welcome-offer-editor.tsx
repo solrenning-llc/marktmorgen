@@ -13,7 +13,7 @@ const MESSAGES: Record<string, string> = {
   product: "Choose a paid product with a single price, on sale in your store.",
   address: "Type the postal address where you can be reached. The law in the United States asks every email like the reminder to carry one.",
   stripe: "Connect your Stripe account first.",
-  stripe_refused: "Stripe would not make the discount on your account, so nothing was changed. Try again in a moment.",
+  stripe_refused: "Stripe did not confirm the discount on your account, so nothing was changed. Try again in a moment.",
   none: "This account has no store yet.",
   signed_out: "Your session ended. Log in again.",
   server_error: "Something went wrong on our side. Nothing was changed; try again in a moment.",

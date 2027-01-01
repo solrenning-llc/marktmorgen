@@ -1,13 +1,13 @@
 /**
  * #6277: an import of products that stops between adding a step's drafts and writing their descriptions goes on where
  * it stopped: every draft is made once, with its description, and counted. Each write of the step is refused once, and
- * landed once with its answer lost, and then every second one after it. Synthetic.
+ * landed once with its answer lost, and then again at one of four places in the next run. Synthetic.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { addRows, finishUpload, runImport, startImport } from "@/lib/imports";
 import { readAbout, writeAbout } from "@/lib/product-about";
-import { claimHandle, ensureListId, ensureStatsId, removeProduct, setProductAbout, storeForEmail } from "@/lib/store";
+import { addDraftProducts, claimHandle, ensureListId, ensureStatsId, removeProduct, setProductAbout, storeForEmail, storeRef } from "@/lib/store";
 import { readAllListings } from "@/lib/catalog";
 import { dataUsed, noteData } from "@/lib/store-data";
 import { contentRoomFor } from "@/lib/store-data-rules";
@@ -150,6 +150,15 @@ test("a row marked by a run from before the ids is done", async () => {
   await redis.pipeline([["HSET", `nl:import:${id}:seen`, "m:2", "1", "m:3", "1", "m:4", "1"]]);
   const job = await finish(id);
   assert.deepEqual([job?.counts.added, await made()], [3, []]);
+});
+
+test("an id chosen ahead that the store has already is not given to a second product", async () => {
+  await started();
+  const ref = storeRef((await storeForEmail(OWNER))!);
+  const draft = { title: "Guide", summary: "", priceCents: 0, link: null, id: "chosen0001" };
+  const [first, second] = [await addDraftProducts(ref, [draft]), await addDraftProducts(ref, [draft, draft])];
+  assert.ok(first.ok && second.ok);
+  assert.deepEqual([first.ids, new Set([...first.ids, ...second.ids]).size], [["chosen0001"], 3]);
 });
 
 test("an unknown answer about the rows worked on makes nothing", async () => {

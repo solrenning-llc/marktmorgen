@@ -178,15 +178,6 @@ export async function readJoinToken(token: string): Promise<Grant | null> {
 export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok: false; reason: "expired" | "full" };
 
 /**
- * The most database commands that pressing a link once spends, over the whole route and what it does after its answer,
- * but for what has a price of its own: the workflows that it starts (a run each), what it hands to the creator's
- * webhooks, email platform and ad accounts (a delivery or a call each), and another round of the write when the contact
- * changed meanwhile (one of the store's public requests). A link is used once, so its press is priced with the
- * access email that carried it (tests/plan-cost-registry.ts). Held in tests/join-confirm-cost.test.ts.
- */
-export const JOIN_CONFIRM_COMMANDS = 200;
-
-/**
  * Presses the button: the address joins the list as someone who asked to
  * hear from the creator. The link is used up, so a forwarded email cannot
  * sign anybody else up.

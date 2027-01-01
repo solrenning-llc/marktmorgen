@@ -633,8 +633,8 @@ export async function takeUpsell(input: {
       return { kind: "checking" };
     }
     if (pi.status === "succeeded") {
-      await writeUpsell(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() });
-      await unwatchPending(store, session, slot);
+      // Off the job's watch only once how it went is written down (#4658): until then the job looks again.
+      if (await writeUpsell(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() })) await unwatchPending(store, session, slot);
       // Its place is given back only once the offer is counted (or covered by its share): a count not confirmed
       // keeps it held until its hours end, never given back as if counted (lib/orders.ts, countOrder).
       if ((await afterPaid(store, session, slot, target, pi, email)) !== "unknown") await settleAdmitted(store, admitted.hour);
@@ -653,8 +653,7 @@ export async function takeUpsell(input: {
       await writeUpsell(session, slot, { state: "pending", product: target.id, ...extra, pi: id, customer, at: Date.now(), waiting: "processing" });
       return { kind: "checking" };
     }
-    await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, pi: id, customer, at: Date.now() });
-    await unwatchPending(store, session, slot);
+    if (await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, pi: id, customer, at: Date.now() })) await unwatchPending(store, session, slot);
     return { kind: "failed" };
   } catch (error) {
     // Stripe answered and said no — a declined card, a refused request — so
@@ -670,8 +669,7 @@ export async function takeUpsell(input: {
       error.code !== "idempotency_error" &&
       error.code !== "idempotency_key_in_use"
     ) {
-      await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, customer, at: Date.now() });
-      await unwatchPending(store, session, slot);
+      if (await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, customer, at: Date.now() })) await unwatchPending(store, session, slot);
       return { kind: "failed" };
     }
     // Too many requests: not a word about the card, and the yes is not lost to it (outage drill, 13 November 2026).
@@ -814,7 +812,7 @@ async function settleOne(
       if (!pi) {
         // Not there after long enough: the request never reached Stripe.
         if (Date.now() - record.at > LOST_ANSWER_MS) {
-          await writeUpsell(session, slot, { ...record, state: "failed" });
+          if (!(await writeUpsell(session, slot, { ...record, state: "failed" }))) return UNREAD;
           await unwatchPending(store, session, slot);
         }
         return null;
@@ -832,17 +830,18 @@ async function settleOne(
     const meta = pi.metadata as Record<string, string> | null;
     if (meta?.parent !== session || (meta?.step ?? "") !== slot) return null;
     const id = typeof pi.id === "string" ? pi.id : record.pi;
-    if (pi.status === "succeeded" || pi.status === "requires_payment_method" || pi.status === "canceled") {
-      await unwatchPending(store, session, slot);
-    }
     if (pi.status === "succeeded") {
-      await writeUpsell(session, slot, { ...record, pi: id, state: "paid" });
+      // Off the job's watch only once it is written down (#4658). Not written, as far as is known, this look ends here,
+      // and the job looks again and hands the purchase over then.
+      if (!(await writeUpsell(session, slot, { ...record, pi: id, state: "paid" }))) return UNREAD;
+      await unwatchPending(store, session, slot);
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       if (target) await afterPaid(store, session, slot, target, pi, email);
       else await creditCharge(store, session, slot, pi);
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
-      await writeUpsell(session, slot, { ...record, pi: id, state: "failed" });
+      if (!(await writeUpsell(session, slot, { ...record, pi: id, state: "failed" }))) return UNREAD;
+      await unwatchPending(store, session, slot);
     } else {
       // Still pending: told as checking while Stripe says processing, as not confirmed while it waits on the buyer.
       const waiting = pi.status === "processing" ? "processing" : pi.status === "requires_action" ? undefined : record.waiting;

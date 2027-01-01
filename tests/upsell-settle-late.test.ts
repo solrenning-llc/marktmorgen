@@ -17,7 +17,7 @@
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { addProduct, storeForHandle, claimHandle, ensureStatsId, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import { readUpsell, settlePendingOffers, takeUpsell, newUpsellKey } from "@/lib/upsell";
+import { readUpsell, settlePendingOffers, settleUpsells, takeUpsell, newUpsellKey } from "@/lib/upsell";
 import { shownRef } from "./upsell-ref-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -159,6 +159,105 @@ async function main(): Promise<void> {
   is("RED: the confirmation is sent (afterPaid ran)", emails.length > before, true);
   is("and off the job's list", await listed("cs_test_settlelate000001"), null);
 
+  part("Was RED (#4658): how it went is not written down: the offer stays on the job's list, and the next look finishes it");
+  {
+    const plain = redis.pipeline.bind(redis);
+    /** Runs `body` while the write of this state is refused, or fails on its way. */
+    const unwritten = async <T>(state: string, how: "refused" | "thrown", body: () => Promise<T>): Promise<T> => {
+      redis.pipeline = async (list: (string | number)[][]) => {
+        if (list[0]?.[0] !== "SET" || !String(list[0][2]).startsWith(`{"state":"${state}"`)) return plain(list);
+        if (how === "thrown") throw new Error("synthetic: the database does not answer");
+        return ["NO"];
+      };
+      try {
+        return await body();
+      } finally {
+        redis.pipeline = plain;
+      }
+    };
+    const standing = async (session: string) => [(await readUpsell(session))?.state, (await listed(session)) !== null];
+    let n = 20;
+    for (const how of ["refused", "thrown"] as const) {
+      // The bank took its time, and the job finds how it ended.
+      for (const [ends, state] of [["succeeded", "paid"], ["canceled", "failed"], ["requires_payment_method", "failed"]] as const) {
+        const session = `cs_test_settlelate0000${(n += 1)}`;
+        ahead = 0;
+        nextCharge = "processing";
+        sessions[session] = paidCheckout(session, front, browser.fingerprint);
+        await take(session, "kit001", "yes");
+        made[made.length - 1].status = ends;
+        const from = emails.length;
+        ahead = 5 * 60_000;
+        await unwritten(state, how, job);
+        is(`${ends}, the write ${how}: still waiting, on the list, and nothing sent`, [...(await standing(session)), emails.length - from], ["pending", true, 0]);
+        ahead = 3 * 60 * 60_000;
+        await job();
+        is("the next look writes it down and hands over what was paid, once", [...(await standing(session)), emails.length - from], [state, false, state === "paid" ? 1 : 0]);
+      }
+      // Stripe's answer never came, and the charge is not there either.
+      const lost = `cs_test_settlelate0000${(n += 1)}`;
+      ahead = 0;
+      nextCharge = "lost";
+      sessions[lost] = paidCheckout(lost, front, browser.fingerprint);
+      await take(lost, "kit001", "yes");
+      made.pop();
+      ahead = 60 * 60_000;
+      await unwritten("failed", how, job);
+      is(`no charge found, the write ${how}: still on the list`, await standing(lost), ["pending", true]);
+      ahead = DAY;
+      await job();
+      is("and let go once it is written", await standing(lost), ["failed", false]);
+    }
+    // Answered at once, as the buyer presses.
+    for (const [charge, state, kind] of [["succeeded", "paid", "done"], ["requires_payment_method", "failed", "failed"], ["declined", "failed", "failed"]] as const) {
+      const session = `cs_test_settlelate0000${(n += 1)}`;
+      ahead = 0;
+      nextCharge = charge;
+      sessions[session] = paidCheckout(session, front, browser.fingerprint);
+      const from = emails.length;
+      is(`${charge} as the buyer presses, not written: told the same, and still on the list`, [(await unwritten(state, "refused", () => take(session, "kit001", "yes"))).kind, ...(await standing(session))], [kind, "pending", true]);
+      ahead = 60 * 60_000;
+      await job();
+      is("the next look writes it down, and no second email goes", [...(await standing(session)), emails.length - from], [state, false, state === "paid" ? 1 : 0]);
+    }
+    // The buyer's own thanks page finds it first, and nothing there puts an offer back on the list.
+    for (const how of ["refused", "thrown"] as const) {
+      for (const [ends, state] of [["succeeded", "paid"], ["canceled", "failed"], ["nowhere", "failed"]] as const) {
+        const session = `cs_test_settlelate0000${(n += 1)}`;
+        ahead = 0;
+        nextCharge = ends === "nowhere" ? "lost" : "processing";
+        sessions[session] = paidCheckout(session, front, browser.fingerprint);
+        await take(session, "kit001", "yes");
+        if (ends === "nowhere") made.pop();
+        else made[made.length - 1].status = ends;
+        ahead = 60 * 60_000;
+        await unwritten(state, how, () => settleUpsells(store, session));
+        is(`on the thanks page, ${ends}, the write ${how}: still on the list`, await standing(session), ["pending", true]);
+        await settleUpsells(store, session);
+        is("opened again: written down, and off the list", await standing(session), [state, false]);
+      }
+    }
+    // Past the second day, a look whose write is refused is no answer: the offer is not let go on it.
+    for (const [ends, state] of [["succeeded", "paid"], ["canceled", "failed"], ["nowhere", "failed"]] as const) {
+      const late = `cs_test_settlelate0000${(n += 1)}`;
+      ahead = 0;
+      nextCharge = ends === "nowhere" ? "lost" : "processing";
+      sessions[late] = paidCheckout(late, front, browser.fingerprint);
+      await take(late, "kit001", "yes");
+      if (ends === "nowhere") made.pop();
+      else made[made.length - 1].status = ends;
+      ahead = 2 * DAY + 120_000;
+      await unwritten(state, "refused", job);
+      is(`${ends}, seen on the third day, not written: looked at again`, await standing(late), ["pending", true]);
+      ahead = 4 * DAY;
+      await job();
+      is("and written down then", await standing(late), [state, false]);
+    }
+    redis.run(["DEL", "nl:upsell:pending"]);
+    ahead = 0;
+    nextCharge = "processing";
+  }
+
   part("What one late look costs");
   ahead = 0;
   nextCharge = "processing";
@@ -180,6 +279,25 @@ async function main(): Promise<void> {
   const looks = stripeReads.filter((path) => path.endsWith(id)).length - looksBefore + 1;
   is("still processing all week: looked at no more than its declared number of times after the second day", looks <= OFFER_WATCH_LOOKS_MOST, true);
   is("and let go by the eighth day", await listed("cs_test_settlelate000004"), null);
+  // How it went, written down or not: eight commands on the code before (#4658), written or not; here the same, in another order, and one less when it is not.
+  for (const [n, how, most] of [["91", "written", 8], ["92", "not written", 7]] as const) {
+    const looked = `cs_test_settlelate0000${n}`;
+    ahead = 0;
+    sessions[looked] = paidCheckout(looked, front, browser.fingerprint);
+    await take(looked, "kit001", "yes");
+    made[made.length - 1].status = "canceled";
+    ahead = 5 * 60_000;
+    let bill = 0;
+    redis.pipeline = async (list: (string | number)[][]) => {
+      bill += list.length;
+      if (how === "not written" && list[0]?.[0] === "SET" && String(list[0][2]).startsWith('{"state":"failed"')) throw new Error("synthetic: the database does not answer");
+      return plain(list);
+    };
+    await settlePendingOffers(storeForHandle, Date.now() + 60_000);
+    redis.pipeline = plain;
+    is(`a result ${how}: ${bill} commands`, [bill <= most, (await listed(looked)) !== null], [true, how === "not written"]);
+    redis.run(["DEL", "nl:upsell:pending"]);
+  }
 
   part("RED: every look at one waiting offer, from its first minute to its last day, inside a declared cost");
   ahead = 0;

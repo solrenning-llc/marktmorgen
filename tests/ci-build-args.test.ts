@@ -13,6 +13,12 @@ const source = readFileSync("scripts/ci-build.mjs", "utf8");
 is("the build reads it from there", source.includes('import { ciBuildNodeEnvironment } from "./ci-build-args.mjs";'), true);
 is("and hands it on", source.includes("...ciBuildNodeEnvironment(process.platform, process.env.NODE_OPTIONS),"), true);
 
+const copy = readFileSync("tests/e2e/reviewed-mail-app.mjs", "utf8");
+is("so does the copy of the site that the browser tests build with a mail service of their own", [
+  copy.includes("import {ciBuildNodeEnvironment} from '../../scripts/ci-build-args.mjs';"),
+  copy.includes("env:{...env,...ciBuildNodeEnvironment(process.platform,env.NODE_OPTIONS)}"),
+], [true, true]);
+
 part("macOS and Linux have one of their own, and keep the options already there");
 for (const [platform, heap] of [["darwin", 4096], ["linux", 6144]] as const) {
   is(`${platform}`, ciBuildNodeEnvironment(platform), { NODE_OPTIONS: `--max-old-space-size=${heap}` });

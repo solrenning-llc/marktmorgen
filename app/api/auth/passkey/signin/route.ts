@@ -7,7 +7,7 @@ import { isRedisConfigured } from "@/lib/redis";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { clientAddress, fromAnotherSite, limited, withinLimit, unknownLimit } from "@/lib/request-guard";
 import { PASSKEY_COOKIE, listPasskeys, pendingRemoval, signInOptions, signInWith, unlessSetToGo } from "@/lib/passkeys";
-import { cancelReset, endRecoveryAccess } from "@/lib/two-step";
+import { UnreadableTwoStepError, cancelReset, endRecoveryAccess } from "@/lib/two-step";
 
 const MAX_BODY_BYTES = 16_000;
 /** Tries one browser may make in ten minutes. */
@@ -103,8 +103,12 @@ export async function POST(request: NextRequest) {
       if (!doomed) {
         try {
           await unlessSetToGo(email, signed.id, async () => {
-            await cancelReset(email, "login");
+            const calledOff = await cancelReset(email, "login").then(
+              (said) => said !== "unconfirmed",
+              (error: unknown) => error instanceof UnreadableTwoStepError,
+            );
             await endRecoveryAccess(email).catch(() => console.error("closing a recovery login failed"));
+            if (!calledOff) throw new UnknownReplyError("calling off a two-step reset");
           });
         } catch (error) {
           // Not confirmed is not done (#4355): a request still waiting would turn two-step login off on its day although

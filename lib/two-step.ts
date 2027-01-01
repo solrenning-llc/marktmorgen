@@ -206,6 +206,9 @@ const generationOf = (record: TwoStep) => sha(`nimbus-2fa-generation:${record.s}
  * record that does not parse, is unknown and throws (CX-123 rule 24): it is never read as "two-step login is
  * off", which would open a session on the emailed link alone.
  */
+/** A record that is there and says nothing this code writes. It turns nothing off either: resetIfDue reads it the same way. */
+export class UnreadableTwoStepError extends UnknownReplyError {}
+
 function parse(raw: unknown): TwoStep | null {
   if (raw === null) return null;
   if (typeof raw !== "string") throw new UnknownReplyError("the two-step record");
@@ -213,9 +216,9 @@ function parse(raw: unknown): TwoStep | null {
   try {
     v = JSON.parse(raw) as Partial<TwoStep>;
   } catch {
-    throw new UnknownReplyError("the two-step record");
+    throw new UnreadableTwoStepError("the two-step record");
   }
-  if (!v || typeof v !== "object" || typeof v.s !== "string") throw new UnknownReplyError("the two-step record");
+  if (!v || typeof v !== "object" || typeof v.s !== "string") throw new UnreadableTwoStepError("the two-step record");
   return {
     s: v.s,
     since: typeof v.since === "number" ? v.since : 0,
@@ -244,10 +247,10 @@ const TURNED_ON_FROM = Date.UTC(2026, 7, 15);
  */
 function resetOf(reset: unknown, since: unknown): number {
   if (reset === undefined || reset === 0) return 0;
-  if (typeof since !== "number" || !Number.isSafeInteger(since) || since < TURNED_ON_FROM) throw new UnknownReplyError("the two-step record's turn-on time");
+  if (typeof since !== "number" || !Number.isSafeInteger(since) || since < TURNED_ON_FROM) throw new UnreadableTwoStepError("the two-step record's turn-on time");
   // An hour of room for one server's clock behind another's between turning it on and the first request.
   if (typeof reset === "number" && Number.isSafeInteger(reset) && reset > 0 && reset >= since + RESET_DAYS * 86_400_000 - 3_600_000) return reset;
-  throw new UnknownReplyError("the two-step record's turn-off day");
+  throw new UnreadableTwoStepError("the two-step record's turn-off day");
 }
 
 async function read(email: string): Promise<TwoStep | null> {
@@ -694,18 +697,15 @@ async function keepLocked(email: string, now: number): Promise<void> {
  * or pressed Cancel. The locked sessions are logged out: true. "kept-locked"
  * when they could not be read, so they were not logged out and stay locked
  * until they end (endLocked); whoever says so to the owner never says they
- * were logged out (review of #2556).
+ * were logged out (review of #2556). "unconfirmed" when the request may still wait: its write was not confirmed (#4355).
  */
-export async function cancelReset(email: string, why: "login" | "studio" | "recovery"): Promise<boolean | "kept-locked"> {
+export async function cancelReset(email: string, why: "login" | "studio" | "recovery"): Promise<boolean | "kept-locked" | "unconfirmed"> {
   const called = await withTwoStep(email, async (held) => {
     const record = await read(email);
     if (!record || record.reset === 0) return false;
-    // Not written, or written with no known answer, is not called off (issue #4355, CX-123 rule 24): said as unknown,
-    // never as "nothing was waiting", so no caller goes on as if two-step login were safe from the waiting reset.
-    if (!(await writeHeld(held, email, { ...record, reset: 0 }))) throw new UnknownReplyError("calling off a two-step reset");
-    return true;
+    return (await writeHeld(held, email, { ...record, reset: 0 })) || "unconfirmed";
   });
-  if (!called) return false;
+  if (called !== true) return called;
   const ended = await endLocked(email);
   await endRecoveryLock(email);
   const canceled =

@@ -13,9 +13,9 @@ import { createHash } from "node:crypto";
 import { NextRequest } from "next/server";
 import { emailForSession, openSession, sessionSecondStep } from "@/lib/auth";
 import { PASSKEY_COOKIE, REMOVAL_DAYS, cancelRemoval, discardPasskeys, listPasskeys, movePasskeys, pendingNow, pendingRemoval, repointPasskeys, removePasskey, scheduleRemoval, unlessSetToGo } from "@/lib/passkeys";
-import { keepRecoveryAddress, sendLostEmailLink } from "@/lib/recovery-address";
+import { alignRecoveryLock, keepRecoveryAddress, sendLostEmailLink } from "@/lib/recovery-address";
 import { POST as lostConfirm } from "@/app/api/auth/lost/confirm/route";
-import { RESET_DAYS, cancelReset, checkCode, finishSetup, lockedUntil, moveTwoStep, replaceCodes, resetIfDue, spendRescue, startSetup, turnOff, twoStepOn, twoStepStatus } from "@/lib/two-step";
+import { RESET_DAYS, cancelReset, checkCode, finishSetup, lockedUntil, moveTwoStep, openLockedSession, replaceCodes, resetIfDue, spendRescue, startSetup, turnOff, twoStepOn, twoStepStatus } from "@/lib/two-step";
 import { base32Decode, codeAt, STEP_SECONDS } from "@/lib/totp";
 import { releaseLock, takeLock } from "@/lib/redis-lock";
 import { POST as codeRoute } from "@/app/api/auth/code/route";
@@ -106,11 +106,11 @@ async function turnOnApp(email: string, backup: string): Promise<{ secret: Buffe
   return { secret, codes: finished.codes };
 }
 
-async function signInWithPasskey(key: ReturnType<typeof makePasskey>): Promise<string> {
+async function signInWithPasskey(key: ReturnType<typeof makePasskey>, before = ""): Promise<string> {
   const options = await passkeySignIn(asJson(`${ORIGIN}/api/auth/passkey/signin`, { action: "options" }, ""));
   const nonce = (options.headers.get("set-cookie") ?? "").match(new RegExp(`${PASSKEY_COOKIE}=([^;]*)`))?.[1] ?? "";
   const { options: asked } = (await options.json()) as { options: { challenge: string } };
-  const verified = await passkeySignIn(asJson(`${ORIGIN}/api/auth/passkey/signin`, { action: "verify", response: key.answer(asked.challenge) }, `${PASSKEY_COOKIE}=${nonce}`));
+  const verified = await passkeySignIn(asJson(`${ORIGIN}/api/auth/passkey/signin`, { action: "verify", response: key.answer(asked.challenge) }, `${PASSKEY_COOKIE}=${nonce}${before && `; nl_session=${before}`}`));
   return (verified.headers.get("set-cookie") ?? "").match(/nl_session=([^;]*)/)?.[1] ?? "";
 }
 
@@ -1403,6 +1403,10 @@ async function main(): Promise<void> {
     const owners = keys.length ? await redis.pipeline(keys.map((k) => ["GET", k])) : [];
     return owners.filter((owner) => owner === RIA4355).length;
   };
+  const riaEarlier = await openSession(RIA4355);
+  // Somebody in through the recovery address, which a passkey login always closes (endRecoveryAccess).
+  await alignRecoveryLock(RIA4355, riaDue);
+  const riaLocked = await openLockedSession(RIA4355, riaDue);
   const openBefore = await riaSessions();
   const realPipeline = redis.pipeline.bind(redis);
   // The two-step record's write answers in no known shape: calling the reset off is not confirmed.
@@ -1410,15 +1414,20 @@ async function main(): Promise<void> {
     commands.some((c) => (c[0] === "SET" || c[0] === "EVAL" || c[0] === "EVALSHA") && c.includes(riaRecord)) ? [] : realPipeline(commands);
   let riaIn: string;
   try {
-    riaIn = await signInWithPasskey(riaKey);
+    riaIn = await signInWithPasskey(riaKey, riaEarlier);
   } finally {
     (redis as unknown as { pipeline: typeof realPipeline }).pipeline = realPipeline;
   }
   is("no session cookie while the reset could not be called off", riaIn, "");
-  is("and the session it opened is closed again", await riaSessions(), openBefore);
+  is("and the session it opened is closed again, with the one from the recovery address", [await riaSessions(), await emailForSession(riaLocked)], [openBefore - 1, null]);
+  is("the browser's earlier session stays", await emailForSession(riaEarlier), RIA4355);
   is("the reset still waits, for a later login to call off", (JSON.parse(String((await redis.pipeline([["GET", riaRecord]]))[0])) as { reset?: number }).reset, riaDue);
   const riaAgain = await signInWithPasskey(riaKey);
+  const riaCalledOff = String((await redis.pipeline([["GET", riaRecord]]))[0]);
   is("a later passkey login, with the record readable again, logs in", (await emailForSession(riaAgain)) === RIA4355, true);
+  await redis.pipeline([["SET", riaRecord, "{bad"]]);
+  is("a record that does not read turns nothing off, and locks nobody out", await emailForSession(await signInWithPasskey(riaKey)), RIA4355);
+  await redis.pipeline([["SET", riaRecord, riaCalledOff]]);
   is("and calls the reset off", (JSON.parse(String((await redis.pipeline([["GET", riaRecord]]))[0])) as { reset?: number }).reset ?? 0, 0);
 
   done();

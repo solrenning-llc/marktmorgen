@@ -243,6 +243,111 @@ async function main(): Promise<void> {
   const late = JSON.parse(String((rawLate as string[])[1])) as { m?: unknown };
   is("marked for a manual check and not tried", [late.m, posts - p1, batches], [1, 0, 0]);
 
+  part("A manual mark Redis does not confirm is not counted, and is counted once when it is (Codex G-20261121-0346)");
+  {
+    const real = redis.pipeline.bind(redis);
+    // The mark and its count are one script (MARK_MANUAL_IF_LIVE), or, on the code before it, the open-batch script
+    // carrying m: 1. Answered in another shape, and not applied.
+    const isMark = (c: (string | number)[] | undefined) => c?.[0] === "EVAL" && /paypal-(manual-mark|open-live)/.test(String(c[1])) && /"m":1/.test(c.slice(3).map(String).join(" "));
+    for (const [what, answer] of [
+      ["no slot", []],
+      ["an empty envelope", [[]]],
+      ["text", ["OK"]],
+      ["one count only", [[0]]],
+      ["three counts", [[0, 0, 0]]],
+      ["a count as text", [["0", 0]]],
+      ["a count other than once", [[1, 2]]],
+      ["a field written twice", [[2, 1]]],
+      ["the store gone", [-1]],
+      ["already marked, or there no more", [[0, 0]]],
+      ["marked over the entry", [[0, 1]]],
+      ["marked as a new field, though the entry was there", [[1, 1]]],
+    ] as const) {
+      const known = ["the store gone", "already marked, or there no more", "marked over the entry"].includes(what);
+      await seed(store);
+      next = "drop-before";
+      await payWithPayPal(store);
+      await age("at", 7 * DAY);
+      redis.pipeline = (async (commands: (string | number)[][]) => (isMark(commands[0]) ? answer : real(commands))) as typeof redis.pipeline;
+      const said: string[] = [];
+      const quiet = console.error;
+      console.error = (...words: unknown[]) => void said.push(words.map(String).join(" "));
+      try {
+        await settlePayPal(store);
+      } finally {
+        redis.pipeline = real;
+        console.error = quiet;
+      }
+      // The three known ones are answers of the script: nothing is left to say about the batch.
+      is(`${what}: ${known ? "known, nothing said" : "said as not known, never taken for done"}`, said.some((line) => line.includes("marking a PayPal batch for a manual check")), !known);
+      const [raw] = await redis.pipeline([["HGETALL", OPEN]]);
+      const kept = JSON.parse(String((raw as string[])[1])) as { m?: unknown };
+      is(`${what}: not marked, not counted, still on its way`, [kept.m ?? null, (await counts()).manual ?? 0, await fields()], [null, 0, ["?"]]);
+    }
+    const p2 = posts;
+    await settlePayPal(store);
+    await settlePayPal(store);
+    const [raw] = await redis.pipeline([["HGETALL", OPEN]]);
+    const kept = JSON.parse(String((raw as string[])[1])) as { m?: unknown };
+    is("the next run marks it and counts it once, and sends nothing", [kept.m, (await counts()).manual, posts - p2, batches], [1, 1, 0, 0]);
+  }
+
+  part("The mark runs but its answer is lost: the batch is counted once, never left uncounted (Claude 5 idCF's MEDIUM on #5074)");
+  {
+    const real = redis.pipeline.bind(redis);
+    // The mark's write, whichever script carries it (the entry written with m: 1), so the same case runs on the code
+    // before this fix, where the mark landed, its answer was refused and the next runs never counted it.
+    const isMark = (c: (string | number)[] | undefined) => c?.[0] === "EVAL" && /paypal-(manual-mark|open-live)/.test(String(c[1])) && /"m":1/.test(c.slice(3).map(String).join(" "));
+    // On the code before this fix, only the call that failed after it ran was left uncounted: any other answer was taken for a mark.
+    for (const [what, answer, ran] of [["the call failed after it ran", null, true], ["an empty envelope", [[]], true], ["no slot", [], true], ["text", ["OK"], true], ["an impossible pair, though it did not run", [[1, 1]], false]] as const) {
+      await seed(store);
+      next = "drop-before";
+      await payWithPayPal(store);
+      await age("at", 7 * DAY);
+      // The script runs for real (the mark and its count land), save where said; its answer is lost or in another shape.
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        if (!isMark(commands[0])) return real(commands);
+        if (ran) await real(commands);
+        if (answer === null) throw new Error("the connection was lost");
+        return answer;
+      }) as typeof redis.pipeline;
+      try {
+        await settlePayPal(store).catch(() => {});
+      } finally {
+        redis.pipeline = real;
+      }
+      const p3 = posts;
+      await settlePayPal(store);
+      await settlePayPal(store);
+      const [raw] = await redis.pipeline([["HGETALL", OPEN]]);
+      const kept = JSON.parse(String((raw as string[])[1])) as { m?: unknown };
+      is(`${what}: marked and counted once over three runs, nothing sent`, [kept.m, (await counts()).manual ?? 0, posts - p3], [1, 1, 0]);
+    }
+  }
+
+  part("Another reading learned the batch's own id while this one asked: the old entry is not written back");
+  {
+    const real = redis.pipeline.bind(redis);
+    await seed(store);
+    next = "drop-before";
+    await payWithPayPal(store);
+    await age("at", 7 * DAY);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "EVAL" && /paypal-manual-mark/.test(String(commands[0][1]))) {
+        const entry = String(redis.run(["HGET", OPEN, String((redis.run(["HKEYS", OPEN]) as string[])[0])]));
+        redis.run(["DEL", OPEN]);
+        redis.run(["HSET", OPEN, "BATCH1REC", entry]);
+      }
+      return real(commands);
+    }) as typeof redis.pipeline;
+    try {
+      await settlePayPal(store);
+    } finally {
+      redis.pipeline = real;
+    }
+    is("only the batch by its own id, and nothing counted for a manual check", [await fields(), (await counts()).manual ?? 0], [["BATCH1REC"], 0]);
+  }
+
   part("The settling gets the batch back and writing its id fails: the evidence stays, nobody is paid twice (review of Codex G on #2681)");
   {
     await seed(store);

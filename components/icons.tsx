@@ -50,6 +50,7 @@ export type IconName =
   | "clock"
   | "refresh"
   | "gift"
+  | "home"
   | "percent"
   | "sparkle"
   | "phone"
@@ -65,6 +66,7 @@ export type IconName =
   | "video"
   | "plug"
   | "scroll"
+  | "sliders"
   | "type"
   | "repeat"
   | "trash"
@@ -105,6 +107,14 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="M4 9.5 5.5 4h13L20 9.5" />
       <path d="M4 9.5a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0" />
       <path d="M5.5 12.5V20h13v-7.5M10 20v-4.5h4V20" />
+    </>
+  ),
+  home: <path d="M3.5 11 12 4l8.5 7v8.5H15V14H9v5.5H3.5Z" />,
+  sliders: (
+    <>
+      <path d="M4 7h9M18 7h2M4 17h2M11 17h9" />
+      <circle cx="15.5" cy="7" r="2.5" />
+      <circle cx="8.5" cy="17" r="2.5" />
     </>
   ),
   tag: (

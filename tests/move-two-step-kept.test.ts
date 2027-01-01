@@ -153,6 +153,19 @@ const main = async () => {
     is("it stays, the account keeps its own, and that is what is said", [said, await holding(TO), await holding(FROM), ...(await where()).slice(1)], ["/signin?status=move-has-login", own, before, "old"]);
   }
   {
+    // Turned on a moment later still, between the two reads and the copy: the copy is refused.
+    const token = await linkToMove();
+    const mine = await holding(FROM);
+    const own = String(mine).replace(/"s":"[^"]*"/, '"s":"another app"');
+    redis.pipeline = (async (batch: Batch) => {
+      if (COPY(batch)) await real([["SET", recordOf(TO), own]]);
+      return real(batch);
+    }) as typeof redis.pipeline;
+    const said = await press(token);
+    redis.pipeline = real;
+    is("turned on between the reads and the copy: both stay, and nothing moved", [said, await holding(FROM), await holding(TO), ...(await where()).slice(1)], ["/signin?status=move-unread", mine, own, "old"]);
+  }
+  {
     const token = await linkToMove();
     await real([["SET", lockOf(FROM), "somebody else", "EX", 60]]);
     is("a lock that stays taken is not said as that", [await press(token), ...(await where())], ["/signin?status=move-unread", "old", "old"]);

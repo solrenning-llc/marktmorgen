@@ -1134,7 +1134,8 @@ export async function moveTwoStep(from: string, to: string): Promise<void> {
       console.error("settling a move of two-step login failed");
       throw new MoveSplitError();
     });
-    // The old address's record is gone, and only its delete's answer was lost: it moved.
+    // The old address's record is gone, and only its delete's answer was lost: it moved. Also when the move outlived its
+    // lock and the person turned it off in that moment: it stays on, as the two are not told apart.
     if (now !== "away") throw error;
   }
 }

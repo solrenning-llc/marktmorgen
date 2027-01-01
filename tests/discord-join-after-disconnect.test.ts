@@ -60,22 +60,21 @@ async function main(): Promise<void> {
   is("kept", left(), kept);
   is("their check keeps them", [await checkMember(store.sid, USER), left()], ["kept", kept]);
 
-  part("Disconnected while Discord lets them in: said, and nothing of theirs is left");
+  part("Disconnected while Discord lets them in: they are in, as everybody let in before, and nothing of theirs is kept");
   await forgetServer(room, store.sid);
   connect(SERVER);
   meanwhile = () => forgetServer(room, store.sid);
-  is("it says Discord is off", await join(), { ok: false, reason: "off" });
+  is("it says that they are in", (await join()).ok, true);
   is("nothing is left", left(), clean);
 
-  part("Disconnected and connected to another server: the same, to try again");
+  part("Disconnected and connected to another server: the same, and the button lets them into that one");
   connect(SERVER);
   meanwhile = async () => {
     await forgetServer(room, store.sid);
     connect(OTHER);
   };
-  is("it asks to try again", await join(), { ok: false, reason: "failed" });
-  is("nothing is left", left(), clean);
-  is("and trying again works", [await join(), left()], [{ ok: true, serverId: OTHER, added: true, roles: 1 }, kept]);
+  is("nothing is left", [(await join()).ok, left()], [true, clean]);
+  is("pressed again", [await join(), left()], [{ ok: true, serverId: OTHER, added: true, roles: 1 }, kept]);
 
   part("Only a setting of the server changed meanwhile: they stay");
   meanwhile = async () => redis.run(["SET", `nl:dc:srv:${room}`, JSON.stringify({ id: OTHER, name: "Server", at: 1, kick: true })]);

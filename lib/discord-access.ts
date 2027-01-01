@@ -123,10 +123,7 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   // nobody else would forget this one (#4669). Read after the write, so a disconnect still to come finds them; when it
   // does not read, their next check forgets them (checkMember).
   const still = await readServerOrThrow(room).catch(() => server);
-  if (still?.id !== server.id) {
-    await forgetMember(room, store.sid, user.id, email);
-    return { ok: false, reason: still ? "failed" : "off" };
-  }
+  if (still?.id !== server.id) await forgetMember(room, store.sid, user.id, email);
   return { ok: true, serverId: server.id, added: placed === "added", roles: wanted.length };
 }
 

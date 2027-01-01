@@ -136,7 +136,7 @@ retries can run past four weeks, and lib/card-update.ts pays an old open invoice
 member updates the card, with no time limit while the subscription is not over. An invoice made
 before the reading and paid inside it would never be listed, so a month would be called read
 (even a confirmed zero) without it. So the year reading dates every paid invoice by its invoice's
-`created`, as `readRenewals` and the 7/30/90-day columns do: a month's renewals are those whose
+`created` (the 7/30/90-day columns date them by payment since January 2027, #4371): a month's renewals are those whose
 invoice was made in it and paid by the reading's time, and the page says so ("renewals in the
 month their invoice was made"). The list is then in the order of its own date, so its
 `reachedBack` proves the months after it like every other list, the oldest month included, and

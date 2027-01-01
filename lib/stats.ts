@@ -1441,8 +1441,10 @@ function paidAfterCheckout(invoice: Record<string, unknown>): boolean {
 const paidSeconds = (invoice: Record<string, unknown>): number =>
   Number((invoice.status_transitions as { paid_at?: unknown } | null | undefined)?.paid_at) || Number(invoice.created) || 0;
 
-/** How long before a window an invoice paid in it may have been made: Stripe retries a payment for up to two months (https://docs.stripe.com/billing/revenue-recovery/smart-retries). */
+/** How long before a window the invoices paid in it are looked for: Stripe retries a payment for up to two months (https://docs.stripe.com/billing/revenue-recovery/smart-retries). */
 const RENEWAL_RETRY_SECONDS = 62 * 86_400;
+/** Pages of paid invoices read for the 90 days and those 62: as many a day as the 10 that the 90 alone had. */
+const RENEWAL_PAGES = 17;
 
 /** A money amount Stripe gives in whole minor units: a safe integer, zero or more. Anything else is unreadable (null), never zero. */
 function minorUnits(value: unknown): number | null {
@@ -1908,7 +1910,7 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
   const [{ sales: read, partial: readPartial }, renewalRead, refundRead, disputeRead] = await Promise.all([
     readPaidSales(store, sinceBefore, 20),
     store.stripeAccountId
-      ? readRenewals(store, since, now, 10).catch((error) => {
+      ? readRenewals(store, since, now, RENEWAL_PAGES).catch((error) => {
           console.error("reading renewals failed", error);
           return undefined;
         })

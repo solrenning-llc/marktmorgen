@@ -105,7 +105,8 @@ async function closing(pending: number, fresh: number): Promise<{ run: () => Pro
       for (let i = 0; i < flat.length; i += 2) if (flat[i] !== `sub_looked${shared}`) await redis.pipeline([["HSET", paidKey(folder), flat[i], JSON.stringify({ ...JSON.parse(flat[i + 1]), w: day - 1 })]]);
       asked = [];
       read = [];
-      return (await giveBackUnused(store, day)).wait > 0 ? "wait" : "none";
+      const out = await giveBackUnused(store, day);
+      return typeof out === "string" ? out : out.wait > 0 ? "wait" : "none";
     },
     rows: async () => {
       const [flat] = (await redis.pipeline([["HGETALL", paidKey(folder)]])) as [string[] | null];

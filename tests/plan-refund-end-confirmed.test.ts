@@ -32,7 +32,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (url.pathname === "/v1/invoices" && method === "GET") {
     const status = url.searchParams.get("status");
     const all = Object.entries(held).filter(([, now]) => now === status).map(([id]) => ({ id, object: "invoice", status, amount_paid: paid[id] ?? 0, auto_advance: advancing[id] ?? false }));
-    return json({ object: "list", data: all.slice(0, 10), has_more: all.length > 10 });
+    return json({ object: "list", data: all.slice(0, Number(url.searchParams.get("limit"))), has_more: all.length > Number(url.searchParams.get("limit")) });
   }
   const [, id, act] = /^\/v1\/invoices\/(in_\w+)(?:\/(void))?$/.exec(url.pathname) ?? [];
   if (id && method === "DELETE") return json({ error: { message: "You can only delete draft invoices that are not for a subscription." } }, 400);
@@ -72,11 +72,12 @@ async function main(): Promise<void> {
     paid = { [id]: 2_000 };
     is(`${id}: the plan ends, and its void is not asked for`, [(await endPlanNow(store, SUB)) !== null, calls.includes(`void ${id}`), calls.length], [true, false, 2]);
   }
-  part("More unpaid invoices than one page");
+  part("Eleven unpaid invoices");
   whole();
   held = Object.fromEntries(Array.from({ length: 11 }, (_, n) => [`in_M0Many${n + 10}0001`, "uncollectible"]));
-  is("the first ten are voided, and the plan is left for the daily job", [await endPlanNow(store, SUB), calls.length], [null, 10]);
-  is("whose next run voids the last, and ends it", [(await endPlanNow(store, SUB)) !== null, Object.values(held).filter((now) => now !== "void")], [true, []]);
+  paid.in_M0Many100001 = 2_000;
+  is("are all read at once: the ten with nothing paid are voided, and the plan ends", [(await endPlanNow(store, SUB)) !== null, calls.length], [true, 10]);
+  delete paid.in_M0Many100001;
   part("An answer that does not confirm the invoice asked about");
   const cases: [string, string, unknown][] = [
     ["the open one still open", `void ${IDS.open}`, { id: IDS.open, object: "invoice", status: "open" }],

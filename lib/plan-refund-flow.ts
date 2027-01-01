@@ -423,14 +423,14 @@ export async function endPlanNow(store: Store, id: string): Promise<PlanEnding |
     if (!sub || sub.id !== id || !ENDED.includes(String(sub.status))) sub = await subscriptionOf(id);
     if (!sub || !ENDED.includes(String(sub.status))) return null;
     for (const status of PAYABLE_STATUSES) {
-      const listed = await onPlatform("GET", `/invoices?${new URLSearchParams({ subscription: id, status, limit: "10" })}`, undefined, { version: AT });
+      const listed = await onPlatform("GET", `/invoices?${new URLSearchParams({ subscription: id, status, limit: "100" })}`, undefined, { version: AT });
       // An unnamed or differently named reply cannot prove that no invoice remains payable.
       if (ownValue(listed, "object") !== "list") return null;
       // Read exactly (rule 24): a page that is not a list, a row with no id of its own or of another status than the one
       // asked for proves nothing about what is still payable, so the plan is not taken as ended (null; the daily job
       // tries again). readStripePage throws on a page that does not read, caught below as null too.
       const page = readStripePage(listed, (row) => row.status === status && Number.isSafeInteger(row.amount_paid) && (row.amount_paid as number) >= 0, OBJECT_ID);
-      if (page.unreadable > 0) return null;
+      if (page.hasMore || page.unreadable > 0) return null;
       for (const invoice of page.rows) {
         const invoiceId = invoice.id as string;
         // Paid in part: Stripe voids no invoice with money on it, today or on any later run, so asking would keep the
@@ -443,8 +443,6 @@ export async function endPlanNow(store: Store, id: string): Promise<PlanEnding |
         // Done only once Stripe confirms that very invoice (#4689): any other answer leaves the plan for the daily job.
         if (!(await voidPlanInvoice({ id: invoiceId, auto_advance: invoice.auto_advance }, status, "plan-refund-void", AT))) return null;
       }
-      // More than one page: these are done, and the daily job goes on with the rest.
-      if (page.hasMore) return null;
     }
     // Only the subscription this store still names: a plan started since is not this one's to end.
     const fresh = (await storeForId(store.sid)) ?? store;

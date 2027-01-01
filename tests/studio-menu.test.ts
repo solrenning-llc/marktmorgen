@@ -77,7 +77,9 @@ const contrast = (a: string, b: string) => {
 };
 const color = (name: string) => new RegExp(`--sm-${name}: (#[0-9a-f]{6})`).exec(css)?.[1] ?? "#808080";
 const rule = (selector: string, property: string) => {
-  const said = new RegExp(`\\n${selector.replace(/[.[\]]/g, "\\$&")} \\{[^}]*?[\\s;]${property}: ([^;]+);`).exec(css)?.[1] ?? "";
+  const from = css.indexOf(`\n${selector} {`);
+  const body = from === -1 ? "" : css.slice(from, css.indexOf("}", from));
+  const said = new RegExp(`\\s${property}: ([^;]+);`).exec(body)?.[1] ?? "";
   return said.startsWith("var(--sm-") ? color(said.slice(9, -1)) : said || "#808080";
 };
 is("its words keep 7:1 at rest, under the pointer and on the place the person is in", [contrast(rule("[data-studio-menu]", "color"), rule("[data-studio-menu]", "background")), ...[".sm-link:hover", ".sm-link[aria-current]"].map((of) => contrast(rule(of, "color"), rule(of, "background")))].every((ratio) => ratio >= 7), true);

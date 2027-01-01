@@ -119,6 +119,14 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   const at = Math.floor((input.now ?? Date.now()) / 1000);
   // A role no longer held whose take failed stays in `r`, as checkMember keeps it, so the next check takes it back.
   await keepMember(room, store.sid, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
+  // The store may have disconnected the server while the buyer was joining, and forgotten the people it found: then
+  // nobody else would forget this one (#4669). Read after the write, so a disconnect still to come finds them; when it
+  // does not read, their next check forgets them (checkMember).
+  const still = await readServerOrThrow(room).catch(() => server);
+  if (still?.id !== server.id) {
+    await forgetMember(room, store.sid, user.id, email);
+    return { ok: false, reason: still ? "failed" : "off" };
+  }
   return { ok: true, serverId: server.id, added: placed === "added", roles: wanted.length };
 }
 
@@ -149,6 +157,9 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
     // LOW on #4239): read the member again and put them back in line if they are there now, so a later refund is
     // still checked. Only with a server: without one, nobody is checked, and putting them back would loop for ever.
     if (server && (await readMember(room, userId))) await checkSoon(sid, userId);
+    // Somebody kept with no server (a join that ended after a disconnect): nobody else would forget them (#4669).
+    const left = server ? null : await readMember(room, userId);
+    if (left) await forgetMember(room, sid, userId, left.e);
     return "gone";
   }
   const byProduct = await productRolesOrThrow(room);

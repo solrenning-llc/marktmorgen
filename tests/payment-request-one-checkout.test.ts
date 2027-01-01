@@ -2,10 +2,10 @@
  * A payment request is never payable through two checkouts at once (Claude 7, 14 November 2026). Synthetic only: the
  * in-memory Redis and a stand-in for Stripe, through the real lib/payment-requests.ts openRequestCheckout.
  *
- * Its checkout is opened again only after 23 hours (REUSE_SECONDS), but Stripe keeps one open for a day: between the
- * 23rd hour and the 24th a second press opened a second checkout beside the first, never closing it, and a buyer who
+ * Its checkout is opened again only after 21 hours (REUSE_SECONDS), but Stripe keeps one open longer (LINK_OPEN_MS):
+ * between the two a second press opened a second checkout beside the first, never closing it, and a buyer who
  * paid both was charged twice for one request (the second payment recorded nowhere). Now a checkout that Stripe may
- * still hold open is read first, as markPaidOutside does: reused within 23 hours, written down when paid, refused
+ * still hold open is read first, as markPaidOutside does: reused within 21 hours, written down when paid, refused
  * while it is being paid, and closed on Stripe before another opens; if it cannot be closed, nothing opens.
  */
 import { claimHandle, ensureStatsId, ensureStoreId, setStripeAccount, setSubscription, storeForEmail, type Store } from "@/lib/store";
@@ -79,15 +79,15 @@ async function main(): Promise<void> {
   const request = c.ok ? c.request : null!;
   const open = () => [...sessions.values()].filter((s) => s.status === "open").length;
 
-  part("Control: within 23 hours the same checkout is given again");
+  part("Control: within 21 hours the same checkout is given again");
   const first = await openRequestCheckout(store, request.id, "https://marktmorgen.com", now);
   const reused = await openRequestCheckout(store, request.id, "https://marktmorgen.com", now + 3_600_000);
   is("the same page", reused.ok && first.ok ? reused.url === first.url : reused, true);
   is("one checkout payable", open(), 1);
 
-  part("Between the 23rd and the 24th hour: the first is closed before a second opens");
-  const later = await openRequestCheckout(store, request.id, "https://marktmorgen.com", now + 23.5 * 3_600_000);
-  is("a page is given", later.ok, true);
+  part("Past 21 hours, while Stripe still holds it open: the first is closed before a second opens");
+  const later = await openRequestCheckout(store, request.id, "https://marktmorgen.com", now + 21.5 * 3_600_000);
+  is("a page is given, and not the one that is about to close", later.ok && first.ok && later.url !== first.url, true);
   is("only one checkout is payable", open(), 1);
 
   part("A checkout being paid (complete, not yet paid) opens no second one");
@@ -96,7 +96,7 @@ async function main(): Promise<void> {
   const firstSecond = await openRequestCheckout(store, second.id, "https://marktmorgen.com", now);
   const pendingId = [...sessions.keys()].find((k) => (sessions.get(k)!.metadata as Record<string, string>).request === second.id && sessions.get(k)!.status === "open")!;
   sessions.set(pendingId, { ...sessions.get(pendingId)!, status: "complete", payment_status: "unpaid" });
-  const whilePaying = await openRequestCheckout(store, second.id, "https://marktmorgen.com", now + 23.5 * 3_600_000);
+  const whilePaying = await openRequestCheckout(store, second.id, "https://marktmorgen.com", now + 21.5 * 3_600_000);
   is("control: the first opened", firstSecond.ok, true);
   is("refused while it is being paid", whilePaying, { ok: false, reason: "busy" });
 
@@ -112,7 +112,7 @@ async function main(): Promise<void> {
     const sid = [...sessions.keys()].find((k) => (sessions.get(k)!.metadata as Record<string, string>).request === req.id)!;
     sessions.set(sid, reply(sessions.get(sid)!));
     const before = checkouts.length;
-    const again = await openRequestCheckout(store, req.id, "https://marktmorgen.com", now + 23.5 * 3_600_000);
+    const again = await openRequestCheckout(store, req.id, "https://marktmorgen.com", now + 21.5 * 3_600_000);
     is(`control: the first opened (${label})`, opened.ok, true);
     is(`no new checkout is opened (${label})`, checkouts.length, before);
     is(`the answer is an error (${label})`, again.ok ? again : again.reason, "error");

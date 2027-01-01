@@ -1,7 +1,7 @@
 /* The studio's menu (components/studio-menu.tsx, 795 [WB1]). The page makes room for it by the body's padding, so
    nothing of the page is ever under it. Targets are 44 by 44 px or more (WCAG 2.5.5). */
 [data-studio-menu] {
-  --sm-text: #33447f; /* 9.3:1 on --sm-ground, 7:1 or more on --sm-tint */
+  --sm-text: #33447f; /* 8.6:1 on --sm-ground, 7.6:1 on --sm-tint */
   --sm-strong: #12225c;
   --sm-ground: #f5f8ff;
   --sm-tint: #e2eaff;

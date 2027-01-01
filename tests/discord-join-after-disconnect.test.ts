@@ -99,6 +99,42 @@ async function main(): Promise<void> {
   redis.pipeline = real;
   is("the next one forgets them, link and all", [await checkMember(store.sid, USER), left()], ["gone", clean]);
 
+  part("Forgetting them fails: what the page says stays, and their next check forgets them");
+  connect(SERVER);
+  meanwhile = () => forgetServer(room, store.sid);
+  let refusals = 0;
+  redis.pipeline = (async (commands: Command[]) => {
+    if (commands[0][0] === "HDEL" && (refusals += 1)) return [null];
+    return real(commands);
+  }) as typeof redis.pipeline;
+  is("they are in, and still kept", [(await join()).ok, refusals, left()], [true, 1, kept]);
+  is("a check that cannot forget them is not done", [await checkMember(store.sid, USER).then(() => "answered", () => "failed"), left()[0]], ["failed", 1]);
+  redis.pipeline = real;
+  is("the next one is", [await checkMember(store.sid, USER), left()], ["gone", clean]);
+
+  part("Joined again meanwhile, in another tab or after the store connected again: the new row stays");
+  const anew = () => JSON.stringify({ e: EMAIL, n: "anew", p: [productId], r: [ROLE], at: 1, checked: 1 });
+  const rejoin = () => void (redis.run(["HSET", `nl:dc:mem:${room}`, USER, anew()]), redis.run(["SET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`, USER]), connect(OTHER));
+  const held = (wait: (c: Command) => boolean) => {
+    redis.pipeline = (async (commands: Command[]) => {
+      const out = await real(commands);
+      if (commands.some(wait)) {
+        redis.pipeline = real;
+        rejoin();
+      }
+      return out;
+    }) as typeof redis.pipeline;
+  };
+  connect(SERVER);
+  meanwhile = async () => {
+    await forgetServer(room, store.sid);
+    held((c) => String(c[1]).startsWith("-- marktmorgen:order-write"));
+  };
+  is("while the first tab's join looks at the server", [(await join()).ok, redis.run(["HGET", `nl:dc:mem:${room}`, USER]), left()[1]], [true, anew(), USER]);
+  redis.run(["DEL", `nl:dc:srv:${room}`]);
+  held((c) => c[0] === "ZREM");
+  redis.run(["HSET", `nl:dc:mem:${room}`, USER, JSON.stringify({ e: EMAIL, n: "before", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
+  is("while a check that found no server forgets them", [await checkMember(store.sid, USER), redis.run(["HGET", `nl:dc:mem:${room}`, USER]), left()[1]], ["gone", anew(), USER]);
   done();
 }
 

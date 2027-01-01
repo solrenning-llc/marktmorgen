@@ -299,14 +299,19 @@ export type Member = {
  * so nothing takes an unknown read as "nobody", whose roles would never be taken back (sweep A2 finding 4).
  */
 export async function readMember(room: string, userId: string): Promise<Member | null> {
+  return (await readMemberRow(room, userId))?.member ?? null;
+}
+
+/** readMember with the row's text as read, so a write decided from it is made only over that row (keepCheckedMember). */
+export async function readMemberRow(room: string, userId: string): Promise<{ member: Member; raw: string } | null> {
   if (!SNOWFLAKE.test(userId)) return null;
   const raw = oneReply(await redisPipeline([["HGET", membersKey(room), userId]]), "a Discord member record");
   if (raw === null) return null;
   const member = parse<Record<string, unknown>>(raw);
-  if (!member || typeof member !== "object" || Array.isArray(member) || typeof member.e !== "string" || !Array.isArray(member.r) || !member.r.every((r) => typeof r === "string")) {
+  if (typeof raw !== "string" || !member || typeof member !== "object" || Array.isArray(member) || typeof member.e !== "string" || !Array.isArray(member.r) || !member.r.every((r) => typeof r === "string")) {
     throw new UnknownReplyError("a Discord member record");
   }
-  return member as unknown as Member;
+  return { member: member as unknown as Member, raw };
 }
 
 /** Everyone given roles in this store's server, newest first, at most `limit`. */

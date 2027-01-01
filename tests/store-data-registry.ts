@@ -1233,6 +1233,7 @@ export const FAMILIES: Record<string, Family> = {
   "nl:store:handle:@lib/store.ts": { what: "The store's addresses", parts: [capped(21 * KEY, "Its address and up to twenty before it.")] },
   "nl:store:id:@lib/discount-schedule.ts": { what: "Where the store is kept, read exactly so a scheduled code is dropped only for a store confirmed gone", parts: [capped(0, "Read only: counted with lib/store.ts.")] },
   "nl:store:id:@lib/store.ts": { what: "Where the store is kept", parts: [capped(KEY, "One a store.")] },
+  "nl:store:left:@lib/store.ts": company("The first stores that moved away from an address, so no other store starts where their files are (#6025)", "One small set for each address a first store left, named by the address's folder (a hash), with the store's id: 32 bytes and a key a move, written by moveAccount, so at most MOVES_PER_MONTH a month (lib/auth.ts), all stores together. Never an address or a person. A closing store's id is taken out by the walk, as of every list of the company, and an empty set is no key."),
   "nl:store:id:@lib/store-exact.ts": { what: "Where the store is kept, read exactly to tell a store that is gone from one that did not answer", parts: [capped(0, "Read only: counted with lib/store.ts.")] },
   "nl:store:lock:@lib/store.ts": short("The store's lock while one change is written", "studio", 1, 128),
   "nl:store:owner:*@lib/store.ts": company("The pattern the daily job reads every store by", "Not a key: a pattern."),

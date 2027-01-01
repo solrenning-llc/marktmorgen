@@ -185,8 +185,9 @@ async function main(): Promise<void> {
   const recordBytes = num("MOVE_BROKEN_RECORD_BYTES");
   const roomBytes = num("MOVE_ROOM_KEY_BYTES");
   // The broken moves' records are at most MAX_OPEN_BROKEN_MOVES moves' at any time, each with its place (#2271).
-  const kept = MAX_OPEN_BROKEN_MOVES * (2 * recordBytes + num("MOVE_BROKEN_PLACE_BYTES")) * DB_BYTE_MONTH + 2 * (MOVES_PER_MONTH + 2) * roomBytes * DB_BYTE_MONTH;
-  is("the month's records are priced: two broken-move records and a place for every open move, the counts kept into the next month", Math.abs(num("MOVES_MONTH_KEPT") - kept) < 1e-12, true);
+  const kept = MAX_OPEN_BROKEN_MOVES * (2 * recordBytes + num("MOVE_BROKEN_PLACE_BYTES")) * DB_BYTE_MONTH + 2 * (MOVES_PER_MONTH + 2) * roomBytes * DB_BYTE_MONTH
+    + MOVES_PER_MONTH * num("MOVE_LEFT_BYTES") * DB_BYTE_MONTH;
+  is("the month's records are priced: two broken-move records and a place for every open move, the counts kept into the next month, and the address each move left", Math.abs(num("MOVES_MONTH_KEPT") - kept) < 1e-12, true);
   is("the month: MOVES_PER_MONTH taps and what they keep", Math.abs(num("MOVES_MONTH_COST") - (MOVES_PER_MONTH * tapCost + kept)) < 1e-9, true);
   is("the month is a positive dollar figure, never zero", num("MOVES_MONTH_COST") > 0, true);
   is("MOVES_PER_MONTH's line names its priced month", String(registry.NOT_A_COST.MOVES_PER_MONTH ?? "").includes("MOVES_MONTH_COST"), true);

@@ -54,6 +54,7 @@ const more = html.slice(html.indexOf("<details>"));
 is("a phone's bar holds the first four", (bar.match(/<li>/g) ?? []).length, BAR_PLACES);
 is("and More the other three", ["Store", "Insights", "Settings"].every((label) => more.includes(`<span>${label}</span>`)), true);
 const five = renderToStaticMarkup(createElement(StudioMenu, { links: linksOf("editor") }));
+is("the studio's header draws it", /<StudioMenu links=\{menuFor\(/.test(readFileSync("components/studio-header.tsx", "utf8")), true);
 is("five places fit without More", [five.includes("<details>"), five.includes("sm-rest")], [false, false]);
 
 part("The room it takes and its targets");
@@ -68,7 +69,11 @@ const contrast = (a: string, b: string) => {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
 };
-const color = (name: string) => new RegExp(`--sm-${name}: (#[0-9a-f]{6})`).exec(css)?.[1] ?? "#000000";
-is("its words keep 7:1 at rest, under the pointer and on the place the person is in", [contrast(color("text"), color("ground")), contrast(color("strong"), color("tint")), contrast(color("strong"), "#ffc955")].every((ratio) => ratio >= 7), true);
+const color = (name: string) => new RegExp(`--sm-${name}: (#[0-9a-f]{6})`).exec(css)?.[1] ?? "#808080";
+const rule = (selector: string, property: string) => {
+  const said = new RegExp(`\\n${selector.replace(/[.[\]]/g, "\\$&")} \\{[^}]*?[\\s;]${property}: ([^;]+);`).exec(css)?.[1] ?? "";
+  return said.startsWith("var(--sm-") ? color(said.slice(9, -1)) : said || "#808080";
+};
+is("its words keep 7:1 at rest, under the pointer and on the place the person is in", [contrast(rule("[data-studio-menu]", "color"), rule("[data-studio-menu]", "background")), ...[".sm-link:hover", ".sm-link[aria-current]"].map((of) => contrast(rule(of, "color"), rule(of, "background")))].every((ratio) => ratio >= 7), true);
 
 done();

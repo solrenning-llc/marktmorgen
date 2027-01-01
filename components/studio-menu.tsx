@@ -52,7 +52,8 @@ export function StudioMenu({ links }: { links: MenuLink[] }) {
 
   const entry = ({ id, label, icon, href }: MenuLink) => {
     const at = href.indexOf("#");
-    const samePage = at !== -1 && pathname === "/studio";
+    // "#top" is the top of any page, for the browser: the home is one more part of the page already open.
+    const part = pathname !== "/studio" ? null : id === "home" ? "#top" : at === -1 ? null : href.slice(at);
     const props = {
       className: "sm-link",
       "aria-current": id === here ? (id === "home" && pathname === "/studio" ? ("page" as const) : ("true" as const)) : undefined,
@@ -63,7 +64,7 @@ export function StudioMenu({ links }: { links: MenuLink[] }) {
         </>
       ),
     };
-    return samePage ? <a href={href.slice(at)} {...props} /> : <Link href={href} prefetch={false} {...props} />;
+    return part ? <a href={part} {...props} /> : <Link href={href} prefetch={false} {...props} />;
   };
   // A bar of five holds them all: "More" is drawn only when it has two or more places to hold.
   const split = links.length > BAR_PLACES + 1 ? BAR_PLACES : links.length;

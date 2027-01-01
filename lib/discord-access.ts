@@ -16,6 +16,7 @@
  * asked, nothing is taken and the person is checked again later.
  */
 import { holdsProductsOrThrow } from "@/lib/community-access";
+import { normaliseEmail } from "@/lib/auth";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { emailKey, storeKey } from "@/lib/learn";
@@ -124,7 +125,7 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   }
   const at = Math.floor((input.now ?? Date.now()) / 1000);
   // A role no longer held whose take failed stays in `r`, as checkMember keeps it, so the next check takes it back.
-  const row: Member = { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at };
+  const row: Member = { e: normaliseEmail(email), n: user.name, p: held, r: given, at: mine?.at || at, checked: at };
   await keepMember(room, store.sid, user.id, row, input.now);
   // The store may have disconnected the server while the buyer was joining, and forgotten the people it found: then
   // nobody else would forget this one (#4669). Read after the write, so a disconnect still to come finds them. When this

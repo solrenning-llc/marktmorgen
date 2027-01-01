@@ -48,7 +48,8 @@ async function main(): Promise<void> {
     redis.run(["HSET", `nl:dc:prod:${room}`, productId, JSON.stringify([ROLE])]);
     redis.run(["SET", `nl:dc:ok:${room}:${emailKey(EMAIL)}:${productId}`, JSON.stringify({ v: "1", ok: true })]);
   };
-  const join = () => joinServer({ store, email: EMAIL, accessToken: "synthetic-access", user: { id: USER, name: "buyer" } });
+  /** The address as Stripe may give it: not in lower case. */
+  const join = () => joinServer({ store, email: "Late-Join@Example.test", accessToken: "synthetic-access", user: { id: USER, name: "buyer" } });
   /** The buyer's row, the link from their address and their place in the line. */
   const left = () => [redis.run(["HEXISTS", `nl:dc:mem:${room}`, USER]), redis.run(["GET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`]), redis.run(["ZSCORE", "nl:dc:due", due]) !== null];
   const clean = [0, null, false];

@@ -2402,8 +2402,8 @@ export default function PrivacyPage() {
           <p>
             What is kept, and why: a one-way fingerprint of your address, under
             that store, so it never emails you again, no import brings you
-            back, and you can ask us for your deletion there again, which only
-            you can lift by joining its list again yourself;
+            back, and you can ask us for your deletion there again (only you can
+            lift it, by joining that store&apos;s list again yourself);
             a one-way mark of you under that store, so none of its companies
             (the businesses the creator keeps notes on) takes you again, kept
             401 days or until you join its list again yourself;

@@ -838,7 +838,8 @@ export async function refundSeen(statsId: string, order: string): Promise<boolea
 
 /**
  * A paid order's record: null only when Redis answered that there is none. A reply in another envelope, text that
- * is not JSON, or a record that is not this order's throws UnknownReplyError, never "no such order" (CX-123 rule 24).
+ * is not JSON, or a record that is not this order's or whose products inside do not read (insideReads) throws
+ * UnknownReplyError, never "no such order" (CX-123 rule 24).
  */
 export async function readPaid(order: string): Promise<Paid | null> {
   if (!ORDER_ID.test(order) || !isRedisConfigured()) return null;
@@ -846,7 +847,7 @@ export async function readPaid(order: string): Promise<Paid | null> {
   if (!read) throw new UnknownReplyError("a PayPal order's payment");
   if (read[0] === null) return null;
   const record = jsonObject(read[0]);
-  if (!record || record.order !== order || typeof record.store !== "string") throw new UnknownReplyError("a PayPal order's payment");
+  if (!record || record.order !== order || typeof record.store !== "string" || !insideReads(record.b)) throw new UnknownReplyError("a PayPal order's payment");
   return record as unknown as Paid;
 }
 

@@ -183,6 +183,7 @@ async function main(): Promise<void> {
     const paidOnce = JSON.parse(await record(paidKey(offered))) as Record<string, unknown>;
     await redis.pipeline([["SET", paidKey(order), JSON.stringify({ ...paidOnce, order, b: kept })]]);
     is(`${what}, on a paid order: unknown`, await readPaidExact(order), "unknown");
+    is(`${what}, on a paid order whose buyer comes back: nothing is handed over on it`, await captureOrder(await fresh(), order), { ok: false, reason: "unknown" });
   }
 
   part("The records at their heaviest are inside what the registry prices");
@@ -190,13 +191,20 @@ async function main(): Promise<void> {
     const many: string[] = [];
     for (let i = 0; i < MAX_BUNDLE_ITEMS; i += 1) many.push(await product(`Part ${i + 1}`, false));
     await hold(many);
-    const order = await press(`${"e".repeat(64)}@${"d".repeat(185)}.com`, pack);
+    const pressed = await press(`${"e".repeat(64)}@${"d".repeat(185)}.com`, pack);
+    // The same visit with an affiliate's click that could not be read (via_pending, cut at 200 characters by cleanMeta).
+    const { meta } = JSON.parse(await record(`nl:ppsell:o:${pressed}`)) as { meta: Record<string, string> };
+    const again = await openOrder(await fresh(), (await readListing(await fresh(), pack))!, "https://marktmorgen.com", { digitalConsent: TEST_CONSENT, inside: many, meta: { ...meta, via_pending: "p".repeat(300) } });
+    if (!again.ok) throw new Error(`no order: ${again.reason}`);
+    const order = again.order;
+    // What the stand-in's order does not have: a discount ("off" and "sale", or "fair"), and a longer name for the store.
+    const BESIDE = 80;
     const paid = await captureOrder(await fresh(), order);
     is("an order for twenty products", [paid.ok, paid.ok && paid.paid.b?.length], [true, MAX_BUNDLE_ITEMS]);
     for (const [family, key] of [["nl:ppsell:o:", `nl:ppsell:o:${order}`], ["nl:ppsell:paid:", paidKey(order)]] as const) {
       const bytes = Buffer.byteLength(key) + Buffer.byteLength(await record(key));
       const priced = ((FAMILIES[`${family}@lib/paypal-sales.ts`] as { parts: { bytes: number }[] }).parts).map((one) => one.bytes);
-      is(`${family} ${bytes} bytes, priced at ${priced.join(" and ")}`, priced.every((most) => bytes <= most), true);
+      is(`${family} ${bytes} bytes, priced at ${priced.join(" and ")}`, priced.every((most) => bytes + BESIDE <= most), true);
     }
     await hold([a, b]);
   }

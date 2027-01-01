@@ -63,7 +63,7 @@ export type FeedGrant = { s: string; h: string; p: string; e: string };
 
 /**
  * The feed token for this address and product: the one it already has, or a new one. `making` is waited on before a new
- * one, or a grant that is missing, is written: what it throws is thrown, and nothing is written.
+ * one, or a grant that is missing, is written: what it throws is thrown, and no grant is written.
  */
 export async function feedToken(store: Store, productId: string, email: string, making: () => Promise<void> = async () => {}): Promise<string | null> {
   if (!store.statsId || !isRedisConfigured()) return null;

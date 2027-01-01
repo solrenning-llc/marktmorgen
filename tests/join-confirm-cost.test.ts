@@ -12,7 +12,7 @@
  *
  * Left out of the figure is what a sign-up sets off, here as from the other moments that set it off: the data room's
  * charge, the Path lead, an affiliate's lead, the delivery to the creator's webhooks, email platform and ad platforms
- * (the reading of their settings is in the figure), and the tries to start workflows, counted apart below. Of a
+ * (the figure has the reading of the first two's settings), and the tries to start workflows, counted apart below. Of a
  * workflow, only a run that starts, with its first step, is priced (lib/flow-limits.ts RUN_START_COMMANDS): the claim,
  * the day's count of runs, a start refused by that count, and the two commands that find somebody already in it are on
  * no line (#6346).
@@ -190,7 +190,7 @@ async function main(): Promise<void> {
     is(`${language}: the busy notice is there, apart from the others`, [Boolean(busy?.title && busy.body), new Set([busy?.title, expired.title, error.title]).size], [true, 3]);
   }
   is("in English", joinWords("en").notices.busy, { title: "We could not confirm your sign-up just now", body: "Your link works for 7 days from when you signed up. Press it again later." });
-  is("a link already used is told the truth: used, or expired", joinWords("en").notices.expired.title, "This link was used or has expired");
+  is("what is said of a link that does not read is true of one used, ended or cut short", joinWords("en").notices.expired, { title: "This link does not work", body: "A confirmation link works once, for 7 days. If you have not confirmed yet, sign up again from the store's page; it takes a few seconds." });
   is("the page shows the notice its status names", readFileSync("app/[handle]/join/page.tsx", "utf8").includes("const notice = w.notices[status] ?? w.notices.error;"), true);
   const registry = readFileSync("tests/plan-cost-registry.ts", "utf8");
   is("tests/plan-cost-registry.ts names JOIN_CONFIRM_UNITS for lib/store-join.ts", /file: "lib\/store-join\.ts", names: \[[^\]]*"JOIN_CONFIRM_UNITS"/.test(registry), true);

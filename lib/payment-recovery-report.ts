@@ -18,6 +18,7 @@ import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { onAccount } from "@/lib/stripe-account";
 import { ERASING_KEY, erasingField, saleHandles, storeIdCommand, storeRef, type Store } from "@/lib/store";
 import { countKey, monthOf, sentKey } from "@/lib/dunning-keys";
+import { ofThisAccount } from "@/lib/store-reading-rules";
 
 const DAY = 86_400;
 const MAX_PAGES = 10;
@@ -150,9 +151,11 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
     if (!Array.isArray(reply) || reply.length !== 1 || (reply[0] !== null && typeof reply[0] !== "string")) throw unknownReport();
     const cached = reply[0];
     if (typeof cached === "string") {
-      const report: unknown = JSON.parse(cached);
-      if (!reportEvidence(report, store, now)) throw unknownReport();
-      return report;
+      const { account: from, ...report } = (JSON.parse(cached) ?? {}) as { account?: unknown };
+      if (ofThisAccount({ account: from }, store)) {
+        if (!reportEvidence(report, store, now)) throw unknownReport();
+        return report;
+      }
     }
   }
   const invoices: Invoice[] = [];
@@ -216,7 +219,7 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
         ERASING_KEY,
         cacheKey(store),
         await erasingField(storeRef(store)),
-        JSON.stringify(report),
+        JSON.stringify({ ...report, account }),
         CACHE_SECONDS,
       ],
     ]).catch(() => {});

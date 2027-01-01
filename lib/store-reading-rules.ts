@@ -20,3 +20,11 @@ export const READING_FRESH_SECONDS = 600;
 
 /** The rule in plain words, for the help (inbox C4-33 (5)). */
 export const READINGS_RULE_WORDS = `Your numbers are read again when you open your studio, at most once every ${READING_FRESH_SECONDS / 60} minutes and up to ${STORE_READINGS_PER_DAY} times a day (UTC), ${HEAVY_READINGS_PER_DAY} of them with your sales. Between readings your studio shows the last one, with the time it was read, and “Update now” reads them again while the day has a reading left. Once a day's readings are used, your numbers update again at 00:00 UTC; your studio also says when that is on your own clock.`;
+
+/**
+ * Whether figures kept from Stripe are of the account the store is on now (#4694): a store that changes its account
+ * keeps its statsId, and so its kept figures. A copy from before the account was written down says none, and is taken
+ * as it was: the last of them goes in a day.
+ */
+export const ofThisAccount = (kept: { account?: unknown } | null, store: { stripeAccountId?: string | null }): boolean =>
+  kept?.account === undefined || store.stripeAccountId === undefined || kept.account === store.stripeAccountId;

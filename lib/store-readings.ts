@@ -28,7 +28,7 @@
  * when they come back, at 00:00 UTC.
  */
 import { nextUtcMidnight } from "@/lib/local-clock";
-import { HEAVY_READINGS_PER_DAY, READING_FRESH_SECONDS, STORE_READINGS_PER_DAY } from "@/lib/store-reading-rules";
+import { HEAVY_READINGS_PER_DAY, ofThisAccount, READING_FRESH_SECONDS, STORE_READINGS_PER_DAY } from "@/lib/store-reading-rules";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { windowCountBy } from "@/lib/window-count";
 import { UnknownReplyError, countOf, replyList, repliesFor } from "@/lib/redis-reply";
@@ -226,7 +226,7 @@ export type ReadingGuard<T> = {
  * taken as none at all, never shown fresh or stale (review of #3022).
  */
 /** A store as a reading is kept for: a whole one is fenced on its erasure; one given by its statsId alone is not. */
-type ReadingStore = Pick<Store, "statsId"> & Partial<Pick<Store, "email" | "sid" | "extra">>;
+type ReadingStore = Pick<Store, "statsId"> & Partial<Pick<Store, "email" | "sid" | "extra" | "stripeAccountId">>;
 const fenced = (store: ReadingStore): store is Pick<Store, "statsId" | "email" | "sid" | "extra"> =>
   typeof store.email === "string" && typeof store.sid === "string" && typeof store.extra === "boolean";
 
@@ -246,8 +246,8 @@ export async function keptReading<T>(store: ReadingStore, kind: ReadingKind, rea
   try {
     const [raw] = await redisPipeline([["GET", key]]);
     if (typeof raw === "string" && raw) {
-      const parsed = JSON.parse(raw) as { at?: unknown; value?: unknown; unnamed?: unknown };
-      if (typeof parsed.at === "number" && parsed.value !== undefined && (!accept || accept(parsed.value))) kept = { value: parsed.value as T, at: parsed.at, stale: false, ...(parsed.unnamed === true ? { unnamed: true } : {}) };
+      const parsed = JSON.parse(raw) as { at?: unknown; value?: unknown; unnamed?: unknown; account?: unknown };
+      if (typeof parsed.at === "number" && parsed.value !== undefined && ofThisAccount(parsed, store) && (!accept || accept(parsed.value))) kept = { value: parsed.value as T, at: parsed.at, stale: false, ...(parsed.unnamed === true ? { unnamed: true } : {}) };
     }
   } catch {
     kept = null;
@@ -269,7 +269,9 @@ export async function keptReading<T>(store: ReadingStore, kind: ReadingKind, rea
     if (kept) return { ...kept, stale: true, failed: true };
     throw new ReadingFailed();
   }
-  const text = JSON.stringify({ at: now, value });
+  // The visits are ours, not Stripe's: they stay when the account changes.
+  const from = kind === "stats" ? {} : { account: store.stripeAccountId };
+  const text = JSON.stringify({ at: now, value, ...from });
   if (value === null || value === undefined || Buffer.byteLength(text, "utf8") > READING_COPY_MAX_BYTES) return { value, at: now, stale: false };
   const names = guard ? [...new Set(guard.names(value))] : [];
   if (!guard || !names.length) {
@@ -281,7 +283,7 @@ export async function keptReading<T>(store: ReadingStore, kind: ReadingKind, rea
   // is never one an erasure has to undo.
   if (!guard.listId) {
     const unnamed = guard.without(value, new Set(names));
-    await keepCopy(store, key, JSON.stringify({ at: now, value: unnamed, unnamed: true }));
+    await keepCopy(store, key, JSON.stringify({ at: now, value: unnamed, unnamed: true, ...from }));
     return { value: unnamed, at: now, stale: false, unnamed: true };
   }
   // Kept only when nobody it names was deleted meanwhile, checked where it is written (READING_COPY). Someone was:
@@ -453,7 +455,7 @@ export async function forgetReadingsPerson(statsId: string | null): Promise<numb
  * kept (none read yet, or it expired); "unknown" when the database did not answer or the copy is not in its shape,
  * never taken for none (CX-123 rule 24).
  */
-export async function keptMembersCopy(store: Pick<Store, "statsId">): Promise<{ at: number; value: Numbers | null } | null | "unknown"> {
+export async function keptMembersCopy(store: Pick<Store, "statsId"> & Partial<Pick<Store, "stripeAccountId">>): Promise<{ at: number; value: Numbers | null } | null | "unknown"> {
   if (!store.statsId || !isRedisConfigured()) return null;
   let replies: unknown;
   try {
@@ -466,7 +468,8 @@ export async function keptMembersCopy(store: Pick<Store, "statsId">): Promise<{ 
   if (raw === null) return null;
   if (typeof raw !== "string" || !raw) return "unknown";
   try {
-    const parsed = JSON.parse(raw) as { at?: unknown; value?: unknown };
+    const parsed = JSON.parse(raw) as { at?: unknown; value?: unknown; account?: unknown };
+    if (!ofThisAccount(parsed, store)) return null;
     if (typeof parsed.at !== "number" || !Number.isFinite(parsed.at)) return "unknown";
     if (parsed.value === null) return { at: parsed.at, value: null };
     if (!parsed.value || typeof parsed.value !== "object") return "unknown";

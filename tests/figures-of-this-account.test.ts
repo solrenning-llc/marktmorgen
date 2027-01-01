@@ -1,0 +1,84 @@
+import { keptNumbersWithin, membershipNumbers } from "@/lib/membership-numbers";
+import { recoveryReport } from "@/lib/payment-recovery-report";
+import { ofThisAccount } from "@/lib/store-reading-rules";
+import { keptMembers, keptMembersCopy, keptReading, keptSales, keptStats } from "@/lib/store-readings";
+import { claimHandle, clearStripeAccount, ensureStatsId, setStripeAccount, storeForEmail } from "@/lib/store";
+import { store as redis } from "./redis-stub";
+import { done, is, part } from "./check";
+
+// A store that changes its Stripe account keeps its statsId, and so its kept figures (#4694).
+process.env.STRIPE_SECRET_KEY = "sk_test_figures_account_stand_in";
+const NOW = Date.parse("2026-10-13T12:00:00Z");
+const S = Math.floor(NOW / 1000);
+const OWNER = "figures@example.com";
+const A = "acct_TestFiguresA1", B = "acct_TestFiguresB1";
+const sub = {
+  id: "sub_figures1", object: "subscription", status: "active", currency: "usd", start_date: S - 120 * 86_400, customer: "cus_figures1", metadata: { store: "figures", product: "p1" },
+  items: { data: [{ quantity: 1, price: { unit_amount: 4200, recurring: { interval: "month", interval_count: 1 } } }] },
+};
+const paid = { id: "in_figures0001", object: "invoice", currency: "usd", amount_paid: 4200, attempt_count: 2, paid_out_of_band: false, billing_reason: "subscription_cycle", status: "paid", status_transitions: { paid_at: S - 60 }, parent: { subscription_details: { metadata: { store: "figures" } } } };
+let asked: string[] = [];
+globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(String(input));
+  const account = new Headers(init?.headers).get("Stripe-Account") ?? "";
+  asked.push(account);
+  const data = account !== A ? [] : url.pathname.endsWith("/subscriptions") ? [sub] : url.pathname.endsWith("/invoices") ? [paid] : [];
+  return new Response(JSON.stringify({ object: "list", data, has_more: false }), { status: 200 });
+}) as typeof fetch;
+
+const at = async (account: string) => {
+  await setStripeAccount(OWNER, account, true);
+  const store = (await storeForEmail(OWNER))!;
+  asked = [];
+  return store;
+};
+const fresh = async () => {
+  redis.clear();
+  await claimHandle(OWNER, "figures", "Figures", "");
+  await ensureStatsId(OWNER);
+  return at(A);
+};
+
+async function main(): Promise<void> {
+  part("Recurring revenue and recovered payments, kept ten minutes");
+  let store = await fresh();
+  is("read on account A", [(await membershipNumbers(store, false, NOW))?.mrr, (await recoveryReport(store, false, NOW))?.cents], [4200, 4200]);
+  asked = [];
+  const again = [await membershipNumbers(store, false, NOW + 1000), await recoveryReport(store, false, NOW + 1000)];
+  is("on the same account they are the kept ones: Stripe is not asked", [again[0]?.mrr, (again[1] as { cents: number }).cents, asked.length], [4200, 4200, 0]);
+  is("and they do not carry the account to whoever reads them", again.map((each) => Object.hasOwn(each as object, "account")), [false, false]);
+  is("the reading with a bound takes them too", (await keptNumbersWithin(store, 100_000))?.mrr, 4200);
+  store = await at(B);
+  is("on account B the one with a bound has none", await keptNumbersWithin(store, 100_000), null);
+  is("and both are read again, on B", [(await membershipNumbers(store, false, NOW + 2000))?.mrr, (await recoveryReport(store, false, NOW + 2000))?.cents, asked.every((each) => each === B), asked.length > 0], [0, 0, true, true]);
+
+  part("The readings of the day, kept one day");
+  store = await fresh();
+  is("read on account A", [(await keptMembers(store, NOW))?.mrr, (await keptMembersCopy(store) as { value: { mrr: number } }).value.mrr], [4200, 4200]);
+  await keptSales(store, NOW);
+  await keptStats(store, NOW);
+  asked = [];
+  await keptSales(store, NOW + 1000);
+  is("on the same account the sales are the kept ones", asked.length, 0);
+  store = await at(B);
+  is("on account B no copy of the members is kept", await keptMembersCopy(store), null);
+  is("they are read again, on B", [(await keptMembers(store, NOW + 2000))?.mrr, (await keptSales(store, NOW + 2000)).at, asked.every((each) => each === B)], [0, NOW + 2000, true]);
+  is("the visits are the store's own: the kept ones stay", (await keptStats(store, NOW + 2000))?.at, NOW);
+  await clearStripeAccount(OWNER);
+  store = (await storeForEmail(OWNER))!;
+  is("with no account, none of the ones before", await keptMembersCopy(store), null);
+
+  part("With the day's readings used");
+  store = await fresh();
+  await keptReading(store, "earnings", async () => "of A", NOW);
+  store = await at(B);
+  const later = async (n: number): Promise<unknown> => keptReading(store, "earnings", async () => `of B ${n}`, NOW + n * 700_000).then((each) => each?.value, (error: Error) => error.name);
+  const said: unknown[] = [];
+  for (let n = 1; n <= 4; n += 1) said.push(await later(n));
+  is("never the figures of A", said.includes("of A"), false);
+
+  part("A copy from before the account was written down");
+  is("is taken as it was; one of another account, or of none, is not", [ofThisAccount({}, { stripeAccountId: A }), ofThisAccount({ account: A }, { stripeAccountId: A }), ofThisAccount({ account: B }, { stripeAccountId: A }), ofThisAccount({ account: null }, { stripeAccountId: A }), ofThisAccount({ account: A }, { stripeAccountId: null })], [true, true, false, false, false]);
+  done();
+}
+main().catch((error) => { console.error(error); process.exit(1); });

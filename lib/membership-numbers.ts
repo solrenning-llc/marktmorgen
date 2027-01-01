@@ -32,6 +32,7 @@ import { DISCOUNT_KINDS, type DiscountKind, entryOf } from "@/lib/discount-impac
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { repliesFor } from "@/lib/redis-reply";
 import { normaliseEmail } from "@/lib/auth";
+import { ofThisAccount } from "@/lib/store-reading-rules";
 import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { keepUnlessErasedWhileLive } from "@/lib/store-live-copy";
 import { suppressedAmong } from "@/lib/suppression";
@@ -592,7 +593,7 @@ export async function keptNumbersWithin(store: Store, maxBytes: number): Promise
   const kept: unknown = replies ? replies[0] : null;
   if (typeof kept !== "string" || kept === "" || new TextEncoder().encode(kept).length > maxBytes) return null;
   try {
-    return JSON.parse(kept) as Numbers;
+    return ofAccount(kept, store);
   } catch {
     return null;
   }
@@ -601,6 +602,12 @@ export async function keptNumbersWithin(store: Store, maxBytes: number): Promise
 /** The store's membership numbers kept CACHE_SECONDS; a person's erasure deletes it (lib/store-readings.ts, forgetReadingsPerson). */
 export const membershipCacheKey = (statsId: string) => `nl:mnum:${statsId}`;
 const cacheKey = (store: Store) => membershipCacheKey(store.statsId as string);
+
+/** The numbers in a kept copy, or null when they are of another Stripe account; throws when it is not JSON. */
+function ofAccount(text: string, store: Store): Numbers | null {
+  const { account, ...numbers } = JSON.parse(text) as Numbers & { account?: unknown };
+  return ofThisAccount({ account }, store) ? numbers : null;
+}
 
 /** At most this many addresses read in what a member wrote; one with more is left out whole (it cannot be checked). */
 export const COMMENT_ADDRESSES = 2;
@@ -710,7 +717,8 @@ async function readMemberships(
     const [cached] = await redisPipeline([["GET", cacheKey(store)]]);
     if (typeof cached === "string") {
       try {
-        return { numbers: JSON.parse(cached) as Numbers, named: null };
+        const numbers = ofAccount(cached, store);
+        if (numbers) return { numbers, named: null };
       } catch {
         // Read again below.
       }
@@ -787,7 +795,7 @@ async function readMemberships(
     console.error("reading invoices for recurring revenue movements failed", store.handle, error);
   }
   if (isRedisConfigured()) {
-    const text = JSON.stringify(numbers);
+    const text = JSON.stringify({ ...numbers, account: store.stripeAccountId });
     const said = numbers.leaving?.recent?.length || numbers.leaving?.comments.length;
     if (store.listId && said && named.length) {
       // Kept only when nobody the words may name was deleted since they were looked up, in one step with the write;

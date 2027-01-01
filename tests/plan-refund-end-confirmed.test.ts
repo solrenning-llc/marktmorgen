@@ -22,6 +22,8 @@ let advancing: Record<string, boolean> = {};
 let paid: Record<string, number> = {};
 let instead: Record<string, unknown> = {};
 const calls: string[] = [];
+/** The key each call was sent under. */
+const keys = new Map<string, string | null>();
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -29,13 +31,15 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (url.pathname === `/v1/subscriptions/${SUB}`) return json({ id: SUB, object: "subscription", status: "canceled" });
   if (url.pathname === "/v1/invoices" && method === "GET") {
     const status = url.searchParams.get("status");
-    return json({ object: "list", data: Object.entries(held).filter(([, now]) => now === status).map(([id]) => ({ id, object: "invoice", status, amount_paid: paid[id] ?? 0, auto_advance: advancing[id] ?? false })), has_more: false });
+    const all = Object.entries(held).filter(([, now]) => now === status).map(([id]) => ({ id, object: "invoice", status, amount_paid: paid[id] ?? 0, auto_advance: advancing[id] ?? false }));
+    return json({ object: "list", data: all.slice(0, 10), has_more: all.length > 10 });
   }
   const [, id, act] = /^\/v1\/invoices\/(in_\w+)(?:\/(void))?$/.exec(url.pathname) ?? [];
   if (id && method === "DELETE") return json({ error: { message: "You can only delete draft invoices that are not for a subscription." } }, 400);
   if (id && method === "POST") {
     const auto = new URLSearchParams(String(init?.body ?? "")).get("auto_advance");
     const call = `${act ?? "hold"} ${id}`;
+    keys.set(call, new Headers(init?.headers).get("Idempotency-Key"));
     calls.push(`${call}${auto === null ? "" : ` auto_advance=${auto}`}`);
     if (call in instead) return json(instead[call]);
     // Only a finalized invoice with nothing paid on it is voided.
@@ -59,6 +63,7 @@ async function main(): Promise<void> {
   is("ended", (await endPlanNow(store, SUB)) !== null, true);
   is("nothing of it is left payable", [Object.values(held), advancing[IDS.draft]], closed);
   is("and nothing is collected on the way", calls, [`void ${IDS.open}`, `void ${IDS.uncollectible}`, `hold ${IDS.draft} auto_advance=false`]);
+  is("a draft is held under a key that is not its void's, which Stripe would refuse if it is an open invoice the next day", keys.get(`hold ${IDS.draft}`) === `plan-refund-void:${IDS.draft}`, false);
   calls.length = 0;
   is("a draft that already never advances is asked nothing", [(await endPlanNow(store, SUB)) !== null, calls], [true, []]);
   part("An invoice paid in part, which Stripe voids for nobody");
@@ -67,6 +72,11 @@ async function main(): Promise<void> {
     paid = { [id]: 2_000 };
     is(`${id}: the plan ends, and its void is not asked for`, [(await endPlanNow(store, SUB)) !== null, calls.includes(`void ${id}`), calls.length], [true, false, 2]);
   }
+  part("More unpaid invoices than one page");
+  whole();
+  held = Object.fromEntries(Array.from({ length: 11 }, (_, n) => [`in_M0Many${n + 10}0001`, "uncollectible"]));
+  is("the first ten are voided, and the plan is left for the daily job", [await endPlanNow(store, SUB), calls.length], [null, 10]);
+  is("whose next run voids the last, and ends it", [(await endPlanNow(store, SUB)) !== null, Object.values(held).filter((now) => now !== "void")], [true, []]);
   part("An answer that does not confirm the invoice asked about");
   const cases: [string, string, unknown][] = [
     ["the open one still open", `void ${IDS.open}`, { id: IDS.open, object: "invoice", status: "open" }],

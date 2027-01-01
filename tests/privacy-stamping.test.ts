@@ -128,7 +128,7 @@ async function main(): Promise<void> {
   is("the paragraph is there once", [start >= 0, page.indexOf('<p id="stamping">', start + 1)], [true, -1]);
   is("a buyer's download may get the line, with their address, the date and the end of the order number, or of an internal reference when there is no order or the order came through PayPal, a pre-order, a gift or a group buy (review of #5871, N3; issue #5875)", [paragraph.includes("when someone downloads a PDF or EPUB of that product as a buyer, we may add a short line to it."), paragraph.includes("The line has their email address, the date and the end of the order number."), paragraph.includes("Some lines have the end of an internal reference instead: when there is no order, or when the order was paid with PayPal, was a pre-order, a gift or a place in a group buy."), paragraph.includes("When there is no order, it has the end of an internal reference instead.")], [true, true, true, false]);
   is("those four hand over the product the way an import does, so their download's reference is the internal one (issue #5875)", [
-    /await grantImported\(store\.statsId, `paypal:\$\{paid\.order\}`/.test(readFileSync("lib/paypal-sales.ts", "utf8")),
+    /await grantImportedOutcomes\(store\.statsId, `paypal:\$\{paid\.order\}`/.test(readFileSync("lib/paypal-sales.ts", "utf8")),
     /await grantImported\(sid, preorderJob\(/.test(readFileSync("lib/preorders.ts", "utf8")),
     /await grantImported\(gift\.s, `gift:\$\{gift\.id\}`/.test(readFileSync("lib/gifts.ts", "utf8")),
     /await grantImported\(group\.s, groupJob\(group\.id\)/.test(readFileSync("lib/group-buy.ts", "utf8")),

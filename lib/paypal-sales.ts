@@ -53,6 +53,7 @@ import { randomBytes } from "node:crypto";
 import { orderWrite } from "@/lib/order-data";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { releaseLock } from "@/lib/redis-lock";
+import { HASH_SWAP_IF } from "@/lib/redis-take";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { EMAIL_PATTERN } from "@/lib/auth";
 import { addPaidItems, addressHash, grantImportedOutcomes, importedKey } from "@/lib/imported-purchases";
@@ -1976,17 +1977,6 @@ export async function watchPayPal(
       await watchAt(now + 3600, order);
       continue;
     }
-    // Each write confirmed before the order leaves the watch (Codex G on #2791): a reply in another shape keeps the
-    // order watched, looked at again in an hour, and the same write is made again then (both are harmless twice).
-    const leaveWatch = async (write: (string | number)[]): Promise<boolean> => {
-      const wrote = repliesFor(await redisPipeline([write]), 1);
-      if (!wrote || (wrote[0] !== 0 && wrote[0] !== 1)) {
-        await watchAt(now + 3600, order).catch(() => undefined);
-        return false;
-      }
-      await leave();
-      return true;
-    };
     if (kept) {
       // Its course back too (an HSETNX), in case an earlier pass took it away before this payment was seen.
       if (on.restoreStart) {
@@ -1998,7 +1988,13 @@ export async function watchPayPal(
           continue;
         }
       }
-      await leaveWatch(["HSET", importedKey(statsId, paid.email), paid.product, JSON.stringify({ at: kept.at, job: `paypal:${kept.order}`, items: items.length ? items : null })]);
+      // The purchase named for that payment, only over the text read above (#4351): what another payment added to it
+      // meanwhile is not written over, and the order is looked at again in a minute. Confirmed before the order leaves
+      // the watch (Codex G on #2791): an answer in another shape keeps it watched, looked at again in an hour.
+      const named = JSON.stringify({ at: kept.at, job: `paypal:${kept.order}`, items: items.length ? items : null });
+      const wrote = repliesFor(await redisPipeline([["EVAL", HASH_SWAP_IF, 1, importedKey(statsId, paid.email), paid.product, given, named]]), 1)?.[0];
+      if (wrote === 1) await leave();
+      else await watchAt(now + (wrote === 0 ? 60 : 3600), order).catch(() => undefined);
       continue;
     }
     // The course first, then the purchase and the watch (Codex G on #2781; rule 30): a course removal that fails keeps

@@ -309,8 +309,8 @@ async function main(): Promise<void> {
     const otherMode = process.env.G_OTHER ?? "extra";
     let reached = 0;
     redis.pipeline = async (commands: (string | number)[][]) => {
-      // Adapted by Claude 4 to the split boundary (the HSET alone, before the watch is left); assertions unchanged.
-      if(commands.length===1 && commands[0]?.[0]==="HSET" && String(commands[0]?.[1]).startsWith("nl:imp:buy:") && String(commands[0]?.[3]).includes("paypal:")) {
+      // Adapted by Claude 4 to the split boundary (the purchase written alone, before the watch is left); assertions unchanged.
+      if(commands.length===1 && commands[0]?.[0]==="EVAL" && String(commands[0]?.[1]).startsWith("-- marktmorgen:hash-swap-if:") && String(commands[0]?.[3]).startsWith("nl:imp:buy:") && String(commands[0]?.[6]).includes("paypal:")) {
         reached++;
         if(otherMode==="control") return actual(commands);
         return [null]; // reassignment not applied, its reply unknown

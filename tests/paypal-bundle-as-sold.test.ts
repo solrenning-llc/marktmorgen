@@ -167,6 +167,29 @@ async function main(): Promise<void> {
   is("the first is refunded: the second payment keeps what it bought", [(await granted(twice))?.includes(c), await courses(twice)], [true, [b, c]]);
   await refund(second);
   is("the second too: nothing is left", [await granted(twice), await courses(twice)], ["none", []]);
+  // The first is refunded while the second is handed over: what the second adds, right before the first's look writes.
+  const crossed = "crossed@example.com";
+  await hold([a, b]);
+  const early = await buy(crossed, pack, () => hold([a, c]));
+  const late = await buy(crossed, pack, async () => undefined);
+  const named = (items: string[]) => JSON.stringify({ at: early.at, job: `paypal:${early.order}`, items });
+  await redis.pipeline([["HSET", importedKey(statsId, crossed), pack, named([a, b])]]);
+  let between = false;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (!between && commands.some((command) => command.some((value) => String(value).startsWith("{") && String(value).includes(`paypal:${late.order}`)))) {
+      between = true;
+      await plain([["HSET", importedKey(statsId, crossed), pack, named([a, b, c])]]);
+    }
+    return plain(commands);
+  }) as typeof redis.pipeline;
+  await refund(early).finally(() => { redis.pipeline = plain as typeof redis.pipeline; });
+  is("control: it was added between the look's read and its write", between, true);
+  is("what the second payment added is not written over", await granted(crossed), [a, b, c]);
+  const next = Number((await redis.pipeline([["ZSCORE", `nl:ppsell:watch:${statsId}`, early.order]]))[0]) - Date.now() / 1000;
+  is("and the first is looked at again in a minute", next > 0 && next <= 60, true);
+  await refund(early);
+  const jobOf = async () => (JSON.parse(String((await redis.pipeline([["HGET", importedKey(statsId, crossed), pack]]))[0])) as { job: string }).job;
+  is("then the purchase is the second payment's, whole", [await granted(crossed), await jobOf()], [[a, b, c], `paypal:${late.order}`]);
   // A single product bought with PayPal that is a bundle now: the purchase that lists nothing gets what was paid for.
   const grown = "grown@example.com";
   await hold(null);

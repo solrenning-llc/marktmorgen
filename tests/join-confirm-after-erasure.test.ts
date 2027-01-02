@@ -11,6 +11,8 @@
  * Synthetic only (in-memory Redis stand-in, no email sent).
  */
 import { NextRequest } from "next/server";
+import { renderToReadableStream } from "react-dom/server";
+import JoinPage from "@/app/[handle]/join/page";
 import { POST as press } from "@/app/api/store/join/confirm/route";
 import { advance, store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -297,6 +299,12 @@ async function main(): Promise<void> {
     const { busy } = givingWords(code).waitNotices;
     is(`${code}: three different things said`, new Set([expired.title, error.title, busy.title]).size, 3);
   }
+  const shown = async (status: string) => {
+    const page = await renderToReadableStream(await JoinPage({ params: Promise.resolve({ handle: `@${store.handle}` }), searchParams: Promise.resolve({ status }) }), { onError: () => {} });
+    await page.allReady;
+    return /<h1[^>]*>([^<]*)<\/h1>/.exec(await new Response(page).text())?.[1].replace(/&#x27;/g, "'");
+  };
+  is("the page shows each", [await shown("busy"), await shown("expired"), await shown("full")], [givingWords("en").waitNotices.busy.title, joinWords("en").notices.expired.title, joinWords("en").notices.full.title]);
   is("(control) and still is, after every move of the clocks above", lead(), true);
   globalThis.Date = RealDate;
   done();

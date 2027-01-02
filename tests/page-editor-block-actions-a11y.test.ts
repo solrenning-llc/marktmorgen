@@ -102,8 +102,8 @@ is("a picture's Earlier and Later are never turned off under the focus", /(?<![-
 part("The wide layout is drawn from the first paint (no layout shift)");
 const gridAt = editor.indexOf("on a narrow screen the gallery opens where a place is pressed.");
 const grid = editor.slice(gridAt, editor.indexOf("{drafts.length === 0 ? (", gridAt));
-is("the two columns come from the style sheet at 1280 pixels, not from the script", grid.includes('<div className="min-[1280px]:grid min-[1280px]:grid-cols-[minmax(0,1fr)_25.5rem] min-[1280px]:items-start min-[1280px]:gap-5">'), true);
-is("saved sections under the blocks are hidden by the style sheet at 1280 pixels until the script moves them beside", editor.includes('{sideBySide ? null : <div className="min-[1280px]:hidden">{savedSections}</div>}'), true);
+is("the two columns come from the style sheet at 1520 pixels, not from the script", grid.includes('<div className="min-[1520px]:grid min-[1520px]:grid-cols-[minmax(0,1fr)_25.5rem] min-[1520px]:items-start min-[1520px]:gap-5">'), true);
+is("saved sections under the blocks are hidden by the style sheet at 1520 pixels until the script moves them beside", editor.includes('{sideBySide ? null : <div className="min-[1520px]:hidden">{savedSections}</div>}'), true);
 
 part("A move keeps the focus and says where the block went (WCAG 2.4.3, 4.1.3)");
 const moveButtons = row.slice(0, row.indexOf("canDuplicate(block) ?"));

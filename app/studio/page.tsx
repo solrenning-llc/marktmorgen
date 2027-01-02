@@ -1887,6 +1887,11 @@ export default async function StudioPage({
                   );
                 })()}
               </div>
+            ) : may("stats") ? (
+              <section id="numbers" aria-labelledby="numbers-title" className="card mt-8 scroll-mt-32 p-6 sm:p-8">
+                <h2 id="numbers-title" className="text-lg font-semibold tracking-[-0.02em] text-ink">Insights</h2>
+                <p className="mt-2 text-ink-soft">Your numbers could not be shown just now. Open this page again in a few minutes to see them.</p>
+              </section>
             ) : null}
 
             {may("page") ? (
@@ -3686,6 +3691,14 @@ export default async function StudioPage({
                     </form>
                   </>
                 )}
+              </section>
+            ) : may("orders") ? (
+              <section id="sales" aria-labelledby="sales-title" className="card mt-8 scroll-mt-32 p-6 sm:p-8">
+                <h2 id="sales-title" className="text-lg font-semibold tracking-[-0.02em] text-ink">Orders</h2>
+                <p className="mt-2 text-ink-soft">
+                  {"Your recent orders show here once a Stripe account is connected. "}
+                  {may("payments") ? <a href="#stripe" className="link font-semibold">Go to payments</a> : "The store’s owner connects it."}
+                </p>
               </section>
             ) : null}
 

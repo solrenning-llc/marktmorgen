@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { StudioApp } from "@/components/studio-app";
 import { SkipLink } from "@/components/skip-link";
+import "./menu.css";
 
 /**
  * Around every page of the studio: its own web app manifest, so a creator can

@@ -10,7 +10,7 @@
  * 31 pixels and the button opening a row had no width.
  *
  * What is checked, against the real code: one column beside the blocks,
- * the arithmetic that leaves the blocks at least 420 pixels at 1280, the
+ * the arithmetic that leaves the blocks at least 420 pixels at 1520, the
  * switch (two buttons saying which is on, as the editor's other switches),
  * the choice remembered in this browser only with the page as default, and
  * an "Add here" that shows the menu. Not checked here (needs a browser):
@@ -19,7 +19,7 @@
 import { readFileSync } from "node:fs";
 import { done, is, part } from "./check";
 import {
-  EDITOR_WIDTH_AT_1280,
+  EDITOR_WIDTH_AT_1520,
   EDIT_COLUMN_MIN_PX,
   SIDE_COLUMN_PX,
   SIDE_SCROLLBAR_PX,
@@ -43,13 +43,13 @@ is("remembered under a key of its own", SIDE_PANEL_KEY, "mm:page-side-panel");
 part("The room left to the blocks");
 is("the shared column is a phone's width and its scroll bar (25.5rem)", [SIDE_COLUMN_PX, SIDE_COLUMN_PX - SIDE_SCROLLBAR_PX >= 390], [408, true]);
 is("the gap between the two columns (gap-5)", SIDE_GAP_PX, 20);
-is("at 1280 pixels the blocks have 426 pixels, at least 420", [editColumnWidth(EDITOR_WIDTH_AT_1280), editColumnWidth(EDITOR_WIDTH_AT_1280) >= EDIT_COLUMN_MIN_PX], [426, true]);
-is("where the three columns left them 182", EDITOR_WIDTH_AT_1280 - 240 - 392 - 2 * 20, 182);
+is("at 1520 pixels, where the two columns start, the blocks have 426 pixels, at least 420", [editColumnWidth(EDITOR_WIDTH_AT_1520), editColumnWidth(EDITOR_WIDTH_AT_1520) >= EDIT_COLUMN_MIN_PX], [426, true]);
+is("where the three columns left them 182", EDITOR_WIDTH_AT_1520 - 240 - 392 - 2 * 20, 182);
 is("never below nothing", editColumnWidth(100), 0);
 
 const editor = readFileSync("components/page-editor.tsx", "utf8");
 part("The editor: one column beside the blocks");
-is("two columns on a wide screen, the blocks and the shared one", editor.includes('<div className="min-[1280px]:grid min-[1280px]:grid-cols-[minmax(0,1fr)_25.5rem] min-[1280px]:items-start min-[1280px]:gap-5">'), true);
+is("two columns on a wide screen, the blocks and the shared one", editor.includes('<div className="min-[1520px]:grid min-[1520px]:grid-cols-[minmax(0,1fr)_25.5rem] min-[1520px]:items-start min-[1520px]:gap-5">'), true);
 is("no third column of its own for the menu", !editor.includes("_15rem_24.5rem"), true);
 is("the shared column's width is the one counted here", `${SIDE_COLUMN_PX / 16}rem`, "25.5rem");
 is(

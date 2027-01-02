@@ -96,6 +96,30 @@ async function main(): Promise<void> {
   is("and read back", [setup.on.meta, setup.testCode], [true, "TEST777"]);
   is("a token removed is removed, the test code left", [await setServerToken(live, "meta", ""), (await serverSetup(live.statsId)).on.meta, (await serverSetup(live.statsId)).testCode], ["removed", false, "TEST777"]);
 
+  part("The write is not answered, or its answer does not read");
+  const real = redis.pipeline;
+  const answering = async (written: boolean, reply: unknown[] | null) => {
+    await setTestCode(live, "");
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] !== "EVAL") return real.call(redis, commands);
+      if (written) await real.call(redis, commands);
+      if (!reply) throw new Error("synthetic");
+      return reply;
+    }) as typeof redis.pipeline;
+    const said = await threw(setTestCode(live, "TEST888"));
+    redis.pipeline = real;
+    return [said, (await serverSetup(live.statsId)).testCode];
+  };
+  for (const reply of [null, [{}], []]) {
+    is(`${JSON.stringify(reply)}, and it was written: said saved`, await answering(true, reply), ["answered", "TEST888"]);
+    is(`${JSON.stringify(reply)}, and it was not: refused`, await answering(false, reply), ["refused", ""]);
+  }
+
+  part("A change that changes nothing, in a store being erased");
+  await setTestCode(live, "TEST888");
+  await erase(live, "erasing");
+  is("is refused too", await threw(setTestCode(live, "TEST888")), "refused");
+
   part("A store with no stats id has no setup to change");
   is("a token is refused", await threw(setServerToken({ ...live, statsId: null }, "meta", TOKEN)), "refused");
 

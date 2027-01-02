@@ -224,11 +224,14 @@ type SetupStore = Pick<Store, "email" | "sid" | "extra" | "statsId">;
 
 /**
  * Keeps the setup only while the store is live, in one step with the write: a store erased while the studio's change
- * was on its way gets no token of its back (#5195). Any answer but "kept" throws, so nothing is said to be saved.
+ * was on its way gets no token of its back (#5195). A write whose answer was lost or does not read is read back: only
+ * this same setup found there is taken as saved. Anything else throws, so nothing is said to be saved.
  */
 async function keepSetup(store: SetupStore, statsId: string, stored: Stored): Promise<void> {
-  const kept = await keepIfStoreLive(await storeLiveFence(store), configKey(statsId), JSON.stringify(stored));
-  if (kept !== "kept") throw new UnknownReplyError("the server conversions' setup, kept while its store is live");
+  const text = JSON.stringify(stored);
+  const kept = await keepIfStoreLive(await storeLiveFence(store), configKey(statsId), text).catch(() => "unknown" as const);
+  if (kept === "kept") return;
+  if (kept === "gone" || repliesFor(await redisPipeline([["GET", configKey(statsId)]]), 1)?.[0] !== text) throw new UnknownReplyError("the server conversions' setup, kept while its store is live");
 }
 
 /** The store's statsId; one with none has no setup to change. */

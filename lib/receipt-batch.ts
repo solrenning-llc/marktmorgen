@@ -16,7 +16,8 @@
  * answer, a row of it that cannot be read, or more checkouts than the pages
  * read make no file at all. A sale counted and not made (refunded in full,
  * disputed, a figure unknown, Stripe not answering for it, no time left to
- * read it) is named in not-included.txt with its reason. A number that
+ * read it) is named in not-included.txt with its reason, and so is one whose
+ * day of payment cannot be read, which is not counted. A number that
  * cannot be read, or the run reaching its hard stop, makes no file.
  *
  * Its cost is a bounded shape, RECEIPT_BATCH_SHAPE, paid by
@@ -36,6 +37,8 @@ import {
   type Receipt,
   type ReceiptRead,
   type Seller,
+  LAST_SECOND,
+  ownCharge,
   receiptDrawable,
   receiptFrom,
   receiptPdf,
@@ -91,7 +94,8 @@ export type ReceiptBatch =
   | { ok: false; status: number; message: string };
 
 type Candidate = { reference: string; row: Record<string, unknown> };
-type Listed = { ok: true; candidates: Candidate[] } | { ok: false; why: "over"; count: number } | { ok: false; why: "too_many" | "unreadable" | "stripe" };
+/** `undated`: the references of sales whose day of payment cannot be read, so not known to be of the days asked. */
+type Listed = { ok: true; candidates: Candidate[]; undated: string[] } | { ok: false; why: "over"; count: number } | { ok: false; why: "too_many" | "unreadable" | "stripe" };
 
 function field(object: unknown, name: string): unknown {
   return plainObject(object) ? ownField(object, name) : undefined;
@@ -99,11 +103,12 @@ function field(object: unknown, name: string): unknown {
 
 /**
  * Whether a listed checkout is one of the store's one-time paid sales in
- * the days asked; "unreadable" when the row cannot say. A sale whose charge
- * time cannot be read is counted, so its receipt is refused by name and
- * never left out unseen.
+ * the days asked; "unreadable" when the row cannot say. "undated" is a sale
+ * whose charge has no time that reads, or is not known to be its own
+ * payment's: it has no receipt (receiptFrom), so it is named as left out and
+ * takes no place under the cap.
  */
-function saleIn(row: Record<string, unknown>, handles: Set<string>, range: { from: number; to: number }): boolean | "unreadable" {
+function saleIn(row: Record<string, unknown>, handles: Set<string>, range: { from: number; to: number }): boolean | "undated" | "unreadable" {
   const metadata = ownField(row, "metadata");
   const mode = ownField(row, "mode");
   const paid = ownField(row, "payment_status");
@@ -111,14 +116,16 @@ function saleIn(row: Record<string, unknown>, handles: Set<string>, range: { fro
   const store = ownField(metadata, "store");
   if (typeof store !== "string" || !handles.has(store)) return false;
   if (mode !== "payment" || paid !== "paid" || ownField(row, "amount_total") === 0) return false;
-  const at = field(field(ownField(row, "payment_intent"), "latest_charge"), "created");
-  if (typeof at === "number" && Number.isSafeInteger(at)) return at >= range.from && at < range.to;
-  return true;
+  const at = field(ownCharge(ownField(row, "payment_intent")), "created");
+  // A time no charge can have proves no day, so it keeps no sale out either.
+  if (typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= LAST_SECOND) return at >= range.from && at < range.to;
+  return "undated";
 }
 
 /** The store's one-time paid sales in the days asked, counted from at most RECEIPT_LIST_PAGES pages. */
 async function listSales(account: string, handles: Set<string>, range: { from: number; to: number }, clock: BatchClock): Promise<Listed> {
   const candidates: Candidate[] = [];
+  const undated: string[] = [];
   const seen = new Set<string>();
   const base =
     `/checkout/sessions?limit=${RECEIPT_LIST_PAGE_SIZE}&status=complete&created[gte]=${range.from - RECEIPT_LIST_LOOKBACK_SECONDS}` +
@@ -146,9 +153,10 @@ async function listSales(account: string, handles: Set<string>, range: { from: n
       seen.add(row.id);
       const inside = saleIn(row, handles, range);
       if (inside === "unreadable") return { ok: false, why: "unreadable" };
-      if (inside) candidates.push({ reference: row.id, row });
+      if (inside === "undated") undated.push(row.id);
+      else if (inside) candidates.push({ reference: row.id, row });
     }
-    if (!read.hasMore) return candidates.length > RECEIPT_BATCH_MAX ? { ok: false, why: "over", count: candidates.length } : { ok: true, candidates };
+    if (!read.hasMore) return candidates.length > RECEIPT_BATCH_MAX ? { ok: false, why: "over", count: candidates.length } : { ok: true, candidates, undated };
     if (!read.lastId) return { ok: false, why: "unreadable" };
     after = read.lastId;
   }
@@ -188,9 +196,9 @@ export async function receiptBatch(store: Store, account: string, range: Extract
         return { ok: false, status: 503, message: "Stripe did not answer just now, so no file was made. Try again in a moment." };
     }
   }
-  if (listed.candidates.length === 0) return { ok: false, status: 404, message: `There are no one-time paid sales on this store from ${range.label}.` };
+  if (listed.candidates.length + listed.undated.length === 0) return { ok: false, status: 404, message: `There are no one-time paid sales on this store from ${range.label}.` };
 
-  const skipped: { reference: string; why: SkipReason }[] = [];
+  const skipped: { reference: string; why: SkipReason }[] = listed.undated.map((reference) => ({ reference, why: "undated" }));
   const read: Receipt[] = [];
   const sales = listed.candidates;
   for (let i = 0; i < sales.length; i += RECEIPT_BATCH_READS_AT_ONCE) {

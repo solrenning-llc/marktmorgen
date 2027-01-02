@@ -58,7 +58,7 @@ function paidSession(id = REF, over: Record<string, unknown> = {}): Record<strin
       id: "pi_1TestNumber0001",
       object: "payment_intent",
       status: "succeeded",
-      latest_charge: { id: "ch_1TestNumber0001", object: "charge", paid: true, status: "succeeded", amount: 4900, amount_refunded: 0, refunded: false, disputed: false, currency: "usd", created: 1_790_000_000 },
+      latest_charge: { id: "ch_1TestNumber0001", object: "charge", payment_intent: "pi_1TestNumber0001", paid: true, status: "succeeded", amount: 4900, amount_refunded: 0, refunded: false, disputed: false, currency: "usd", created: 1_790_000_000 },
     },
     ...over,
   };

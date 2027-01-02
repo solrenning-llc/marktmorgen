@@ -237,13 +237,13 @@ async function main() {
     is("an unknown reply is refused even once the renewal is written down", refused, true);
     is("and the written day is kept", (await storeForEmail(owner))!.renewalUnpaidSince, recorded);
 
-    // What is still owed (#4419) only decides whether the email names an amount. A balance that does not read, of zero,
-    // or above what was due, changes nothing else: claimed, recorded, told at Stripe and sent, once (reviews of #6145).
+    // What is still owed (#4419) only decides whether the email names an amount. A balance that does not read,
+    // or is above what was due, changes nothing else: claimed, recorded, told at Stripe and sent, once (reviews of #6145).
     const claim = async () => (await redis.pipeline([["GET", "nl:remind:failed:in_RenewalUnpaid01"]]))[0];
     const posts = () => asked.filter((a) => a.startsWith("POST")).length;
-    for (const [label, left] of [["no balance", undefined], ["a null balance", null], ["a balance as text", "44900"], ["a balance with a fraction", 0.5], ["a balance below zero", -1], ["a balance of exactly zero", 0], ["a balance above what was due", 99_999_900], ["one cent above", 44901]] as const) {
+    for (const [label, left, due = 44_900] of [["no balance", undefined], ["a null balance", null], ["a balance as text", "44900"], ["a balance with a fraction", 0.5], ["a balance below zero", -1], ["a balance above what was due", 99_999_900], ["one cent above", 44901], ["a whole balance and no readable amount due", 44_900, null]] as const) {
       await setup();
-      const unpaid = subscription("past_due", {}, { amount_remaining: left });
+      const unpaid = subscription("past_due", {}, { amount_due: due, amount_remaining: left });
       list = [unpaid];
       const first = await sendFailedPlanNotices();
       const store = (await storeForEmail(owner))!;
@@ -259,6 +259,7 @@ async function main() {
     for (const [label, invoice] of [
       ["an invoice already paid", { status: "paid", amount_remaining: 0 }],
       ["another subscription's invoice", { subscription: "sub_NotThisStore01", amount_remaining: 0 }],
+      ["an invoice with nothing left to pay", { amount_remaining: 0 }],
       ["an invoice with nothing billed on it", { amount_due: 0, amount_remaining: 0 }],
       ["an invoice with nothing billed on it and no balance", { amount_due: 0, amount_remaining: undefined }],
     ] as const) {

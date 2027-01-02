@@ -17,7 +17,7 @@ import { recordUnpaidRenewal } from "@/lib/billing-sync";
 import { RENEWAL_KEPT_WORDS, RENEWAL_PAUSED_WORDS, RENEWAL_RESUME_WORDS } from "@/lib/renewal-unpaid-words";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
 import { PLAN_NAMES, PLAN_PRICES, type Cycle, type Tier } from "@/lib/plan";
-import { stillOwed } from "@/lib/dunning-rules";
+import { owes, stillOwed } from "@/lib/dunning-rules";
 
 const DAY = 86_400;
 /** Sent on the first daily run with at most this long left: seven to eight days. */
@@ -180,11 +180,10 @@ export function failedPlan(subscription: Record<string, unknown>): FailedPlan | 
   // Only the subscription's own invoice (#4449): another subscription's or customer's never gives this email its link.
   if (!invoice || typeof invoice !== "object" || !ownLatestInvoice(subscription, invoice as Record<string, unknown>)) return null;
   const invoiceId = typeof invoice.id === "string" && INVOICE_ID.test(invoice.id) ? invoice.id : "";
-  const billed = typeof invoice.amount_due === "number" ? invoice.amount_due : 0;
   const payUrl = typeof invoice.hosted_invoice_url === "string" ? invoice.hosted_invoice_url : "";
   // Only an invoice still open, with money on it, a page to pay it on and an
   // address to write to. Anything else is Stripe's to settle.
-  if (!email || !invoiceId || invoice.status !== "open" || billed <= 0 || !payUrl.startsWith("https://")) return null;
+  if (!email || !invoiceId || invoice.status !== "open" || !owes(invoice) || !payUrl.startsWith("https://")) return null;
   // The first invoice after a trial is the one that ends it, and a store whose
   // first payment failed is not in the grace a renewal has (lib/billing.ts):
   // its checkout has already stopped, and the email must say so.

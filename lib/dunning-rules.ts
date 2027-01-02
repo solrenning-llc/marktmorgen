@@ -54,13 +54,23 @@ export function reminderDue(reminders: ReminderCount, firstAt: number, sent: num
 }
 
 /**
+ * Whether an open invoice has money on it still to pay. By what is left, when it says zero or more than zero; by what
+ * it was for, when what is left does not read.
+ */
+export function owes(invoice: { amount_due?: unknown; amount_remaining?: unknown } | null): boolean {
+  const left = invoice?.amount_remaining;
+  if (Number.isSafeInteger(left) && (left as number) >= 0) return left !== 0;
+  return typeof invoice?.amount_due === "number" && invoice.amount_due > 0;
+}
+
+/**
  * What is still owed on an open invoice, in cents: its `amount_remaining`, which is what Stripe's page to pay on asks
  * for (#4419). Null when it does not say: missing, not a whole number, below one cent, or above the `amount_due` it is
- * what is left of. An email about it then goes without an amount, and Stripe's page shows it.
+ * what is left of, or with none that reads. An email about it then goes without an amount, and Stripe's page shows it.
  */
 export function stillOwed(invoice: { amount_due?: unknown; amount_remaining?: unknown }): number | null {
-  const left = invoice.amount_remaining;
-  return Number.isSafeInteger(left) && (left as number) >= 1 && (left as number) <= Number(invoice.amount_due) ? (left as number) : null;
+  const { amount_due: due, amount_remaining: left } = invoice;
+  return typeof due === "number" && Number.isSafeInteger(left) && (left as number) >= 1 && (left as number) <= due ? (left as number) : null;
 }
 
 /**

@@ -90,6 +90,8 @@ async function main(): Promise<void> {
     ["0005", "currency as a number", { currency: 840 }],
     ["0006", "currency as an empty word", { currency: "" }],
     ["0011", "nothing billed, and no amount_remaining", { amount_due: 0, amount_remaining: undefined }],
+    ["0012", "nothing left to pay", { amount_remaining: 0 }],
+    ["0013", "neither amount", { amount_due: undefined, amount_remaining: undefined }],
   ];
   state.pastDue = odd.map(([n, , invoice]) => failing(n, invoice));
   await run();
@@ -109,7 +111,7 @@ async function main(): Promise<void> {
   is("nothing paid yet: one email, for the whole $100", names("0023"), [[false, true]]);
 
   part("A balance that does not read: the same emails, on the same days, with no amount (second review of #6145)");
-  const balances: [string, string, unknown, boolean][] = [
+  const balances: [string, string, unknown, boolean, Record<string, unknown>?][] = [
     ["0031", "no amount_remaining", undefined, false],
     ["0032", "amount_remaining null", null, false],
     ["0033", "amount_remaining as text", "2900", false],
@@ -119,14 +121,14 @@ async function main(): Promise<void> {
     ["0037", "amount_remaining a cent above amount_due", 2901, false],
     ["0038", "the whole amount", 2900, true],
     ["0039", "one cent", 1, true],
-    ["0040", "exactly zero", 0, false],
+    ["0040", "the whole amount, with no amount_due", 2900, false, { amount_due: undefined }],
   ];
   const realNow = Date.now;
   for (const [language, label] of [["en", "Amount still owed"], ["fr", "Montant restant"]] as const) {
     await setDunning(OWNER, { reminders: 3, cardNotice: true });
     await setLanguage(OWNER, language);
     const n = (of: string) => `${language === "en" ? "1" : "2"}${of.slice(1)}`;
-    state.pastDue = balances.map(([of, , left]) => failing(n(of), { amount_remaining: left }));
+    state.pastDue = balances.map(([of, , left, , more]) => failing(n(of), { amount_remaining: left, ...more }));
     const days: Record<string, number[]> = {};
     try {
       for (let day = 0; day < 9; day += 1) {

@@ -109,8 +109,16 @@ async function main() {
     // Paid in part (#4419): Stripe's page asks for what is left, and so does the email.
     is("its amount is what is still owed, not the whole invoice", failedPlan(sub("sub_part000001", {}, { amount_paid: 1000, amount_remaining: 1900 }))?.amountCents, 1900);
     is("from one cent to the whole invoice", [1, 2900].map((left) => failedPlan(sub("sub_part000002", {}, { amount_remaining: left }))?.amountCents), [1, 2900]);
-    is("a balance that is not a whole number, is zero or less, or is above what was due: still found, with no amount",
-      [undefined, null, "1900", 19.5, 0, -1, 2901, 99_999_900].map((left) => failedPlan(sub("sub_part000003", {}, { amount_remaining: left }))?.amountCents), [null, null, null, null, null, null, null, null]);
+    for (const left of [undefined, null, "1900", 19.5, -1, 2901, 99_999_900]) {
+      const found = failedPlan(sub("sub_part000003", {}, { amount_remaining: left }));
+      is(`a balance of ${left}: still found, with no amount`, [found?.invoice, found?.amountCents], ["in_part000003inv", null]);
+    }
+    is("nothing left to pay: not found", failedPlan(sub("sub_part000005", {}, { amount_remaining: 0 })), null);
+    for (const due of [undefined, null, "2900", 0]) {
+      const found = failedPlan(sub("sub_part000006", {}, { amount_due: due, amount_remaining: 1900 }));
+      is(`$19 left of ${due}: found, with no amount`, [found?.invoice, found?.amountCents], ["in_part000006inv", null]);
+    }
+    is("neither figure reads: not found", failedPlan(sub("sub_part000007", {}, { amount_due: undefined, amount_remaining: undefined })), null);
     is("not one with no page to pay on", failedPlan(sub("sub_nopage0001", {}, { hosted_invoice_url: null })), null);
     is("not one with no address", failedPlan(sub("sub_noaddr0001", { customer: { email: "" } })), null);
     is("not a subscription that is not past due", failedPlan(sub("sub_active0001", { status: "active" })), null);

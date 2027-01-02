@@ -53,7 +53,7 @@ import { type Store, saleHandles, storesAfter } from "@/lib/store";
 import { sellsMemberships } from "@/lib/membership-manage";
 import { LANGUAGES, type LanguageCode, parseLanguage } from "@/lib/store-language";
 import { membershipWords } from "@/lib/buyer-words/membership";
-import { CARD_NOTICE_DAYS, cardNoticeDue, reminderDue, stillOwed } from "@/lib/dunning-rules";
+import { CARD_NOTICE_DAYS, cardNoticeDue, owes, reminderDue, stillOwed } from "@/lib/dunning-rules";
 import { cardLink, finishCardUpdate, openKey, waitingCardPage } from "@/lib/card-update";
 import { countSent, sentKey } from "@/lib/dunning-keys";
 
@@ -230,12 +230,11 @@ async function remindFailed(store: Store, deadline: number): Promise<number> {
     const invoice = sub.latest_invoice && typeof sub.latest_invoice === "object" ? sub.latest_invoice : null;
     const invoiceId = typeof invoice?.id === "string" && INVOICE_PATTERN.test(invoice.id) ? invoice.id : "";
     const payUrl = typeof invoice?.hosted_invoice_url === "string" ? invoice.hosted_invoice_url : "";
-    const billed = typeof invoice?.amount_due === "number" ? invoice.amount_due : 0;
     const customer = sub.customer && typeof sub.customer === "object" ? sub.customer : null;
     const to = typeof customer?.email === "string" ? customer.email.trim() : "";
     // Only an invoice still open, with money on it, a page to pay it on and an
     // address to write to. Anything else is Stripe's to settle, not ours.
-    if (!subId || !invoiceId || invoice?.status !== "open" || billed <= 0 || !payUrl.startsWith("https://") || !to) continue;
+    if (!subId || !invoiceId || invoice?.status !== "open" || !owes(invoice) || !payUrl.startsWith("https://") || !to) continue;
     // A partial invoice is unknown (CX-123 rule 24, as cameBack reads its rows): when Stripe tries the card again is a
     // time, or null for never, and the money is in the currency Stripe names. Missing or of another shape, the email
     // would guess both ("won't be tried again", the store's currency): nothing is claimed, changed or sent on it.

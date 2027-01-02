@@ -51,10 +51,6 @@ export async function POST(request: NextRequest) {
       const done = PLAN_BREAKS_ENABLED ? await undoPause(store) : "none";
       if (done !== "none") return away(origin, studio(done === "kept" ? "billing=resumed" : "billing=ended"));
     }
-    // Leaving outright: a break that was set has nothing left to start again. It goes first: when its removal is not
-    // confirmed (a throw), nothing is asked of Stripe and the creator is told to try again, never that the plan is
-    // canceled while a break is still there to start it and charge them (#4659).
-    if (intent === "cancel") await dropPause(store);
     const state = await setCancelAtPeriodEnd(store.subscriptionId, intent === "cancel");
     // The first payment after the trial failed: the plan is over here, but the
     // subscription is still past_due with its invoice open, and setting it to
@@ -70,6 +66,9 @@ export async function POST(request: NextRequest) {
         return away(origin, studio("billing=cancel-error"));
       }
     }
+    // Leaving outright: a break that was set has nothing left to start again.
+    // Not confirmed gone (a throw), the creator is told to try again, never that the plan is canceled (#4659).
+    if (intent === "cancel") await dropPause(store);
     if (state.state !== "active") {
       // Stripe has ended it; a store record not written (null) still holds the
       // plan, so the creator is not told it ended. A throw lands in the catch.
@@ -84,6 +83,8 @@ export async function POST(request: NextRequest) {
     if (error instanceof BillingError && (error.status === 400 || error.status === 404)) {
       const now = await readSubscription(store.subscriptionId);
       if (now.state === "inactive") {
+        // Over already, maybe since a try that left its break behind: the break goes here too.
+        if (intent === "cancel" && !(await dropPause(store).then(() => true, () => false))) return away(origin, studio("billing=cancel-error"));
         const written = await setSubscription(ref, { active: false }).catch((failure) => {
           console.error("recording the ended subscription failed", failure);
           return null;

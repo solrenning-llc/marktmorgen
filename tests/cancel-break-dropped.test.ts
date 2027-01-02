@@ -1,8 +1,8 @@
 /**
  * A plan canceled for good while a break was set on it. When the break's removal was not confirmed, the route said
  * that the plan was canceled all the same, and at the end of the break the daily job started it again and charged the
- * creator (#4659). The break goes first now, and with no exact confirmation Stripe is asked nothing and the creator is
- * told to try again.
+ * creator (#4659). Now the
+ * creator is told to try again, and the next press removes it, also when the plan is over by then.
  *
  * The real route and the real job, with a stand-in for Stripe and the in-memory Redis. Synthetic only.
  */
@@ -18,7 +18,7 @@ import { store as redis } from "./redis-stub";
 process.env.STRIPE_SECRET_KEY = "sk_test_cancel_break_only";
 const ID = "sub_CancelBreak01", CUSTOMER = "cus_CancelBreak01", OWNER = "cancel-break@example.com";
 const DAY = 86_400, now = Math.floor(Date.now() / 1000), from = now + 10 * DAY, until = now + 40 * DAY;
-let asked: string[] = [];
+let asked: string[] = [], over = false;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input)), method = init?.method ?? "GET";
   if (url.hostname !== "api.stripe.com") return new Response("{}", { status: 404 });
@@ -26,9 +26,10 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (url.pathname.startsWith("/v1/prices")) {
     return Response.json({ object: "list", has_more: false, data: [{ id: "price_CancelBreak01", lookup_key: url.searchParams.get("lookup_keys[]") ?? url.searchParams.get("lookup_keys[0]"), active: true, currency: "usd", unit_amount: PLAN_PRICES.creator.month, recurring: { interval: "month", interval_count: 1 } }] });
   }
+  if (over && method === "POST" && url.pathname.endsWith(ID)) return Response.json({ error: { code: "resource_missing", message: "No such subscription" } }, { status: 404 });
   // Active, and set to stop at the end of its month, as the break left it.
   return Response.json({
-    id: ID, object: "subscription", status: "active", customer: CUSTOMER, trial_end: null, cancel_at_period_end: true, cancel_at: null, metadata: { store: "cancelbreak" },
+    id: ID, object: "subscription", status: over ? "canceled" : "active", customer: CUSTOMER, trial_end: null, cancel_at_period_end: true, cancel_at: null, metadata: { store: "cancelbreak" },
     items: { object: "list", data: [{ current_period_start: from - 30 * DAY, current_period_end: from, price: { unit_amount: 6900, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] },
   });
 }) as typeof fetch;
@@ -67,16 +68,26 @@ async function main(): Promise<void> {
     ["the removal throws", async () => { throw new Error("synthetic"); }],
     ["the removal is made and its answer lost", async (list) => { await real(list); return []; }],
     ["an answer that is not two counts", async () => ["OK", null]],
+    ["a count that one key cannot have", async () => [2, 0]],
     ["one of the two is not confirmed", async (list) => [(await real([list[0]]))[0], null]],
   ];
   for (const [what, fault] of faults) {
     await withBreak();
     redis.pipeline = (async (list: (string | number)[][]) => (removal(list) ? fault(list) : real(list))) as typeof redis.pipeline;
-    is(`${what}: not said to be canceled, and Stripe is asked nothing`, await cancel(), ["cancel-error", []]);
+    is(`${what}: Stripe is asked to stop the plan, and it is not said to be canceled`, await cancel(), ["cancel-error", [`POST subscriptions/${ID}`]]);
     redis.pipeline = real;
     is("pressed again: canceled at the end of the month", await cancel(), ["canceling", [`POST subscriptions/${ID}`]]);
     is("nothing of the break is left", await left(), [0, null]);
     is("and the plan never starts again", await afterBreak(), []);
+
+    await withBreak();
+    over = true;
+    redis.pipeline = (async (list: (string | number)[][]) => (removal(list) ? fault(list) : real(list))) as typeof redis.pipeline;
+    is("the same with the plan over by then: not said to have ended", (await cancel())[0], "cancel-error");
+    redis.pipeline = real;
+    is("pressed again: ended, and nothing of the break is left", [(await cancel())[0], await left()], ["ended", [0, null]]);
+    is("and the plan never starts again", await afterBreak(), []);
+    over = false;
   }
 
   part("With no break set, a cancellation is as before");

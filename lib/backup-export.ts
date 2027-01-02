@@ -28,6 +28,7 @@
  * which stops the restore there.
  */
 import { redisPipeline, redisPipelineBase64 } from "@/lib/redis";
+import { COMMERCIAL_TERMS_LEDGER, readKeptTerms, type KeptTerms } from "@/lib/commercial-terms-digest";
 import { restoreRows, type BackupRow, type BackupSnapshot } from "@/lib/backup-codec";
 
 /** Every key of ours starts with it (lib/data-families.ts). */
@@ -129,15 +130,21 @@ export type RestoreTarget = {
   exists: (keys: string[]) => Promise<number[]>;
   /** true when written; "skipped" for a key whose end passed while the restore ran (nothing written); false on any failure. */
   restore: (key: string, expiresAt: number | null, dump: string) => Promise<boolean | "skipped">;
+  /** One read command's answer from the restored database; it throws when the database gives none. */
+  read: (command: string[]) => Promise<unknown>;
 };
 
-export type RestoreResult = { ok: true; keys: number; skipped?: number } | { ok: false; reason: "exists" | "failed"; keys: number };
+export type RestoreResult = { ok: true; keys: number; skipped?: number } | { ok: false; reason: "exists" | "failed"; keys: number } | (Extract<KeptTerms, { ok: false }> & { keys: number });
 
 /**
  * A snapshot written into an empty database: every row still alive at `now` (lib/backup-codec.ts, restoreRows),
  * each with its own end. Refused before writing anything when the target has any of the keys (`keys`: how many).
  * A write that fails stops it (`keys`: how many were written before it); a target that cannot say which keys are
  * there is a failure; a key whose end passed meanwhile is counted apart (`skipped`), never as written.
+ * When the contract ledger is among the rows, the commercial terms it keeps are read back from the target and each
+ * digest recomputed, after the rows were written. A text missing, or one a contract cites that is not kept (`terms_unknown`),
+ * or a text changed (`terms_digest_mismatch`) is a failure, with the digest where one text or one contract's is what fails, never the text;
+ * a read with no usable answer, or that does not end, is another one (`terms_unread`).
  */
 export async function restoreSnapshot(snapshot: BackupSnapshot, target: RestoreTarget, now: number): Promise<RestoreResult> {
   const rows = restoreRows(snapshot, now);
@@ -158,6 +165,10 @@ export async function restoreSnapshot(snapshot: BackupSnapshot, target: RestoreT
     if (done === "skipped") skipped += 1;
     else if (!done) return { ok: false, reason: "failed", keys: written };
     else written += 1;
+  }
+  if (rows.some((row) => row.key === COMMERCIAL_TERMS_LEDGER)) {
+    const terms = await readKeptTerms(target.read).catch((): KeptTerms => ({ ok: false, reason: "terms_unread" }));
+    if (!terms.ok) return { ...terms, keys: written };
   }
   return skipped ? { ok: true, keys: written, skipped } : { ok: true, keys: written };
 }

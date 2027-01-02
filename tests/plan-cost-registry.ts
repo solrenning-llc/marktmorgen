@@ -2061,6 +2061,12 @@ export const DAY_WINDOWS = 32;
  * Two possible store-limit identities are covered: handle before statsId, then the immutable statsId.
  * The inbox writer's two additional calls and bounded bytes are in UNIT_COST.inbox above. */
 export const CONTACT_LIVE_MONTH = 2 * CONTACTS_PER_DAY * DAY_WINDOWS * request("light", CONTACT_LIVE_COMMANDS, INBOX_LIVE_BYTES);
+/** What the contract ledger costs and no line carries yet, never zero: while any is, no contract may be admitted (tests/plan-cost-registry.test.ts). */
+export const CONTRACT_LEDGER_COST_UNKNOWNS: readonly string[] = [
+  "Keeping it, with no expiry: every version of the commercial terms (COMMERCIAL_TERMS_VERSIONS_MOST of COMMERCIAL_TERMS_MAX_BYTES) and every contract (CONTRACTS_A_LEDGER_MOST of CONTRACT_BYTES_MOST, lib/commercial-terms-digest.ts), its copy in each daily backup, and the ledgers that follow it (#6337).",
+  "The text of the terms that each admission sends, twice its bytes at the most inside JSON.",
+  "Reading it whole after a restore (readKeptTerms, lib/commercial-terms-digest.ts), a page of about 500 fields at a time.",
+];
 
 
 /**

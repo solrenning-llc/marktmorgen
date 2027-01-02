@@ -96,12 +96,84 @@ export function expandCommercialReview(review: CommercialMarginReview, text: unk
 }
 
 /**
- * Step 2 of OWNER-20261121-0000-COMMERCIAL-TERMS-STORAGE: each version of the terms stored once in Redis, by its
- * SHA-256, with no expiry, the first time a contract that cites it is admitted. It does not exist yet, so no contract
- * may be admitted: assertContractAdmissionAllowed refuses a contract funding policy in force until this is true, and
- * the PR that builds the store is the only one that may set it.
+ * Step 2 of OWNER-20261121-0000-COMMERCIAL-TERMS-STORAGE: each version of the terms is kept once, by its digest and with
+ * no expiry, in the company's contract ledger. The script that admits a contract (lib/contract-funding.ts,
+ * RESERVE_CONTRACT) writes the text in the same step as the first contract that cites it, and with each contract the digest it cites,
+ * so a refused admission writes nothing and a contract is not admitted without its terms. The ledger is one key: a backup copies both together.
  */
-export const COMMERCIAL_TERMS_STORED = false;
+export const COMMERCIAL_TERMS_STORED = true;
+export const COMMERCIAL_TERMS_LEDGER = 'nl:contract-reserve:v1';
+/** The largest terms text a contract may cite. Version 29 has 18,311 bytes. */
+export const COMMERCIAL_TERMS_MAX_BYTES = 64 * 1024;
+/** The most versions the ledger keeps: at most 4 MB of texts, under half of what a backup copies of one key
+ * (BACKUP_KEY_MAX_BYTES, lib/backup-codec.ts). A contract that would bring one more is refused. */
+export const COMMERCIAL_TERMS_VERSIONS_MOST = 64;
+/**
+ * The most contracts one ledger admits, so that it always fits in a backup with every version of the terms: the script
+ * counts them and refuses one more. CONTRACT_BYTES_MOST is over the most that one contract ever keeps there, names included:
+ * its receipt (1,024 and the contract it follows), its digest, its pending and active pointers and proof (256), a restart's
+ * intent (4,096), owner, checkpoint (384) and publication (1,536), and twelve months of resources (140 each), each held
+ * by the code or the script that writes it. What follows a full ledger is the succession's (#6337), not built.
+ */
+export const CONTRACTS_A_LEDGER_MOST = 500;
+export const CONTRACT_BYTES_MOST = 11_000;
+
+export type KeptTerms = { ok: true; texts: Map<string, string> } | { ok: false; reason: 'terms_unread' | Extract<TermsRead, { ok: false }>['reason']; digest?: string };
+
+/** The most that one reading of the ledger takes, pages and characters. HSCAN may give a field twice, so the second is twice
+ * what a backup holds of one key (BACKUP_KEY_MAX_BYTES, lib/backup-codec.ts). */
+export const LEDGER_PAGES_MOST = 1_000;
+export const LEDGER_LENGTH_MOST = 20_000_000;
+
+/** The ledger's fields, a page at a time; null when a page has no usable answer, or the walk comes round again or passes either limit. */
+async function ledgerFields(read: (command: string[]) => Promise<unknown>): Promise<Map<string, string> | null> {
+  const fields = new Map<string, string>(), seen = new Set<string>();
+  let left = LEDGER_LENGTH_MOST;
+  for (let cursor = '0'; !seen.has(cursor) && seen.size < LEDGER_PAGES_MOST; ) {
+    seen.add(cursor);
+    const page = await read(['HSCAN', COMMERCIAL_TERMS_LEDGER, cursor, 'COUNT', '500']);
+    if (!Array.isArray(page) || page.length !== 2 || !/^\d+$/.test(String(page[0]))) return null;
+    const pairs: unknown = page[1];
+    if (!Array.isArray(pairs) || pairs.length % 2 || pairs.some((item) => typeof item !== 'string')) return null;
+    left -= pairs.join('').length;
+    if (left < 0) return null;
+    for (let i = 0; i < pairs.length; i += 2) fields.set(pairs[i], pairs[i + 1]);
+    if (String(page[0]) === '0') return fields;
+    cursor = String(page[0]);
+  }
+  return null;
+}
+
+/** Every version of the terms the ledger keeps, each digest recomputed from its text; refused whole, with the reason
+ * and the digest, when one is missing, is not in the list or does not match, or when a contract cites none or one that is not kept.
+ * `read` sends one command to the database that holds the ledger. */
+export async function readKeptTerms(read: (command: string[]) => Promise<unknown>): Promise<KeptTerms> {
+  const fields = await ledgerFields(read);
+  if (!fields) return { ok: false, reason: 'terms_unread' };
+  const named = (prefix: string) => [...fields.keys()].filter((name) => name.startsWith(prefix)).map((name) => name.slice(prefix.length));
+  const listed = fields.get('terms'), reserved = fields.get('reserved');
+  // A ledger starts with the carried money already in 'reserved'. Each contract adds more and nothing gives it back, so
+  // the two are equal only while the ledger has admitted no contract: only then may it list no terms.
+  const none = reserved !== undefined && /^(0|[1-9]\d*)$/.test(reserved) && reserved === fields.get('carried');
+  if (listed === undefined && !none) return { ok: false, reason: 'terms_unknown' };
+  // Each name with the space after it: one cut short is not a list.
+  if (listed !== undefined && !/^(\S+ )+$/.test(listed)) return { ok: false, reason: 'terms_digest_invalid' };
+  const texts = new Map<string, string>();
+  for (const digest of listed?.trimEnd().split(' ') ?? []) {
+    const terms = termsTextFor(digest, fields.get(`terms:${digest}`));
+    // A listed name that is not a digest is not repeated: only a digest ever leaves here with the reason.
+    if (!terms.ok) return isCommercialTermsDigest(digest) ? { ...terms, digest } : terms;
+    texts.set(digest, terms.text);
+  }
+  // A text the list does not name: the admission script would refuse every contract that cites it.
+  const apart = named('terms:').find((digest) => !texts.has(digest));
+  if (apart !== undefined) return { ok: false, reason: 'terms_unknown', ...(isCommercialTermsDigest(apart) ? { digest: apart } : {}) };
+  for (const grant of new Set([...named('grant:'), ...named('cites:')])) {
+    const cited = fields.get(`cites:${grant}`);
+    if (cited === undefined || !texts.has(cited)) return { ok: false, reason: 'terms_unknown', ...(isCommercialTermsDigest(cited) ? { digest: cited } : {}) };
+  }
+  return { ok: true, texts };
+}
 
 /** Throws when a contract funding policy is in force while the terms it would cite cannot be stored. Called where the
  * policy in force is defined (lib/contract-funding-rules.ts), so the code refuses to load with one. */

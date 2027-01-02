@@ -57,6 +57,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
         db.delete(key);
         return { result: 1 };
       }
+      if (name === "HSCAN") return { result: ["0", ["f", "a"]] };
       return { error: "ERR unknown" };
     }));
   }
@@ -146,6 +147,10 @@ async function main(): Promise<void> {
   answer = { status: 200, body: [{ result: 0 }] };
   is("an answer of the wrong length is a failure", await target.exists(["a", "b"]).then(() => "answered", () => "failed"), "failed");
   answer = null;
+
+  part("One read from the restored database: its answer, or a failure, never an error taken as an answer");
+  is("the command's own answer", await target.read(["HSCAN", "nl:a", "0"]), ["0", ["f", "a"]]);
+  is("an error answer is a failure", await target.read(["HGETNONE", "nl:a"]).then(() => "answered", () => "failed"), "failed");
 
   part("A whole snapshot, through restoreSnapshot, into an empty database");
   db.clear();

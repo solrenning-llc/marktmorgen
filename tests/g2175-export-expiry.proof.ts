@@ -43,6 +43,7 @@ async function verified(made: ExportResult): Promise<{ count: number; present: b
   await restoreSnapshot(opened, {
     exists: async (keys) => keys.map((name) => Number(fresh.run(["EXISTS", name]))),
     restore: async (name, expiresAt, dump) => fresh.run(["RESTORE", name, expiresAt ?? 0, Buffer.from(dump, "base64").toString("utf8"), ...(expiresAt === null ? [] : ["ABSTTL"])]) === "OK",
+    read: async (command) => fresh.run(command),
   }, T0);
   return { count: proof.keys, present: opened.rows.some((row) => row.key === target), source: redis.run(["GET", target]), restored: fresh.run(["GET", target]) };
 }

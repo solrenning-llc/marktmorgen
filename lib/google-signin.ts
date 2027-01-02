@@ -200,7 +200,13 @@ export type GoogleSignInResult =
  */
 export async function finishGoogleSignIn(state: string, browserState: string, code: string, declined: boolean): Promise<GoogleSignInResult> {
   if (!googleSignInOffered() || !STATE.test(state) || state !== browserState) return { ok: false, reason: "expired" };
-  const raw = await takeGoogleState(state);
+  let raw: string | null;
+  try {
+    raw = await takeGoogleState(state);
+  } catch {
+    console.error("reading Google's sign-in state failed");
+    return { ok: false, reason: "error" };
+  }
   let kept: { v?: unknown; n?: unknown } = {};
   try {
     kept = raw ? (JSON.parse(raw) as typeof kept) : {};

@@ -10,6 +10,7 @@
  * has gone, the link adds a new one. Synthetic records; no email leaves.
  */
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
 import { emailForSession, openSession, sessionSecondStep } from "@/lib/auth";
 import { PASSKEY_COOKIE, REMOVAL_DAYS, cancelRemoval, discardPasskeys, listPasskeys, movePasskeys, pendingNow, pendingRemoval, repointPasskeys, removePasskey, scheduleRemoval, unlessSetToGo } from "@/lib/passkeys";
@@ -136,6 +137,23 @@ async function main(): Promise<void> {
   part("The same account, logged in with its passkey");
   const byPasskey = await signInWithPasskey(kai);
   is("adds a passkey", [(await passkeys(byPasskey, { action: "options" })).ok, await mayAddSecondStep(KAI, byPasskey)], [true, true]);
+
+  part("The same login, when what opened it cannot be read: a passing error, never \"log in with your passkey\" (#6122)");
+  {
+    const real = redis.pipeline;
+    for (const unread of [7, [], {}]) {
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const answers = await real.call(redis, commands);
+        return answers.map((answer, i) => (commands[i][0] === "GET" && String(commands[i][1]).startsWith("nl:auth:second:") ? unread : answer));
+      }) as typeof redis.pipeline;
+      const said = [await passkeys(byPasskey, { action: "options" }), await passkeys(byPasskey, { action: "add", response: { id: "x" }, name: "Mine" }), await twoStep(byPasskey)];
+      const now = await mayAddNow(KAI, byPasskey).then(() => "answered", () => "thrown");
+      redis.pipeline = real;
+      is(`${JSON.stringify(unread)}: nothing is added, and it can be tried again`, [said, now], [Array(3).fill({ status: 500, ok: false, error: "server_error" }), "thrown"]);
+    }
+    is("read again, it adds one", (await passkeys(byPasskey, { action: "options" })).ok, true);
+  }
+  is("the studio draws the form when it cannot tell, and the route decides", readFileSync("app/studio/page.tsx", "utf8").includes("mayAddSecondStep(email, cookieStore.get(SESSION_COOKIE)?.value).catch(() => true)"), true);
 
   part("An account with neither still adds its first from the link");
   const first = await linkSession(NOA);

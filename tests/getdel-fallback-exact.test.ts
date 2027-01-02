@@ -7,7 +7,7 @@
  * spendMoveLink and takeGoogleState, lib/recovery-address.ts spendLostEmailLink (and the same line in lib/passkeys.ts
  * spend and lib/team.ts spendInvite, whose later checks already refuse a value read this way).
  *
- * Expected: only a DEL answering exactly 1 wins; any other answer spends nothing. Control: with GETDEL missing and a
+ * Expected: only a DEL answering exactly 1 wins; any other answer spends nothing, whether it is said as null or thrown. Control: with GETDEL missing and a
  * real DEL, a link is spent once and then never again. Synthetic only: the Redis stand-in, with GETDEL made to throw.
  */
 import { keepGoogleState, openSession, spendMoveLink, takeGoogleState } from "@/lib/auth";
@@ -65,19 +65,19 @@ async function main(): Promise<void> {
     part(`A DEL that answers ${label} and removed nothing`);
     fallbackAnswers("verifier-and-nonce", removed);
     try {
-      is(`${label}: a Google state is not spent`, await takeGoogleState("t".repeat(43)), null);
+      is(`${label}: a Google state is not spent`, await takeGoogleState("t".repeat(43)).catch(() => null), null);
     } finally {
       restore();
     }
     fallbackAnswers(moveValue, removed);
     try {
-      is(`${label}: a move link is not spent`, await spendMoveLink("a".repeat(64)), null);
+      is(`${label}: a move link is not spent`, await spendMoveLink("a".repeat(64)).catch(() => null), null);
     } finally {
       restore();
     }
     fallbackAnswers("owner@example.com", removed);
     try {
-      is(`${label}: a lost-inbox link is not spent`, await spendLostEmailLink("b".repeat(64)), null);
+      is(`${label}: a lost-inbox link is not spent`, await spendLostEmailLink("b".repeat(64)).catch(() => null), null);
     } finally {
       restore();
     }

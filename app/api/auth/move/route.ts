@@ -62,7 +62,10 @@ export async function POST(request: NextRequest) {
   try {
     moved = await spendMoveLink(token);
   } catch {
+    // The link may be spent or not, and by this press nothing has moved; an earlier press of the same link may have
+    // moved the account: said as not confirmed, never "expired", nor as not moved.
     console.error("address move failed");
+    return away("/signin?status=move-unsure");
   }
   if (!moved) return away("/signin?status=expired");
 

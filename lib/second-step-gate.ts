@@ -22,16 +22,6 @@ const appOnOrUnknown = (email: string) => twoStepOn(email).catch((error: unknown
   throw error;
 });
 
-/** A question about adding a way in whose answer could not be read: no (CX-123 rule 24). */
-async function refusedOnUnknown(work: () => Promise<boolean>): Promise<boolean> {
-  try {
-    return await work();
-  } catch (error) {
-    if (error instanceof UnknownReplyError) return false;
-    throw error;
-  }
-}
-
 /**
  * The second step a session really has now, which every check of one goes
  * through (the team's door, adding a passkey or an app, removing a passkey at
@@ -78,10 +68,14 @@ export async function hasSecondStep(email: string, now = Date.now()): Promise<bo
   return app || keys.length > 0;
 }
 
-/** Whether this session may add a passkey or turn on an app for this account. Never while the address is moving. */
+/**
+ * Whether this session may add a passkey or turn on an app for this account. Never while the address is moving. What
+ * could not be read throws, and the route answers a passing error: nothing is added, and nobody who logged in with
+ * their passkey is told to log in with it again (GPT-6.1 Terra on #6122).
+ */
 export async function mayAddSecondStep(email: string, session: string | undefined, now = Date.now()): Promise<boolean> {
   if (await isMoving(email)) return false;
-  return refusedOnUnknown(async () => (await liveSecondStep(email, session, now)) !== null || !(await hasSecondStep(email, now)));
+  return (await liveSecondStep(email, session, now)) !== null || !(await hasSecondStep(email, now));
 }
 
 /**
@@ -92,7 +86,7 @@ export async function mayAddSecondStep(email: string, session: string | undefine
  */
 export async function mayAddNow(email: string, session: string | undefined): Promise<boolean> {
   if (await isMoving(email)) return false;
-  return refusedOnUnknown(() => mayAddRead(email, session));
+  return mayAddRead(email, session);
 }
 
 async function mayAddRead(email: string, session: string | undefined): Promise<boolean> {

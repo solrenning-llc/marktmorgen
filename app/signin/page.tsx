@@ -49,7 +49,7 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
   },
   "login-unknown": {
     title: "We could not finish logging you in",
-    body: "Your account's login settings could not be read just now, so nothing was opened. Ask for a fresh link below and try again in a moment.",
+    body: "Your link or your account's login settings could not be read just now, so nothing was opened. Ask for a fresh link below and try again in a moment.",
   },
   expired: {
     title: "That link no longer works",
@@ -80,6 +80,11 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
   "move-has-login": {
     title: "That address has its own passkeys or two-step login",
     body: "An account cannot be moved onto an address that already has its own passkeys, authenticator app or recovery codes. Nothing was changed. Remove them from that address first, or move to another address.",
+  },
+  // The link of a move could not be taken for certain (app/api/auth/move): an earlier press of it may have moved the account.
+  "move-unsure": {
+    title: "We could not confirm the move",
+    body: "Your account may still be at its old address, or already at the new one. Log in with the new address. If your studio is not there, log in with the old one and try the move again.",
   },
   // A move refused because what the new address had open could not be read (app/api/auth/move; review of #2556).
   "move-unread": {
@@ -124,7 +129,7 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
   },
   "invite-error": {
     title: "Joining did not finish",
-    body: "Nothing was changed. Open the invitation again in a moment.",
+    body: "Open the invitation again in a moment. If it no longer opens, log in below with the address it was sent to. If the store is not there, ask its owner to remove your address from the team, if it is listed, and to invite you again.",
   },
   reauth: {
     title: "Log in again to add a passkey",

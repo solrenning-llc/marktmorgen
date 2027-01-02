@@ -44,6 +44,13 @@ async function main(): Promise<void> {
   is("its end not kept: asked again", [await moved("SADD", async (batch) => [...(await send([batch[0]])), 0, ...(await send([batch[2]]))]), lists()], [["done", 2], [[2, true]]]);
   is("nothing written, twice: failed, and the old list stays", [await moved("SADD", lost, 2), lists()], [["failed", 2], [[2, true]]]);
   is("its end not kept, twice: failed", await moved("SADD", async (batch) => [2, 0, 1].slice(0, batch.length), 2), ["failed", 2]);
+  is("the old list not confirmed deleted: asked again", [await moved("SADD", async (batch) => [...(await send(batch.slice(0, 2))), null]), lists()], [["done", 2], [[2, true]]]);
+  is("the new list refused, its end confirmed: asked again", [await moved("SADD", async (batch) => [null, 1, 0].slice(0, batch.length)), lists()], [["done", 2], [[2, true]]]);
+  redis.clear();
+  let asked = 0;
+  redis.pipeline = (async (batch: Batch) => (batch[0][0] === "DEL" && (asked += 1) ? lost() : send(batch))) as typeof redis.pipeline;
+  is("an address with none, its deletion never answered: failed", [await moveDevices(OLD, NEW).then(() => "done", () => "failed"), asked], ["failed", 2]);
+  redis.pipeline = send as typeof redis.pipeline;
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

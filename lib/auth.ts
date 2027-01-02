@@ -1212,14 +1212,17 @@ export async function noteSignIn(
 
 /**
  * Carries the browsers an account knows to its new address, when it moves. A list that could not be read stays where it
- * is (#4227): this throws, as it does when the new address's list is not confirmed kept, with its end, when asked twice.
+ * is (#4227): this throws, as it does when the move is not confirmed, with the new list's end, when asked twice.
  */
 export async function moveDevices(from: string, to: string): Promise<void> {
   if (!isRedisConfigured()) return;
   const list = stringList(repliesFor(await redisPipeline([["SMEMBERS", await devicesKey(from)]]), 1)?.[0]);
   if (!list) throw new UnknownReplyError("the browsers an account knows");
   const key = await devicesKey(to);
-  const carry = list.length ? [["SADD", key, ...list], ["EXPIRE", key, DEVICE_TTL_SECONDS]] : [];
-  const moved = repliesFor(await redisPipeline([...carry, ["DEL", await devicesKey(from)]]).catch(() => null), carry.length + 1);
-  if (carry.length && moved?.[1] !== 1 && repliesFor(await redisPipeline(carry), 2)?.[1] !== 1) throw new UnknownReplyError("the browsers an account knows, carried");
+  const steps = [...(list.length ? [["SADD", key, ...list], ["EXPIRE", key, DEVICE_TTL_SECONDS]] : []), ["DEL", await devicesKey(from)]];
+  const carried = async () => {
+    const replies = repliesFor(await redisPipeline(steps).catch(() => null), steps.length);
+    return replies !== null && replies.every((reply) => countOf(reply) !== null) && (!list.length || replies[1] === 1);
+  };
+  if (!(await carried()) && !(await carried())) throw new UnknownReplyError("the browsers an account knows, carried");
 }

@@ -220,7 +220,7 @@ async function payouts(): Promise<void> {
   const { body } = batchFile("paypal", lines, store, "2026-11-12");
   const fileSum = body.trim().split("\r\n").reduce((sum, row) => sum + Math.round(Number(row.split(",")[1]) * 100), 0);
   is("the file's total is the sum of its lines", [fileSum, batchTotal(lines)], [4_500, 4_500]);
-  const paid = readPaidFile(body, book, store.currency)!;
+  const paid = readPaidFile(body, book, store)!;
   const first = await recordBatch(store, book, paid, { date: "2026-11-12", reference: "PayPal batch 1" });
   is("marked as paid: one payout line each", [first, await payoutsCount()], [{ written: 2, cents: 4_500 }, 2]);
   book = await readBook(store);
@@ -314,7 +314,7 @@ async function paypalPayouts(): Promise<void> {
   const sent = await payWithPayPal(store);
   is("sent", sent.ok ? [sent.people, sent.cents] : sent.reason, [1, 3_000]);
   is("on its way: out of the next file", payableLines(await readBook(store), await onTheirWay(store)).length, 0);
-  const again = await recordBatch(store, await readBook(store), readPaidFile(file, await readBook(store), store.currency)!, { date: "2026-11-12", reference: "x" }, await onTheirWay(store));
+  const again = await recordBatch(store, await readBook(store), readPaidFile(file, await readBook(store), store)!, { date: "2026-11-12", reference: "x" }, await onTheirWay(store));
   is("\"Mark as paid\" while on its way writes nothing", again, "differs");
   itemStatus = { [ANA]: "SUCCESS" };
   await Promise.all([settlePayPal(store), settlePayPal(store)]);

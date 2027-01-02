@@ -174,47 +174,53 @@ export function batchFile(
   day: string,
   at = new Date(),
 ): { body: string; filename: string } {
-  // When it was made, in every line's note: what tells this file from another with the same amounts (readPaidFile).
-  const note = `${payoutNote(store).slice(0, 95)}, ${at.toISOString().slice(0, 19).replace("T", " ")} UTC`;
-  if (provider === "paypal") {
-    return {
-      body: paypalCsv(lines, store.currency, note),
-      filename: `paypal-payouts-${store.handle}-${day}.csv`,
-    };
-  }
+  // When it was made and its mark, in every line's note: what tells this file from any other (readPaidFile).
+  const made = at.toISOString().slice(0, 19).replace("T", " ");
+  const csv = provider === "paypal" ? paypalCsv : worksheetCsv;
+  const mark = fileMark(store, made, rowsOf(csv(lines, store.currency, ""), store.currency));
   return {
-    body: worksheetCsv(lines, store.currency, note),
-    filename: `affiliate-payouts-${store.handle}-${day}.csv`,
+    body: csv(lines, store.currency, `${payoutNote(store).slice(0, 82)}, ${made} UTC ${mark}`),
+    filename: `${provider === "paypal" ? "paypal" : "affiliate"}-payouts-${store.handle}-${day}.csv`,
   };
+}
+
+/** The lines of a payout file's text, in either shape: to whom, how much, and the note. */
+function rowsOf(text: string, currency: string) {
+  const { header, rows } = parseCsv(text, MAX_BATCH_ROWS + 1);
+  const worksheet = header.includes("affiliate_code");
+  return (worksheet ? rows : [header, ...rows]).map((row) => {
+    const [to, amount = "", code, affiliate = "", note = ""] = worksheet ? [row[1], row[2], row[3], row[7], row[6]] : row;
+    return { worksheet, to, code, affiliate, note, cents: Math.round(Number(amount.replace(",", ".")) * 10 ** decimalsOf(currency)) };
+  });
+}
+
+/** A file's mark: twelve hex characters that only this store's file with these lines, made at this time, has. */
+function fileMark(store: Store, made: string, rows: ReturnType<typeof rowsOf>): string {
+  const lines = rows.map((row) => [row.affiliate, row.to, row.cents, row.code, row.worksheet].join("|")).sort();
+  return createHash("sha256").update(["payout-file", store.statsId, made, ...lines].join("\n")).digest("hex").slice(0, 12);
 }
 
 /** One line of a file the creator says they paid: whose, how much, and the id its payout is written under. */
 type PaidLine = { aff: string; cents: number; id: string };
 
 /**
- * The lines of a file batchFile made, either shape, as the creator chose it after paying (#4479); null when it does not
- * read whole: a line of another shape or currency, a code this program does not have, or one affiliate twice. The id
- * is the file's own time, the affiliate and the amount, so the same file written down again writes nothing (addPayoutOnce).
+ * The lines of a file batchFile made for this store, either shape, as the creator chose it after paying (#4479); null
+ * for any other: another store's, one with an amount, an address or a line changed (a spreadsheet that wrote "1,001"
+ * for 1001 yen), one in a currency that the store has left, or one with an affiliate who is not in the program any more. A payout's id is the file's mark and the affiliate,
+ * so the same file written down again writes nothing (addPayoutOnce).
  */
-export function readPaidFile(text: string, book: Book, currency: string): PaidLine[] | null {
-  const { header, rows } = parseCsv(text, MAX_BATCH_ROWS + 1);
-  const worksheet = header.includes("affiliate_code");
+export function readPaidFile(text: string, book: Book, store: Store): PaidLine[] | null {
+  const rows = rowsOf(text, store.currency);
+  const [, made, mark] = /, (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC ([0-9a-f]{12})$/.exec(rows[0]?.note ?? "") ?? [];
+  if (!made || mark !== fileMark(store, made, rows)) return null;
   const ids = new Map(book.rows.map((row) => [row.affiliate.code, row.affiliate.id]));
-  const seen = new Set<string>();
   const out: PaidLine[] = [];
-  for (const row of worksheet ? rows : [header, ...rows]) {
-    const [amount, code, affiliate, note] = worksheet ? [row[2], row[3], row[7], row[6]] : [row[1], row[2], row[3], row[4]];
-    const aff = ids.get(affiliate ?? "");
-    const made = /, (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC$/.exec(note ?? "")?.[1];
-    const plain = (amount ?? "").replace(",", ".");
-    const exact = /^\d{1,12}(\.\d{1,3})?$/.test(plain) ? Number(plain) * 10 ** decimalsOf(currency) : 0;
-    const cents = Math.round(exact);
-    // More decimals than the currency has: "1,234" yen is not 1.
-    if (!aff || !made || cents <= 0 || Math.abs(exact - cents) > 0.001 || code !== currency.toUpperCase() || seen.has(aff)) return null;
-    seen.add(aff);
-    out.push({ aff, cents, id: createHash("sha256").update(`payout-file|${made}|${aff}|${cents}`).digest("hex").slice(0, 12) });
+  for (const { affiliate, cents, code } of rows) {
+    const aff = ids.get(affiliate);
+    if (!aff || code !== store.currency.toUpperCase()) return null;
+    out.push({ aff, cents, id: createHash("sha256").update(`payout-file|${mark}|${aff}`).digest("hex").slice(0, 12) });
   }
-  return out.length && out.length <= MAX_BATCH_ROWS ? out : null;
+  return out;
 }
 
 /**
@@ -242,7 +248,7 @@ export async function recordBatch(
   let written = 0;
   let cents = 0;
   for (const line of left) {
-    if ((await addPayoutOnce(store, { ...line, currency: store.currency, date: input.date, reference })) !== "written") continue;
+    if ((await addPayoutOnce(store, { ...line, currency: store.currency, date: input.date, reference }, true)) !== "written") continue;
     written += 1;
     cents += line.cents;
   }

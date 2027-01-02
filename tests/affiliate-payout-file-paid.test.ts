@@ -86,6 +86,10 @@ async function main(): Promise<void> {
     ["an amount of zero", both.replace("6.00", "0.00")],
     ["another currency", both.replace("USD", "EUR")],
     ["no time in the note", both.replace(/, \d{4}[^"]*UTC/, "")],
+    ["no mark, as a file from before this change", both.replace(/UTC [0-9a-f]{12}/g, "UTC")],
+    ["another address", both.replace("ben@example.com", "ben@example.net")],
+    ["a line taken out", `${ben}\r\n`],
+    ["another store's, whose affiliates have the same codes", batchFile("paypal", owedLines(await readBook(store)), { ...store, statsId: "f".repeat(32) }, "2026-11-12").body],
     ["one affiliate twice", `${ana}\r\n${ana}\r\n`],
     ["one longer than this program's would be", both.repeat(100)],
     ["another list", "email,name\r\na@example.com,A\r\n"],
@@ -94,7 +98,9 @@ async function main(): Promise<void> {
   part("More than is owed now, or a payment on its way: nothing is written, and it says so");
   await addPayout(store, { aff: ANA, cents: 200, currency: "usd", date: "2026-11-10", reference: "By hand" });
   is("$2 paid by hand since the download", [await confirm(both), await book()], ["file_differs", [[200, 400], [0, 600]]]);
-  is("the line that still holds, on its own, is written", [await confirm(`${ben}\r\n`), await book()], [[1, 600], [[200, 400], [600, 0]]]);
+  const sorted = await download("worksheet");
+  const [head, ...rest] = sorted.trim().split("\r\n");
+  is("a worksheet saved in another order is the same file", [await confirm([head, ...rest.reverse()].join("\n")), await book()], [[2, 1_000], [[600, 0], [600, 0]]]);
 
   part("Stopped after the first line: pressed again, it writes only the other");
   await reset();
@@ -116,16 +122,31 @@ async function main(): Promise<void> {
   await reset();
   await earns(ANA, 2_005_000);
   const all = await readBook(store);
-  const at = (time: string) => readPaidFile(batchFile("paypal", owedLines(all), store, "2026-11-12", new Date(time)).body, all, "usd")?.[0].id;
+  const at = (time: string, provider: "paypal" | "worksheet" = "paypal") => readPaidFile(batchFile(provider, owedLines(all), store, "2026-11-12", new Date(time)).body, all, store)?.[0].id;
   is("the same amounts on another day are another payment", [at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:00Z"), at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:01Z")], [true, false]);
-  is("yen as a spreadsheet groups them are not read as one", readPaidFile(batchFile("worksheet", owedLines(all), { ...store, currency: "jpy" }, "2026-11-12").body.replace(/"601500"/, '"1,234"'), all, "jpy"), null);
+  is("and so are those of the other file made in the same second", at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:00Z", "worksheet"), false);
+  is("yen as a spreadsheet groups them are not read as one", readPaidFile(batchFile("worksheet", owedLines(all), { ...store, currency: "jpy" }, "2026-11-12").body.replace(/"601500"/, '"601,500"'), all, { ...store, currency: "jpy" }), null);
+  is("nor is a file with somebody who is not in the program any more", readPaidFile(batchFile("worksheet", owedLines(all), store, "2026-11-12").body, { ...all, rows: [] }, store), null);
+  is("a file from before the store changed its currency is not read in the new one", readPaidFile(batchFile("worksheet", owedLines(all), store, "2026-11-12").body, all, { ...store, currency: "eur" }), null);
   is("the note fits where it did", batchFile("worksheet", owedLines(all), { ...store, name: "N".repeat(200) }, "2026-11-12").body.split('","')[13]?.length, 120);
   for (const currency of ["usd", "eur", "jpy"] as const) {
     for (const provider of ["paypal", "worksheet"] as const) {
       const made = batchFile(provider, owedLines(all), { ...store, currency, name: "N".repeat(200) }, "2026-11-12").body;
-      is(`${currency}, ${provider}`, readPaidFile(made, all, currency)?.map((l) => [l.aff, l.cents]), [[ANA, 601_500]]);
+      is(`${currency}, ${provider}`, readPaidFile(made, all, { ...store, currency })?.map((l) => [l.aff, l.cents]), [[ANA, 601_500]]);
     }
   }
+
+  part("What one payment written down costs: the affiliate's record, the room and the write, as before; the book is not asked again");
+  await reset();
+  await earns(ANA, 2_000);
+  const priced = await download("paypal");
+  const seen: string[] = [];
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    for (const c of commands) if (String(c[1]).startsWith(key("")) && ["HEXISTS", "HSET", "HSETNX"].includes(String(c[0]))) seen.push(String(c[0]));
+    return real(commands);
+  }) as typeof redis.pipeline;
+  is("one write, and no look before it", [await confirm(priced), seen], [[1, 600], ["HSETNX"]]);
+  redis.pipeline = real;
 
   part("The studio's form sends the file (components/affiliate-studio.tsx)");
   const studio = readFileSync("components/affiliate-studio.tsx", "utf8");

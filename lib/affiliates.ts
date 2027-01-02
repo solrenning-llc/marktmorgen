@@ -2882,12 +2882,13 @@ export function payoutIdForItem(item: string): string {
  * record read in another shape throws, it is never "gone"). A payout already in the book (HEXISTS, read exactly) is
  * "held" before any room is taken, so a full data room never keeps it waiting (finding 2). Any other answer may have
  * written it or not, so UnknownReplyError is thrown, as DataRoomError is when the store's data room is full: the
- * caller keeps what it pays waiting and asks again, and an answer of 0 then says it was written.
+ * caller keeps what it pays waiting and asks again, and an answer of 0 then says it was written. `absent`: the caller
+ * has just read the whole book without it (recordBatch), so the HEXISTS is not asked again for each.
  */
-export async function addPayoutOnce(store: Store, input: PayoutInput & { id: string }): Promise<"written" | "held" | "gone"> {
+export async function addPayoutOnce(store: Store, input: PayoutInput & { id: string }, absent = false): Promise<"written" | "held" | "gone"> {
   if (!store.statsId || !/^[0-9a-f]{12}$/.test(input.id)) throw new Error("a payout written once needs a store and a 12-hex id");
   if (!(await readAffiliateExact(store, input.aff))) return "gone";
-  const there = repliesFor(await redisPipeline([["HEXISTS", payoutsKey(store.statsId), input.id]]), 1);
+  const there = absent ? [0] : repliesFor(await redisPipeline([["HEXISTS", payoutsKey(store.statsId), input.id]]), 1);
   if (there && there[0] === 1) return "held";
   if (!there || there[0] !== 0) throw new UnknownReplyError("whether a payout is written down");
   const payout = payoutOf(input, input.id);

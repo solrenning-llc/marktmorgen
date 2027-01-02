@@ -33,12 +33,12 @@ Unit 2b fixed 1, 2 and 5, unit 2c fixed 3 and 6, units 2d and 2e fixed 4 and 2f 
 | Class | Files |
 | --- | --- |
 | FOLLOW-UP-CHARGE | 10 |
-| NEW-CHARGE | 20 |
-| TOTALS | 35 |
+| NEW-CHARGE | 21 |
+| TOTALS | 36 |
 | PAST-SALE | 4 |
-| SETTING | 43 |
+| SETTING | 46 |
 | OTHER | 3 |
-| All | 115 |
+| All | 120 |
 
 ## The files
 
@@ -79,7 +79,6 @@ Unit 2b fixed 1, 2 and 5, unit 2c fixed 3 and 6, units 2d and 2e fixed 4 and 2f 
 | `app/api/cron/monthly/route.ts` | TOTALS | 72: the monthly goal in the store's currency against the totals | partly: a goal in another currency is dropped |
 | `app/api/cron/weekly/route.ts` | TOTALS | 80: the weekly email's goal in the store's currency | partly |
 | `app/api/store/ab/route.ts` | TOTALS | 20: A/B test money in the store's currency only | partly: other currencies left out, not counted apart |
-| `app/api/store/affiliates/payout-batch/route.ts` | TOTALS | 110: the file the creator paid, read only in the store's currency | partly: another currency is refused |
 | `app/api/store/affiliates/route.ts` | TOTALS | 116/123: a manual payout written in the store's currency | partly: the book sums only the store's currency |
 | `app/api/store/goal/route.ts` | TOTALS | 16: the sales goal saved with the store's currency | partly: kept per currency |
 | `app/api/store/meta-ads/route.ts` | TOTALS | 23–24: ad spend only in the store's currency | partly: another currency is refused |
@@ -90,7 +89,7 @@ Unit 2b fixed 1, 2 and 5, unit 2c fixed 3 and 6, units 2d and 2e fixed 4 and 2f 
 | `app/studio/page.tsx` | TOTALS | 1442 Meta, 1468 goal, 1408 short links; the price editors and labels are SETTING | partly: through the numbers' "elsewhere" |
 | `app/studio/path/page.tsx` | TOTALS | 91: the money certificate only in the store's currency | partly |
 | `components/email-studio.tsx` | TOTALS | 691–1054: the "spent with you" threshold in the store's currency | partly: another currency's sales count as purchases, not toward the amount (unit 2c) |
-| `lib/affiliate-payouts.ts` | TOTALS | 181/186/245: the payout file and batch in the store's currency | partly: the rest stays in "elsewhere" |
+| `lib/affiliate-payouts.ts` | TOTALS | 180/182/213/251: the payout file and batch in the store's currency | partly: the rest stays in "elsewhere" |
 | `lib/affiliates.ts` | TOTALS | 1701/1829–1860: the book sums the store's currency, with an "elsewhere" count; 1965/1984 bonuses | partly: "elsewhere" |
 | `lib/broadcasts.ts` | TOTALS | 578: a subject test counts sales in any currency (unit 2d) | yes |
 | `lib/buyer-profile.ts` | TOTALS | 576: paid and refunded in the store's currency, the rest in otherCurrencies | yes |

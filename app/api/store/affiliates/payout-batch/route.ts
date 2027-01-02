@@ -107,7 +107,7 @@ export async function POST(request: NextRequest) {
     const unsettled = unsettledBook(book);
     if (unsettled) return fail(unsettled, 409);
 
-    const lines = readPaidFile(typeof body.file === "string" ? body.file : "", book, store.currency);
+    const lines = readPaidFile(typeof body.file === "string" ? body.file : "", book, store);
     if (!lines) return fail("file");
     const done = await recordBatch(store, book, lines, { date, reference: text(body.reference, MAX_REFERENCE_LENGTH * 2) }, await onTheirWay(store));
     if (typeof done === "string") return fail(done === "already" ? "file_already" : "file_differs", 409);

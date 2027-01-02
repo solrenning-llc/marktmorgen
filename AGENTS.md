@@ -626,11 +626,29 @@ Cada envio continua com todas as conferências de (m), MV (a) e CV.
 
 Esta regra não muda nenhum preço, limite, comissão, trava, flag ou proibição deste arquivo.
 
+## US — Vendas abertas primeiro só nos Estados Unidos, com todos os erros conhecidos corrigidos (dono, 31/12/2026)
+
+Decisões do dono, dadas à sessão "revisores" do Claude 2 em 31/12/2026, horário de Fortaleza. São ordens posteriores à seção IV e prevalecem sobre ela onde divergirem (Pedidos repetidos, passo 3 (b)).
+
+(a) **Primeiro só nos Estados Unidos** (por volta das 15h10). À pergunta "O senhor autoriza abrir as vendas primeiro só nos Estados Unidos, deixando a Europa e o Reino Unido para depois?", o dono respondeu: "Sim, mas só pode abrir vendas depois de corrigir erros e deixar o site bonito e organizado". Isto substitui IV (a) e, na abertura, as exigências de IV (e) que só servem à venda fora dos Estados Unidos (OSS, IOSS, Union OSS, IVA britânico, as provas de localização e os registros do art. 63c, e as obrigações de marketplace da UE e do Reino Unido). Elas voltam a valer, inteiras, antes de qualquer venda à UE ou ao Reino Unido. Até lá, a venda a consumidor da UE e do Reino Unido continua recusada (`consumerGate`), nunca feita sem imposto.
+
+(b) **Todos os erros antes** (por volta das 16h11). À pergunta "O senhor aceita abrir as vendas antes de corrigir os erros leves e mínimos que não afetam a venda?", a resposta foi "Não". A abertura espera a correção de todos os erros conhecidos, os leves e os mínimos inclusive.
+
+(c) **Ordem de correção** (por volta das 16h26), nas palavras do dono: "A ordem de correção é os mais graves primeiro e relacionados a abertura de vendas, depois os graves nao relacionados a vendas, depois os altos de vendas e em seguidas os altos nao de vemdas, depois os medios de vendas e em seguida os medios nao de vendas,.fazendo o mesmo com os leves, baixos e minimos". Ela vale para escolher o que corrigir e para a ordem da revisão paga. A correção do main vermelho continua antes de tudo (MV (a)).
+
+(d) **Servidor dos revisores depois** (por volta das 15h17): "Sim, deixe o servidor para depois de abrir as vendas".
+
+(e) **A Europa continua na fila** (dono, 02/01/2027, por volta das 10h55), nas palavras dele: "Quero esclarecer que a construção das coisas da europa nao foram canceladas, continuam na fila, apenas foram colocadas para mais atras na fila, um lugar na fila após a abertura de vendas nos estados unidos". Nada da seção IV é cancelado, e nenhum item, PR ou issue é fechado por ser da Europa ou do Reino Unido. Os itens 789 [IV1], 790 [IV2] e 793 [IV3] de docs/codex-queue.md, no que só serve à venda na UE e no Reino Unido, deixam de ser condição da abertura nos Estados Unidos e passam para o lugar seguinte ao dela; os textos da fila que os põem antes ficam como histórico nesse ponto. O que já está no main continua lá, desligado. Os erros conhecidos desse código seguem (b) e (c).
+
+**Estado (regra VR):** decisões registradas; nenhuma venda aberta. O tratamento "abaixo do limite" para os Estados Unidos, o contador por estado ligado ao checkout e a recusa única por país ainda não estão construídos. **Depende do dono:** quais compradores de outros países ficam recusados no início e se só entram criadores dos Estados Unidos, o que decide quais provas a conta da Stripe precisa (seção SR).
+
+Esta seção não muda nenhum preço, limite, comissão, trava ou flag: `PLANS_ON_SALE` e `OPENING_REQUESTED` continuam false, e quem autoriza a abertura é o dono.
+
 ## IV — Impostos das vendas recebidos na própria cobrança, pela taxa da plataforma (dono, 19/11/2026, por volta das 21h30 Fortaleza)
 
 Decisão do dono, item 789 [IV1]; o texto literal, o que ela substitui e as lacunas conhecidas estão em [docs/eu-uk-us-tax-collection-decision-2026-11-19.md](docs/eu-uk-us-tax-collection-decision-2026-11-19.md). Vale para todo agente deste repositório, em toda sessão:
 
-(a) **Consumidores da UE e do Reino Unido desde o primeiro dia**, em produtos digitais, cursos, assinaturas e produtos físicos. Não é recusa na abertura.
+(a) **Consumidores da UE e do Reino Unido desde o primeiro dia**, em produtos digitais, cursos, assinaturas e produtos físicos. Não é recusa na abertura. (Histórico desde 31/12/2026, substituído pela seção US (a): as vendas abrem primeiro só nos Estados Unidos.)
 
 (b) **O imposto que a Solrenning LLC deve** entra por fora do preço, visto pelo comprador antes de pagar. Isso vale para o IVA da UE pelo art. 9a, pelo OSS não União; para o IVA britânico, pelo HMRC; para os bens físicos pelo art. 14a, com o IOSS e o intermediário até 150 euros e o Union OSS para bens já na UE de criador não estabelecido; para o Reino Unido até 135 libras e os bens já no país; e para o sales tax dos estados americanos que tratam a LLC como "marketplace facilitator", acima de cada limite. Esse imposto é recebido **na mesma cobrança direta, pela taxa da plataforma** na conta de plataforma Stripe da Solrenning LLC: `application_fee_amount` = parte do plano (hoje 0%) + imposto + custos de receber esse imposto. Nunca sai da receita nem da comissão. O imposto automático do criador fica desligado nessa venda. No reembolso, a parte do imposto volta com o dinheiro do comprador e a declaração é corrigida; na contestação perdida, ela não volta ao criador, salvo devolução do país (leitura usada: não devolve). Acima de 150 euros ou de 135 libras, o comprador é avisado antes de pagar dos impostos e taxas de importação.
 

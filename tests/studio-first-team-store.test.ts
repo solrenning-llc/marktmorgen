@@ -27,6 +27,9 @@ async function main(): Promise<void> {
     sids.push(store.sid);
   }
   sids.sort();
+  // Redis keeps a set in no order of ours: here it answers the last id first.
+  redis.run(["DEL", indexKey]);
+  redis.run(["SADD", indexKey, ...[...sids].reverse()]);
   const real = redis.pipeline.bind(redis);
   let sent = 0;
   redis.pipeline = (async (commands: (string | number)[][]) => {

@@ -134,10 +134,10 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     // Another change to the same passkeys held them past the wait (lib/passkeys.ts): said so, to try again.
     if (error instanceof LockBusyError) return Response.json({ ok: false, error: "busy" }, { status: 503 });
-    // A record that could not be read in its exact shape (lib/passkeys.ts, CX-123 rule 24): the login is refused, no
+    // A record that could not be read in its exact shape, or a change to it not confirmed (CX-123 rule 24): the login is refused, no
     // session is opened, and the person is told, without detail, that it failed on our side and to try again.
     if (error instanceof UnknownReplyError) {
-      console.error("logging in with a passkey was refused: a record could not be read");
+      console.error("logging in with a passkey was refused: a record could not be read, or a change to it not confirmed");
       return Response.json({ ok: false, error: "server_error" }, { status: 503 });
     }
     console.error("logging in with a passkey failed");

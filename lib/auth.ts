@@ -1210,13 +1210,20 @@ export async function noteSignIn(
   return cookie;
 }
 
-/** Carries the browsers an account knows to its new address, when it moves. */
+/**
+ * Carries the browsers an account knows to its new address, when it moves. The database copies the list itself, and the
+ * old one goes only once the copy, with its end, is confirmed (#4227): otherwise it stays, and this throws.
+ */
 export async function moveDevices(from: string, to: string): Promise<void> {
   if (!isRedisConfigured()) return;
-  const [members] = await redisPipeline([["SMEMBERS", await devicesKey(from)]]);
-  const list = Array.isArray(members) ? members.filter((m): m is string => typeof m === "string") : [];
-  await redisPipeline([
-    ...(list.length ? [["SADD", await devicesKey(to), ...list], ["EXPIRE", await devicesKey(to), DEVICE_TTL_SECONDS]] : []),
-    ["DEL", await devicesKey(from)],
-  ]);
+  const [old, key] = [await devicesKey(from), await devicesKey(to)];
+  const counts = async (commands: (string | number)[][]) =>
+    repliesFor(await redisPipeline(commands).catch(() => null), commands.length)?.map(countOf);
+  const copied = async () => {
+    const [known, ends] = (await counts([["SUNIONSTORE", key, key, old], ["EXPIRE", key, DEVICE_TTL_SECONDS]])) ?? [];
+    return typeof known === "number" && ends === (known > 0 ? 1 : 0);
+  };
+  const deleted = async () => typeof (await counts([["DEL", old]]))?.[0] === "number";
+  if (!(await copied()) && !(await copied())) throw new UnknownReplyError("the browsers an account knows, carried");
+  if (!(await deleted()) && !(await deleted())) throw new UnknownReplyError("the browsers an account knew, deleted");
 }

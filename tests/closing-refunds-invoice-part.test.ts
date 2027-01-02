@@ -149,7 +149,7 @@ async function main() {
   part("What the studio says of them");
   const reply = { given: [], short: [], failed: 0, pending: 0 };
   const waiting = [{ short: [{ amount: 5000, cur: "usd" }] }, { failed: 1 }, { pending: 1 }].map((some) => madeWords({ ...reply, ...some }));
-  is("never that nothing was refunded while a member waits for theirs, or for the rest", waiting, Array(3).fill("No member has their full refund yet."));
+  is("never that nothing was refunded while a member waits for theirs, or for the rest", waiting, Array(3).fill("No member was refunded in full just now."));
   is("with nobody waiting, or somebody refunded, as before", [madeWords(reply), madeWords({ ...reply, given: [{ amount: 5000, cur: "usd" }], failed: 1 })], ["Nothing was refunded.", "Refunded: 1 member, $50 in all."]);
 
   part("As before");

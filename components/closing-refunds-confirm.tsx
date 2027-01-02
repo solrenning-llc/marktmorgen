@@ -32,12 +32,12 @@ function refusal(code: unknown): string {
   return "The refunds could not be made just now. Nothing was refunded twice. Reload the page and try again.";
 }
 
-/** What was refunded in full. To a member still waiting, part may have been sent already, so never "nothing". */
+/** What this press refunded in full. To a member still waiting, part may have been sent already, so never "nothing". */
 export function madeWords(data: Record<string, unknown>): string {
   const given = Array.isArray(data.given) ? (data.given as Money[]) : [];
   if (given.length) return `Refunded: ${given.length} ${given.length === 1 ? "member" : "members"}, ${sum(given)} in all.`;
   const waiting = (Array.isArray(data.short) && data.short.length > 0) || Number(data.failed) > 0 || Number(data.pending) > 0;
-  return waiting ? "No member has their full refund yet." : "Nothing was refunded.";
+  return waiting ? "No member was refunded in full just now." : "Nothing was refunded.";
 }
 
 export function ClosingRefundsConfirm({ mark, label, back }: { mark: string; label: string; back: string }) {

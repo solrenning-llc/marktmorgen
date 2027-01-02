@@ -23,8 +23,12 @@ import { runStoreJob } from "@/lib/store-lock-wait";
  * review whose keeping time ended, and their records (lib/submission-store.ts), and sets back the room a buyer's
  * upload opened and left still held, once its day is over (settleSubmissionSlots). And tells each creator
  * whose community has posts or comments waiting for approval, once a day
- * (lib/community-held-notice.ts, 543 [CM2]).
+ * (lib/community-held-notice.ts, 543 [CM2]). The emails start nothing new after DRIP_MS, so that what comes after them
+ * has its turn every day (#4584).
  */
+export const maxDuration = 300;
+const DRIP_MS = 200_000;
+
 export async function GET(request: NextRequest) {
   // A scheduled job: every store write inside it waits the job's wait, not a person's (lib/store-lock-wait.ts, #5010 row 182).
   return runStoreJob(() => runJob(request));
@@ -47,7 +51,7 @@ async function runJob(request: NextRequest) {
   if (got === "taken") return Response.json({ ok: true, busy: true });
   if (got !== "ours") return Response.json({ ok: false, error: "lock_unknown" }, { status: 503 });
   try {
-    const counts = await sendDripEmails(storeForHandle, readCourse, SITE_URL);
+    const counts = await sendDripEmails(storeForHandle, readCourse, SITE_URL, undefined, Date.now() + DRIP_MS);
     // Not swept (the list could not be read, or a reply was in an unknown shape): said in the log and the answer,
     // never "0 swept", as the pictures below (#4279); the uploads stay on the list and the next run sweeps them.
     const stale = await sweepTaskUploads((paths) => deleteFile(paths, "site_cleanup")).catch((error: unknown) => {

@@ -61,6 +61,7 @@ async function main(): Promise<void> {
   is("a negative amount is an error", await read("cs_test_o6amountneg001", { amount_total: -4900 }), { state: "error" });
   is("an amount as text is an error", await read("cs_test_o6amounttext01", { amount_total: "4900" }), { state: "error" });
   is("an empty currency is an error", await read("cs_test_o6currencyemp1", { currency: "" }), { state: "error" });
+  for (const currency of ["usdx", "xusd", "us"]) is(`${currency} is an error`, await read(`cs_test_o6currency${currency}1`, { currency }), { state: "error" });
   is("a currency in a list is an error", await read("cs_test_o6currencylst1", { currency: ["usd"] }), { state: "error" });
   is("an uppercase currency is an error", await read("cs_test_o6currencyup01", { currency: "USD" }), { state: "error" });
   {

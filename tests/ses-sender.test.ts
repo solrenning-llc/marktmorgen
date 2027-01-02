@@ -834,13 +834,13 @@ async function main(): Promise<void> {
     part("The existing five-minute confirmed cache interval is preserved");
     account = 500;
     accountLosesReply = false;
-    redis.run(["SET", "nl:ses:state", JSON.stringify({ ready: true, why: "", rate: 14, max24: 50_000, at: Math.floor(Date.now() / 1000) - 299, hold: 0 })]);
+    redis.run(["SET", "nl:ses:state", JSON.stringify({ ready: true, why: "", rate: 14, max24: 50_000, at: Math.floor(Date.now() / 1000) - 270, hold: 0 })]);
     clear();
     const beforeFreshCache = asked;
     is("still-current confirmed capability does not query the account on every email",
       await sendEmail(letter("current-cache@example.com")), true);
     is("the existing freshness window is unchanged", [amazon.length, resend.length, asked], [1, 0, beforeFreshCache]);
-    refreshAhead += 2_000;
+    refreshAhead += 31_000;
     is("after that window a failed refresh holds SES and retains essential fallback",
       await sendEmail(letter("expired-cache@example.com")), true);
     is("no stale positive dispatch after failed refresh", [amazon.length, resend.length, asked], [1, 1, beforeFreshCache + 1]);

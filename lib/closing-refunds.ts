@@ -207,7 +207,7 @@ const DISPUTE_STATUSES: ReadonlySet<unknown> = new Set(["warning_needs_response"
  * `shares` is what each payment paid toward this invoice (#4451; `amount_paid`,
  * https://docs.stripe.com/api/invoice-payment/object), where the list says it: one payment can pay two invoices.
  */
-async function intentsOf(account: string, invoice: string, count: () => void): Promise<{ intents: string[]; whole: boolean; shares: Map<string, number> }> {
+async function intentsOf(account: string, invoice: string, count: () => void): Promise<{ intents: string[]; whole: boolean; shares: Map<string, number | null> }> {
   count();
   const read = await onAccount("GET", account, `/invoices/${encodeURIComponent(invoice)}`);
   if (!isOwnReply(read, invoice)) throw new Error("Stripe answered for another invoice");
@@ -227,7 +227,7 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
   let unknownStatus = false;
   // Every paid payment of the invoice (#4411): one paid in two charges is given back over both, so all are needed.
   const paid: string[] = [];
-  const shares = new Map<string, number>();
+  const shares = new Map<string, number | null>();
   for (const item of rows) {
     const row = objectOf(item);
     if (!row || idOf(row.invoice) !== invoice) throw new Error("a payment listed is not this invoice's");
@@ -239,9 +239,10 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
     if (typeof id === "string" && INTENT_ID.test(id)) {
       if (!paid.includes(id)) paid.push(id);
       // One row of it that does not say its part, and the whole payment counts, never the parts that are said alone.
-      const part = row.amount_paid ?? Infinity;
-      if (part !== Infinity && (!Number.isSafeInteger(part) || (part as number) < 0)) throw new Error("what a payment paid toward this invoice did not read");
-      shares.set(id, (shares.get(id) ?? 0) + (part as number));
+      const part = (row.amount_paid ?? null) as number | null;
+      if (part !== null && (!Number.isSafeInteger(part) || part < 0)) throw new Error("what a payment paid toward this invoice did not read");
+      const before = shares.has(id) ? shares.get(id)! : 0;
+      shares.set(id, part === null || before === null ? null : before + part);
       continue;
     }
     unread = true;
@@ -288,7 +289,7 @@ const CURRENCY = /^[a-z]{3}$/;
 export async function available(account: string): Promise<Map<string, number>> {
   const balance = objectOf(await onAccount("GET", account, "/balance"));
   if (!balance || balance.object !== "balance" || !Array.isArray(balance.available)) throw new Error("the account's balance did not read");
-  const out = new Map<string, number>();
+  const out = new Map<string, number | null>();
   for (const item of balance.available) {
     const row = objectOf(item);
     if (!row || !Number.isSafeInteger(row.amount) || typeof row.currency !== "string" || !CURRENCY.test(row.currency) || out.has(row.currency)) {
@@ -434,8 +435,8 @@ export async function giveBackUnused(
       row: UnusedRow,
       intents: string[],
       whole: boolean,
-      shares: Map<string, number>,
-      ops: { settle: (r: PaidPeriod["r"], amount?: number, back?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
+      shares: Map<string, number | null>,
+      ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
     ) => {
       type Read = { intent: string; charge: Record<string, unknown>; gone: number; room: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
       const readAll = async (): Promise<Read[]> => {
@@ -535,12 +536,10 @@ export async function giveBackUnused(
       if (left > 0 && !whole) throw new Error("part of an invoice's payments did not read, and the readable ones cannot give back all that is owed");
       // Even a full payment list can leave an unpaid part: a partial dispute does not make the rest of its charge
       // refundable, and the other charges may not cover what is left. Keep trying before closing, then report only
-      // the unpaid remainder through the existing notice for refunds that could not be made automatically. What was
-      // sent, made or still on its way, is kept beside it (`back`).
-      if (left > 0) {
+      // the unpaid remainder through the existing notice for refunds that could not be made automatically.
+      if (left > 0 && !pending) {
         if (ops.final) {
-          await ops.settle("over", left, given);
-          if (pending) out.pending += 1;
+          await ops.settle("over", left);
           out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
         } else {
           console.error("a closing refund could not give back the full unused amount; the member stays to be reconciled");
@@ -570,8 +569,8 @@ export async function giveBackUnused(
         out.left += 1;
         continue;
       }
-      const settle = async (r: PaidPeriod["r"], amount?: number, back?: number) =>
-        savePaidPeriod(store, row.sub, { ...row.paid, r, ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}), ...(back ? { back } : {}) });
+      const settle = async (r: PaidPeriod["r"], amount?: number) =>
+        savePaidPeriod(store, row.sub, { ...row.paid, r, ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}) });
       const short = async (give: number) => {
         await settle("short", give);
         out.short.push({ sub: row.sub, amount: give, cur: row.paid.cur, email: row.paid.e });
@@ -635,7 +634,7 @@ export async function giveBackUnused(
         continue;
       }
       try {
-        const { intents, whole, shares } = proven ? { intents: [proven], whole: true, shares: new Map<string, number>() } : await intentsOf(account, row.paid.inv, count);
+        const { intents, whole, shares } = proven ? { intents: [proven], whole: true, shares: new Map<string, number | null>() } : await intentsOf(account, row.paid.inv, count);
         if (!intents.length) {
           await settle("none");
           out.none += 1;

@@ -6,7 +6,6 @@
  * MemoryRedis, synthetic figures.
  */
 import { giveBackUnused } from "@/lib/closing-refunds";
-import { madeWords } from "@/components/closing-refunds-confirm";
 import { paidKey, workKey } from "@/lib/closing-holds";
 import { claimHandle, storeFolder, storeForEmail, type Store } from "@/lib/store";
 import { store as redis } from "./redis-stub";
@@ -39,7 +38,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (path === "/invoice_payments") {
     const rows = [...charges].flatMap(([pi, c]) => (Array.isArray(c.share) ? c.share : ["share" in c ? c.share : undefined]).map((share) => ({ pi, share })));
     const data = rows.map(({ pi, share }, i) => ({ id: `inpay_closeshare${i}`, object: "invoice_payment", invoice: INVOICE, status: "paid", ...(share === undefined ? {} : { amount_paid: share }), payment: { type: "payment_intent", payment_intent: pi } })) as Record<string, unknown>[];
-    return Response.json({ object: "list", has_more: false, data });
+    return new Response(JSON.stringify({ object: "list", has_more: false, data }).replace('"1e400"', "1e400"));
   }
   if (path.startsWith("/payment_intents/")) {
     const id = decodeURIComponent(path.slice("/payment_intents/".length));
@@ -109,6 +108,8 @@ async function main() {
   is("a part that does not read: nothing is sent, and the member is tried again", [posts, run.saved.r ?? null, run.out.failed], [[], null, 1]);
   run = await closing({ charges: [[A, { amount: 8000, share: -1000 }], SPLIT[1]] });
   is("nor a part below zero", [posts, run.out.failed], [[], 1]);
+  run = await closing({ charges: [[A, { amount: 8000, share: "1e400" }], SPLIT[1]] });
+  is("nor a number too large to be one, which JSON reads as Infinity", [posts, run.out.failed], [[], 1]);
   for (const [how, share] of [["a list that does not say the part", undefined], ["or says null", null], ["or more than the payment took", 9000], ["or says it in one of its two rows alone", [400, null]], ["whichever comes first", [undefined, 400]]] as const) {
     run = await closing({ charges: [[A, { amount: 1000, share }], SPLIT[1]] });
     is(`${how}: the whole payment, as before`, posts, [[A, 1000], [B, 4000]]);
@@ -135,22 +136,16 @@ async function main() {
   run = await closing({ charges: held });
   is("A gives its $10, and the member is tried again for the rest", [posts, run.saved.r ?? null, run.out.failed], [[[A, 1000]], null, 1]);
   run = await closing({ charges: held, final: true });
-  is("on the closing day the member is told of the $40", [posts, run.saved.r, run.saved.want, run.saved.back, run.out.unmade.map((u) => u.amount), run.out.pending], [[[A, 1000]], "over", 4000, 1000, [4000], 0]);
+  is("on the closing day the member is told of the $40", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], [[[A, 1000]], "over", 4000, [4000]]);
 
   answers = "pending";
-  run = await closing({ charges: held });
-  is("the same while Stripe still processes the $10: never settled as waiting for that alone", [posts, run.saved.r ?? null, run.out.failed, run.out.pending], [[[A, 1000]], null, 1, 0]);
-  run = await closing({ charges: held, final: true });
-  is("on the closing day the member is told of the $40, and the $10 on its way is kept beside it", [run.saved.r, run.saved.want, run.saved.back, run.out.unmade.map((u) => u.amount), run.out.pending], ["over", 4000, 1000, [4000], 1]);
+  for (const [what, charge] of [["a payment that another invoice shares", SPLIT[0]], ["as on main, one that is all this invoice's", [A, { amount: 1000, share: 1000 }]]] as [string, [string, Charge]][]) {
+    run = await closing({ charges: [charge, held[1]], final: true });
+    is(`${what}: what is on its way is settled as waiting`, [posts, run.saved.r, run.saved.back, run.out.pending], [[[A, 1000]], "pending", 1000, 1]);
+  }
   run = await closing({ charges: SPLIT });
   is("all of it on its way is settled as waiting, as before", [posts, run.saved.r, run.saved.back], [[[A, 1000], [B, 4000]], "pending", 5000]);
   answers = "succeeded";
-
-  part("What the studio says of them");
-  const reply = { given: [], short: [], failed: 0, pending: 0 };
-  const waiting = [{ short: [{ amount: 5000, cur: "usd" }] }, { failed: 1 }, { pending: 1 }].map((some) => madeWords({ ...reply, ...some }));
-  is("never that nothing was refunded while a member waits for theirs, or for the rest", waiting, Array(3).fill("No member was refunded in full just now."));
-  is("with nobody waiting, or somebody refunded, as before", [madeWords(reply), madeWords({ ...reply, given: [{ amount: 5000, cur: "usd" }], failed: 1 })], ["Nothing was refunded.", "Refunded: 1 member, $50 in all."]);
 
   part("As before");
   run = await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]] });

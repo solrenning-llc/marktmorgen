@@ -40,7 +40,8 @@ import { ERASE_SUBMISSIONS } from "@/lib/erasure-rules";
 import { GIVE_BACK_TRIES } from "@/lib/storage-reservations";
 import { type DataStore, dataKey } from "@/lib/store-data";
 import { UnknownReplyError } from "@/lib/redis-reply";
-import { suppressCommand } from "@/lib/suppression";
+import { ERASED_WITHIN, suppressCommand, suppressionPrint } from "@/lib/suppression";
+import { ERASURE_SECONDS } from "@/lib/erasure-rules";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -660,6 +661,17 @@ async function main(): Promise<void> {
     is("with no place, no entry and no vault session (so no door)", [...(await nothing(gone, lesson(50))), before.calls], [0, 0, []]);
     is("control: the same person in another store, not deleted there, opens", (await openSubmissionDoor({ ...ask(gone, lesson(50)), listId: "list_other_store" }, world().steps)).ok, true);
 
+    // Deleted long ago, and back in the course since: the print stays for good, and says nothing of this open (#6016).
+    const back = "d5".repeat(16);
+    for (const [seconds, answer] of [[ERASURE_SECONDS + 60, true], [ERASURE_SECONDS - 60, false]] as const) {
+      await redis.pipeline([suppressCommand("list_erased_back", "bob@example.com", Math.floor(Date.now() / 1000) - seconds)]);
+      is(`deleted ${seconds / 60} minutes ago: the open is ${answer ? "let through" : "refused"}`, (await openSubmissionDoor({ ...ask(back, lesson(55)), nowSeconds: Math.floor(Date.now() / 1000), listId: "list_erased_back" }, world().steps)).ok, answer);
+    }
+    await redis.pipeline([suppressCommand("list_erased_back", "bob@example.com", Math.floor(Date.now() / 1000) - ERASURE_SECONDS - 60)]);
+    is("but not when this request began before that deletion could be over", (await openSubmissionDoor({ ...ask(back, lesson(56)), nowSeconds: Math.floor(Date.now() / 1000) - 120, listId: "list_erased_back" }, world().steps)).ok, false);
+    await redis.pipeline([["HSET", "nl:erased:list_erased_back", suppressionPrint("list_erased_back", "bob@example.com"), "soon"]]);
+    is("a print that does not read is unknown, never 'not deleted'", await threw(() => openSubmissionDoor({ ...ask(back, lesson(56)), listId: "list_erased_back" }, world().steps)), "unknown");
+
     // Deleted between the open's first ask and its place: the second ask catches it and the place is given back.
     const racing = "d1".repeat(16);
     const original = redis.pipeline.bind(redis);
@@ -687,17 +699,17 @@ async function main(): Promise<void> {
     const unsure = "d2".repeat(16);
     let broken = false;
     redis.pipeline = (async (list: (string | number)[][]) => {
-      if (!broken && list[0]?.[0] === "HEXISTS" && list[0][1] === "nl:erased:list_erased_unknown") {
+      if (!broken && list[0]?.[1] === ERASED_WITHIN && list[0][3] === "nl:erased:list_erased_unknown") {
         broken = true;
         return ["maybe"];
       }
       return original(list);
     }) as typeof redis.pipeline;
-    // The first ask is let through: HEXISTS of a print never written answers 0 on the stand-in; break the second only.
+    // The first ask is let through: ERASED_WITHIN of a print never written answers 0 on the stand-in; break the second only.
     let asked = 0;
     const breaking = redis.pipeline;
     redis.pipeline = (async (list: (string | number)[][]) => {
-      if (list[0]?.[0] === "HEXISTS" && list[0][1] === "nl:erased:list_erased_unknown" && (asked += 1) === 1) return original(list);
+      if (list[0]?.[1] === ERASED_WITHIN && list[0][3] === "nl:erased:list_erased_unknown" && (asked += 1) === 1) return original(list);
       return breaking(list);
     }) as typeof redis.pipeline;
     const unsureWorld = counting();
@@ -749,7 +761,7 @@ async function main(): Promise<void> {
     const lateWorld = counting();
     redis.pipeline = (async (list: (string | number)[][]) => {
       const reply = await original(list);
-      if (list[0]?.[0] === "HEXISTS" && list[0][1] === "nl:erased:list_erased_late" && (asks += 1) === 2) {
+      if (list[0]?.[1] === ERASED_WITHIN && list[0][3] === "nl:erased:list_erased_late" && (asks += 1) === 2) {
         redis.pipeline = original;
         await original([suppressCommand("list_erased_late", "bob@example.com", NOW)]);
         erasedLate = await forgetSubmissionsPerson(FOLDER, late, lateFiles, world().steps).catch((error: unknown) => String(error));

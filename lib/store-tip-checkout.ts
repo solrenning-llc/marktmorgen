@@ -13,9 +13,8 @@
 import { createHash } from "node:crypto";
 import type { Store } from "@/lib/store";
 import { askBillingAddress } from "@/lib/billing-address";
-import { STORE_ID_PATTERN, ensureStatsId, saleHandles, storeIdCommand, storeRef, withLiveStore } from "@/lib/store";
+import { STORE_ID_PATTERN, erasingSince, saleHandles, storeForRefExact, storeIdExists, storeRef } from "@/lib/store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { setIfHeldOnly } from "@/lib/redis-lock";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { canSell } from "@/lib/store-checkout";
 import { StripeError, onAccount } from "@/lib/stripe-account";
@@ -25,7 +24,6 @@ import { isHouseStore } from "@/lib/house-store";
 import { tipsWords } from "@/lib/buyer-words/tips";
 import { MAX_TIP_MESSAGE, tipInRange } from "@/lib/store-tips";
 import { applyShare } from "@/lib/platform-share";
-import { setWhileStoreLive } from "@/lib/store-live-cache";
 
 /** What the creator's list of sales calls it, in the studio's English. */
 export const TIP_TITLE = "Support";
@@ -70,17 +68,15 @@ export function tipsOpen(store: Store): boolean {
 }
 
 /**
- * Writes the mark while the store is live. A store whose own id key is missing reads as gone there, though it is not:
- * ensureStoreId (lib/store.ts) saves the record and writes that key in a second call, which can fail. So on "gone" the
- * record is read under the store's lock, the missing key is written back if this store is there and not being erased,
- * and the mark is tried once more.
+ * Whether this store is still there and no erasure of it has begun. The erasure is asked first: its last step takes
+ * its own mark and the store's record away together. A store from before ids, or whose id's key was never written
+ * (ensureStoreId, lib/store.ts, writes it second), is told by its record.
  */
-async function keepTipMark(store: Store, sessionId: string): Promise<boolean> {
-  const write = () => setWhileStoreLive(store, tipMarkKey(store, sessionId), "1", TIP_MARK_SECONDS);
-  const first = await write();
-  if (first !== "gone" || !STORE_ID_PATTERN.test(store.sid)) return first === "kept";
-  await withLiveStore(store, (current, held) => setIfHeldOnly(held, storeIdCommand(current.sid)[1], storeRef(current), { absent: true }));
-  return (await write()) === "kept";
+async function stillThere(store: Store): Promise<boolean> {
+  if ((await erasingSince(storeRef(store))) !== null) return false;
+  if (await storeIdExists(store.sid)) return true;
+  const now = await storeForRefExact(storeRef(store));
+  return now !== null && (STORE_ID_PATTERN.test(store.sid) ? now.sid === store.sid : saleHandles(now).has(store.handle));
 }
 
 /** Opens the checkout for one gift and returns where to send the visitor. */
@@ -92,16 +88,6 @@ export async function createTipCheckout(
   channel: Record<string, string> = {},
 ): Promise<{ url: string; id: string }> {
   if (!tipsOpen(store) || !store.stripeAccountId) throw new Error("This store takes no support");
-  // A store from before ids is told from its owner's next store only by its statsId (lib/store-live-cache.ts,
-  // storeLiveFence), so one without it could never have its mark written below. It is given one first, and the
-  // record read back is used only while its handle is still this store's: otherwise the checkout is refused before
-  // Stripe is asked (Claude 1's note in the triple audit of #5213).
-  if (!STORE_ID_PATTERN.test(store.sid) && !store.statsId) {
-    const kept = await ensureStatsId(store.email);
-    if (!kept || kept.handle !== store.handle) throw new Error("This store takes no support");
-    store = kept;
-    if (!tipsOpen(store) || !store.stripeAccountId) throw new Error("This store takes no support");
-  }
   // Checked again where the charge is built, whatever the route checked.
   if (!tipInRange(amount, store.currency)) throw new Error("An amount out of range");
   const w = tipsWords(store.language);
@@ -159,11 +145,17 @@ export async function createTipCheckout(
   // Recorded before the visitor is sent, so the page they come back to asks
   // Stripe about this session and no other (readTip). A mark Redis does not
   // confirm is a checkout not handed out: the visitor is told it failed and
-  // may try again, and the unpaid session expires on Stripe's side. Written
-  // only while the store is still live, in one step (Codex L-20261119-1636):
-  // a store whose erasure began while Stripe was answering gets no mark back
-  // and hands out no payment page.
-  if (!SESSION_ID_PATTERN.test(session.id) || !isRedisConfigured() || !(await keepTipMark(store, session.id))) throw new Error("The gift's checkout could not be recorded");
+  // may try again, and the unpaid session expires on Stripe's side.
+  const marked = SESSION_ID_PATTERN.test(session.id) && isRedisConfigured()
+    ? repliesFor(await redisPipeline([["SET", tipMarkKey(store, session.id), "1", "EX", TIP_MARK_SECONDS]]), 1)
+    : null;
+  if (!marked || marked[0] !== "OK") throw new Error("The gift's checkout could not be recorded");
+  // Stripe can take seconds to answer, and the store's erasure may have begun meanwhile (#5155): then no payment page
+  // is handed out, and the mark goes. Not known is refused too, and the visitor may try again.
+  if (!(await stillThere(store).catch(() => false))) {
+    await redisPipeline([["DEL", tipMarkKey(store, session.id)]]).catch(() => {});
+    throw new Error("The store is not there any more, or could not be read");
+  }
   return { url: session.url, id: session.id };
 }
 

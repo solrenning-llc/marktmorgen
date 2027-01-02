@@ -6,7 +6,7 @@
  */
 import { normaliseEmail } from "@/lib/auth";
 import { checkMember, joinServer } from "@/lib/discord-access";
-import { forgetServer } from "@/lib/discord-store";
+import { forgetMemberIfSame, forgetServer } from "@/lib/discord-store";
 import { emailKey, storeKey } from "@/lib/learn";
 import { makeWorld } from "./erasure-world";
 import { store as redis } from "./redis-stub";
@@ -105,11 +105,11 @@ async function main(): Promise<void> {
   meanwhile = () => forgetServer(room, store.sid);
   let refusals = 0;
   redis.pipeline = (async (commands: Command[]) => {
-    if (commands[0][0] === "HDEL" && (refusals += 1)) return [null];
+    if (String(commands[0][1]).startsWith("-- marktmorgen:order-write-if-same") && (refusals += 1)) return [null];
     return real(commands);
   }) as typeof redis.pipeline;
   is("they are in, and still kept", [(await join()).ok, refusals, left()], [true, 1, kept]);
-  is("a check that cannot forget them is not done", [await checkMember(store.sid, USER).then(() => "answered", () => "failed"), left()[0]], ["failed", 1]);
+  is("a check that cannot forget them is not done", [await checkMember(store.sid, USER).then(() => "answered", () => "failed"), left()], ["failed", kept]);
   redis.pipeline = real;
   is("the next one is", [await checkMember(store.sid, USER), left()], ["gone", clean]);
 
@@ -133,9 +133,46 @@ async function main(): Promise<void> {
   };
   is("while the first tab's join looks at the server", [(await join()).ok, redis.run(["HGET", `nl:dc:mem:${room}`, USER]), left()[1]], [true, anew(), USER]);
   redis.run(["DEL", `nl:dc:srv:${room}`]);
-  held((c) => c[0] === "ZREM");
+  held((c) => c[0] === "GET" && String(c[1]).startsWith("nl:dc:addr:"));
   redis.run(["HSET", `nl:dc:mem:${room}`, USER, JSON.stringify({ e: EMAIL, n: "before", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
   is("while a check that found no server forgets them", [await checkMember(store.sid, USER), redis.run(["HGET", `nl:dc:mem:${room}`, USER]), left()[1]], ["gone", anew(), USER]);
+  redis.run(["DEL", `nl:dc:srv:${room}`]);
+  redis.run(["ZADD", "nl:dc:due", 1, due]);
+  held((c) => c[0] === "GET" && String(c[1]).startsWith("nl:dc:addr:"));
+  redis.run(["HSET", `nl:dc:mem:${room}`, USER, JSON.stringify({ e: EMAIL, n: "before", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
+  is("and they stay in line for their checks", [await checkMember(store.sid, USER), left()], ["gone", kept]);
+
+  part("Two joins in one second write the same of the buyer, yet the first never forgets what the second wrote");
+  const rows: string[] = [];
+  for (let i = 0; i < 2; i += 1) {
+    connect(SERVER);
+    await joinServer({ store, email: EMAIL, accessToken: "synthetic-access", user: { id: USER, name: "buyer" }, now: 1_800_000_000_000 });
+    rows.push(String(redis.run(["HGET", `nl:dc:mem:${room}`, USER])));
+  }
+  const bare = rows.map((row) => ({ ...JSON.parse(row), j: null }));
+  is("the same but for the mark of the join", [bare[0], rows[0] === rows[1]], [bare[1], false]);
+  await forgetMemberIfSame(room, store.sid, USER, rows[0], EMAIL);
+  is("the older row forgets nobody", left(), kept);
+
+  part("The address's link is another account's by now: it is not touched");
+  redis.run(["SET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`, "123456789012345679"]);
+  await forgetMemberIfSame(room, store.sid, USER, rows[1], EMAIL);
+  is("the row and the place in line go, the link stays", left(), [0, "123456789012345679", false]);
+
+  part("What it costs to forget somebody left behind");
+  redis.run(["DEL", `nl:dc:mem:${room}`]);
+  redis.run(["SET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`, USER]);
+  redis.run(["HSET", `nl:dc:mem:${room}`, USER, rows[1]]);
+  redis.run(["ZADD", "nl:dc:due", 1, due]);
+  let sent = 0;
+  redis.pipeline = (async (commands: Command[]) => {
+    sent += commands.length;
+    return real(commands);
+  }) as typeof redis.pipeline;
+  const before = redis.scriptCalls;
+  await forgetMemberIfSame(room, store.sid, USER, rows[1], EMAIL);
+  redis.pipeline = real;
+  is("12 commands, as Upstash bills them: inside the at most 14 of the registry", [sent + redis.scriptCalls - before, left()], [12, clean]);
   done();
 }
 

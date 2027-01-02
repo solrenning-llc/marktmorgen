@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { orderWrite } from "@/lib/order-data";
+import { orderWrite, orderWriteIfSame } from "@/lib/order-data";
 import { emailKey, storeKey } from "@/lib/learn";
 import { normaliseEmail } from "@/lib/auth";
 import type { Store } from "@/lib/store";
@@ -291,6 +291,8 @@ export type Member = {
   checked: number;
   /** Removals from the server Discord refused in a row, once their access ended (lib/discord-access.ts); absent for none. */
   k?: number;
+  /** Which join wrote the row, so two in one second are told apart (#4669); absent on one from before. */
+  j?: string;
 };
 
 /**
@@ -302,7 +304,7 @@ export async function readMember(room: string, userId: string): Promise<Member |
   return (await readMemberRow(room, userId))?.member ?? null;
 }
 
-/** readMember with the row's text as read, so a write decided from it is made only over that row (keepCheckedMember). */
+/** readMember with the row's text as read, so what is decided from it is done only to that row (forgetMemberIfSame). */
 export async function readMemberRow(room: string, userId: string): Promise<{ member: Member; raw: string } | null> {
   if (!SNOWFLAKE.test(userId)) return null;
   const raw = oneReply(await redisPipeline([["HGET", membersKey(room), userId]]), "a Discord member record");
@@ -365,6 +367,19 @@ export async function forgetMember(room: string, sid: string, userId: string, em
   if (!replies || !replies.every((reply) => { const count = countOf(reply); return count === 0 || count === 1; })) {
     throw new UnknownReplyError("the deletion of a Discord member");
   }
+}
+
+/**
+ * Forgets a person as forgetMember does, in one step and only while their row is still `raw` (#4669): one who joined
+ * again meanwhile keeps their row, link and place in the line. An answer that is not known throws.
+ */
+export async function forgetMemberIfSame(room: string, sid: string, userId: string, raw: string, email: string): Promise<void> {
+  const linked = (await accountOf(room, email)) === userId;
+  await orderWriteIfSame({ sid }, [{ key: membersKey(room), field: userId, sha1: createHash("sha1").update(raw).digest("hex") }], [
+    ["HDEL", membersKey(room), userId],
+    ["ZREM", DUE_KEY, `${sid}|${userId}`],
+    ...(linked ? [["DEL", addressKey(room, email)]] : []),
+  ]);
 }
 
 /** Takes a person off the line when there is nobody left to check: their store, server or member record is gone. */

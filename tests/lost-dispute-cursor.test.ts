@@ -38,6 +38,8 @@ const lookedUp = new Set<string>();
 let refundsList: Record<string, unknown>[] = [];
 let eventsOn = true;
 let eventsDown = false;
+/** What a page that starts after this many events says, in place of Stripe's own. */
+let wrongAt = -1, wrong: unknown = null;
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input));
   if (url.pathname === "/v1/checkout/sessions" && url.searchParams.get("payment_intent")) lookedUp.add(String(url.searchParams.get("payment_intent")));
@@ -57,6 +59,7 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   const after = url.searchParams.get("starting_after");
   const from = after ? events.findIndex((e) => e.id === after) + 1 : 0;
   const limit = Number(url.searchParams.get("limit") ?? 10);
+  if (from === wrongAt) return new Response(JSON.stringify(wrong));
   const data = events.slice(from, from + limit);
   return new Response(JSON.stringify({ object: "list", data, has_more: from + limit < events.length }));
 }) as typeof fetch;
@@ -236,6 +239,38 @@ async function main(): Promise<void> {
   await (await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, LOST_DISPUTE_PAGES, key)).commit();
   const other = await lostDisputesSince(ACCOUNT, since - 60, Number.POSITIVE_INFINITY, LOST_DISPUTE_PAGES, key);
   is("a run with another window starts from the newest", other.rows[0].id, events[0].id);
+
+  part("A page that promises more and leads no further is not the end of the list (#4740)");
+  const list = (data: unknown[], has_more = true) => ({ object: "list", data, has_more });
+  const place = async (of: string) => String((await redis.pipeline([["GET", of]]))[0]).split("|")[1] ?? null;
+  const cases: [string, number, (at: number) => unknown][] = [
+    ["is empty", 0, () => list([])],
+    ["ends on an id that is no event's", 2, (at) => list([events[at], { ...events[at + 1], id: "du_other" }])],
+    ["ends where it began", 2, (at) => list([events[at], events[Math.max(at - 1, 0)]])],
+  ];
+  for (const [what, rows, answer] of cases) {
+    const own = lostCursorKey("keys", "u".repeat(32));
+    await redis.pipeline([["DEL", own]]);
+    const run = async (pages: number) => {
+      const read = await lostDisputesSince(ACCOUNT, since, Number.POSITIVE_INFINITY, pages, own);
+      await read.commit();
+      return read;
+    };
+    // The second page of a run, then the first page of the next one, then Stripe answers as it should.
+    wrongAt = 100; wrong = answer(100);
+    const cut = await run(3);
+    is(`a page that ${what}: not complete, and the place before it is kept`, [cut.complete, cut.rows.length, await place(own)], [false, 100 + rows, events[99].id]);
+    const still = await run(3);
+    is("met again from that place: not complete, and the place is let go, so no run stands there for good", [still.complete, still.resumed, await place(own)], [false, true, null]);
+    wrongAt = -1;
+    const all = [await run(3), await run(3)];
+    is("once it reads, every dispute is read, and the sweep is complete", [new Set(all.flatMap((r) => r.rows.map((row) => row.id))).size, all.map((r) => r.complete)], [TOTAL, [false, true]]);
+  }
+  wrongAt = 0; wrong = list([]);
+  is("an empty first page that promises more: not complete", (await lostDisputesSince(ACCOUNT, since)).complete, false);
+  wrong = list([], false);
+  is("control: an empty page with nothing after it is the end", (await lostDisputesSince(ACCOUNT, since)).complete, true);
+  wrongAt = -1;
   done();
 }
 

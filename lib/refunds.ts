@@ -360,6 +360,9 @@ export async function confirmLostRead(read: LostRead, seenKey: string): Promise<
   return true;
 }
 
+/** An event's id, as Stripe writes it: what a page that promises more must end on, and what a kept place must be. */
+const EVENT_ID = /^evt_[A-Za-z0-9]{6,255}$/;
+
 /** The cursor of this window, and the newest closing the sweep has seen so far (0 when there is none). */
 async function readCursor(key: string | undefined, since: number): Promise<{ after: string; newest: number }> {
   if (!key) return { after: "", newest: 0 };
@@ -367,7 +370,7 @@ async function readCursor(key: string | undefined, since: number): Promise<{ aft
   if (typeof value !== "string") return { after: "", newest: 0 };
   const [at, id, top] = value.split("|");
   const newest = Number(top);
-  return at === String(since) && /^evt_[A-Za-z0-9]{6,255}$/.test(id ?? "") && Number.isSafeInteger(newest) && newest >= 0
+  return at === String(since) && EVENT_ID.test(id ?? "") && Number.isSafeInteger(newest) && newest >= 0
     ? { after: id as string, newest }
     : { after: "", newest: 0 };
 }
@@ -389,8 +392,9 @@ export async function lostDisputesSince(
   // not only past this run's older ones (which would read the same newest pages again, run after run).
   // Nothing is written here (review of #2158, inbox C4-24): the job confirms the place with confirmLostRead() only once
   // it has handled every row read, so a row skipped for its lookups, its time or an error is read again next run.
-  const leave = (complete: boolean): LostRead => {
-    const place: (string | number)[] | null = !cursor ? null : complete || !after ? ["DEL", cursor] : ["SET", cursor, `${window}|${after}|${newest}`, "EX", CURSOR_SECONDS];
+  // `over`: the place this run started from leads no further, so it is let go and the next run starts from the newest.
+  const leave = (complete: boolean, over = false): LostRead => {
+    const place: (string | number)[] | null = !cursor ? null : complete || over || !after ? ["DEL", cursor] : ["SET", cursor, `${window}|${after}|${newest}`, "EX", CURSOR_SECONDS];
     return {
       rows: found,
       complete,
@@ -432,9 +436,11 @@ export async function lostDisputesSince(
         charge: { object: "charge", id: chargeId, disputed: true, dispute: disputeMoneyFields(dispute) },
       });
     }
-    const last = events[events.length - 1];
-    if (listed.has_more !== true || !last || typeof last.id !== "string") return leave(true);
-    after = last.id;
+    if (listed.has_more !== true) return leave(true);
+    // More is promised, and a page that is empty, or ends on no event to go on from, has not reached the end (#4740).
+    const last = events[events.length - 1]?.id;
+    if (typeof last !== "string" || !EVENT_ID.test(last) || last === after) return leave(false, after === kept.after);
+    after = last;
   }
   return leave(false);
 }

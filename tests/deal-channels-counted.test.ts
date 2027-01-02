@@ -67,7 +67,7 @@ async function main(): Promise<void> {
   const refused = await draw();
   is("Stripe is not read", stripeCalls, 0);
   is("and the table says how many this needs and how many are left", refused.includes(`This needs ${BUYER_LEDGER_UNITS} of your studio requests, and only 3 are left.`), true);
-  is("nothing more was counted, and nothing is said to have been used", [await used(), refused.includes("This try used")], [allowanceFor(store, "studio") - 3, false]);
+  is("nothing more was counted, and nothing is said to have been used", [await used(), /This try (used|may)/.test(refused)], [allowanceFor(store, "studio") - 3, false]);
 
   part("With enough left");
   await redisPipeline([["SET", studioKey()!, "1"]]);

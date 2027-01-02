@@ -11,6 +11,7 @@
  *   nl:lc:<course>:seen         string when the studio last showed the creator the comments
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { WHOLE_TEXT_LUA } from "@/lib/redis-whole-text";
 import { type DataStore, giveData, needData } from "@/lib/store-data";
 import { DATA_STEP_BYTES, ENTRY_BYTES, dataBytes } from "@/lib/store-data-rules";
 import { UnknownReply, exactReplies, plainList, replyCount } from "@/lib/redis-exact";
@@ -114,13 +115,14 @@ function confirmedCommentRefusal(reply: unknown): "parent" | "replies" | "full" 
  * replies full, 4 lesson full. Every other non-write receipt is unknown.
  */
 export const ADD_LESSON_COMMENT = `-- marktmorgen:lesson-comments-add:v2
+${WHOLE_TEXT_LUA}
 local parentId = ARGV[1]
 local lessonId = ARGV[2]
 local replies = 0
 if parentId ~= "" then
   local raw = redis.call("HGET", KEYS[1], parentId)
   if not raw then return {1, 0, 0, 0, 0} end
-  local ok, parent = pcall(cjson.decode, raw)
+  local ok, parent = pcall(cjson.decode, whole(raw))
   if not ok or type(parent) ~= "table" or parent.id ~= parentId or parent.l ~= lessonId or (parent.r ~= nil and parent.r ~= cjson.null) then return {3, 0, 0, 0, 0} end
   replies = tonumber(redis.call("HGET", KEYS[4], parentId) or "0")
   local mostReplies = tonumber(ARGV[6])
@@ -147,6 +149,7 @@ return {kept, lesson, newest, trimmed, count}`;
  * link or index returns unknown before any mutation.
  */
 const DELETE_THREAD = `-- marktmorgen:lesson-comment-thread-delete:v1
+${WHOLE_TEXT_LUA}
 local target = ARGV[1]
 local lesson = ARGV[2]
 local most = tonumber(ARGV[3])
@@ -156,7 +159,7 @@ local function validId(value)
   return type(value) == "string" and string.len(value) == 12 and string.match(value, "^[a-z0-9]+$") ~= nil
 end
 local function parsed(raw, expected)
-  local ok, comment = pcall(cjson.decode, raw)
+  local ok, comment = pcall(cjson.decode, whole(raw))
   if not ok or type(comment) ~= "table" or comment.id ~= expected or comment.l ~= lesson or type(comment.b) ~= "string" or type(comment.t) ~= "string" then return nil, false, false end
   local parent = comment.r
   if parent == cjson.null then parent = nil end
@@ -444,6 +447,7 @@ export async function setHidden(courseId: string, id: string, hidden: boolean): 
  * comments; ARGV: "drop" or "ids", then the ids.
  */
 export const TAKE_LESSON_COMMENTS = `-- marktmorgen:lesson-comments-take:v2
+${WHOLE_TEXT_LUA}
 local drop = ARGV[1] == "drop"
 local ids = {}
 if drop then
@@ -468,7 +472,7 @@ for _, id in ipairs(ids) do
       taken[id] = true
       redis.call("HDEL", KEYS[1], id)
       table.insert(gone, raw)
-      local ok, c = pcall(cjson.decode, raw)
+      local ok, c = pcall(cjson.decode, whole(raw))
       if ok and type(c) == "table" then
         local parent = c.r
         if parent == cjson.null then parent = nil end
@@ -486,7 +490,7 @@ if next(tops) ~= nil then
     for _, id in ipairs(redis.call("ZRANGE", KEYS[k], 0, -1)) do
       local raw = redis.call("HGET", KEYS[1], id)
       if raw then
-        local ok, c = pcall(cjson.decode, raw)
+        local ok, c = pcall(cjson.decode, whole(raw))
         if ok and type(c) == "table" and type(c.r) == "string" and tops[c.r] then
           redis.call("HDEL", KEYS[1], id)
           redis.call("HDEL", KEYS[3], id)
@@ -683,6 +687,7 @@ export async function dropLessonComments(courseId: string, lessonIds: string[], 
  * id in the same order. Answers how many comments went.
  */
 export const FORGET_LESSON_COMMENTS = `-- marktmorgen:lesson-comments-forget:v2
+${WHOLE_TEXT_LUA}
 local who = ARGV[1]
 local lessons = {}
 for i = 5, #KEYS do lessons[ARGV[i - 3]] = KEYS[i] end
@@ -691,7 +696,7 @@ local all = {}
 local flat_raw = {}
 local tops = {}
 for i = 1, #flat, 2 do
-  local ok, c = pcall(cjson.decode, flat[i + 1])
+  local ok, c = pcall(cjson.decode, whole(flat[i + 1]))
   if ok and type(c) == "table" then
     all[flat[i]] = c
     flat_raw[flat[i]] = flat[i + 1]

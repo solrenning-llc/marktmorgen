@@ -16,6 +16,7 @@
  * its room back. The forms themselves are few and bounded (MAX_FORMS).
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { WHOLE_TEXT_LUA } from "@/lib/redis-whole-text";
 import { type DataStore, giveData, needData, noteData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { UnknownReply, exactReplies, plainList } from "@/lib/redis-exact";
@@ -284,14 +285,16 @@ export async function responseCounts(statsId: string | null, ids: string[]): Pro
 /**
  * Removes, from every list of responses given, each response one of whose
  * answers is this address (ARGV[1], lower case), on the Redis side so no
- * response travels. Answers how many went.
+ * response travels. An answer cut in the middle of an emoji still reads
+ * (lib/redis-whole-text.ts). Answers how many went.
  */
 export const FORGET_FORM_PERSON = `-- marktmorgen:form-forget:v2
+${WHOLE_TEXT_LUA}
 local out = {}
 for k = 1, #KEYS do
   local items = redis.call("LRANGE", KEYS[k], 0, -1)
   for _, raw in ipairs(items) do
-    local ok, value = pcall(cjson.decode, raw)
+    local ok, value = pcall(cjson.decode, whole(raw))
     local hit = false
     if ok and type(value) == "table" and type(value.answers) == "table" then
       for _, answer in pairs(value.answers) do

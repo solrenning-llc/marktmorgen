@@ -149,6 +149,14 @@ class HyperLogLog {
 /** A value as the string commands read it: a HyperLogLog is a string in Redis. */
 const asText = (held: Entry | undefined): Entry | undefined => (held instanceof HyperLogLog ? held.text() : held);
 
+/**
+ * A kept JSON as the scripts that decode it read it: a lone surrogate's escape is U+FFFD first (STORE_FOR_HIT,
+ * WHOLE_TEXT_LUA), so what a script does with the text is the same here. JSON.parse takes such an escape where Redis's
+ * cjson refuses it: that a script asks for the text whole is held on a real Redis (scripts/test_half_emoji_redis.py).
+ */
+const cjsonText = (kept: string): string =>
+  kept.replace(/\\(u[dD][89a-fA-F][0-9a-fA-F]{2}|[^])/g, (whole, escape: string) => (escape.length === 5 ? "\\ufffd" : whole));
+
 export class MemoryRedis {
   /** When a key stops existing, in ms since the epoch. */
   private until = new Map<string, number>();
@@ -944,7 +952,7 @@ export class MemoryRedis {
           const saved = this.run(["GET", flows]);
           let listed: unknown = null;
           try {
-            listed = typeof saved === "string" ? JSON.parse(saved) : null;
+            listed = typeof saved === "string" ? JSON.parse(cjsonText(saved)) : null;
           } catch {
             listed = null;
           }
@@ -3593,7 +3601,7 @@ export class MemoryRedis {
             const parentRaw = this.run(["HGET", comments, parentId]);
             if (typeof parentRaw !== "string") return [1, 0, 0, 0, 0];
             try {
-              const parent = JSON.parse(parentRaw) as { id?: unknown; l?: unknown; r?: unknown };
+              const parent = JSON.parse(cjsonText(parentRaw)) as { id?: unknown; l?: unknown; r?: unknown };
               if (parent.id !== parentId || parent.l !== lessonId || (parent.r !== undefined && parent.r !== null)) return [3, 0, 0, 0, 0];
             } catch { return [3, 0, 0, 0, 0]; }
             count = Number(this.run(["HGET", replies, parentId]) ?? 0);
@@ -3619,7 +3627,7 @@ export class MemoryRedis {
           const validId = (value: unknown): value is string => typeof value === "string" && /^[a-z0-9]{12}$/.test(value);
           const parsed = (value: string, expected: string): { r: string | null; hidden: boolean } | null => {
             try {
-              const row = JSON.parse(value) as { id?: unknown; l?: unknown; b?: unknown; t?: unknown; r?: unknown; h?: unknown };
+              const row = JSON.parse(cjsonText(value)) as { id?: unknown; l?: unknown; b?: unknown; t?: unknown; r?: unknown; h?: unknown };
               if (row.id !== expected || row.l !== lessonId || typeof row.b !== "string" || typeof row.t !== "string") return null;
               if (row.r !== undefined && row.r !== null && !validId(row.r)) return null;
               return { r: typeof row.r === "string" ? row.r : null, hidden: row.h === true };
@@ -3666,7 +3674,7 @@ export class MemoryRedis {
           const held = this.data.get(comments);
           const rows = new Map<string, { b?: string; r?: string | null; l?: string }>();
           if (held instanceof Map) for (const [id, raw] of held) {
-            try { rows.set(id, JSON.parse(raw)); } catch { /* not a comment */ }
+            try { rows.set(id, JSON.parse(cjsonText(raw))); } catch { /* not a comment */ }
           }
           const tops = new Set([...rows].filter(([, c]) => c.b === who && !c.r).map(([id]) => id));
           const raws = new Map(held instanceof Map ? [...held] : []);
@@ -3704,7 +3712,7 @@ export class MemoryRedis {
           const tops = new Set<string>();
           const gone: string[] = [];
           const decode = (raw: string): { r?: unknown } | null => {
-            try { const c = JSON.parse(raw); return c && typeof c === "object" ? c : null; } catch { return null; }
+            try { const c = JSON.parse(cjsonText(raw)); return c && typeof c === "object" ? c : null; } catch { return null; }
           };
           for (const id of asked) {
             if (taken.has(id)) continue;
@@ -3814,7 +3822,7 @@ export class MemoryRedis {
             const counts = new Map<string, number>();
             const kept = this.list(listKey).filter((raw) => {
               try {
-                const value = JSON.parse(raw) as { answers?: Record<string, unknown> };
+                const value = JSON.parse(cjsonText(raw)) as { answers?: Record<string, unknown> };
                 const hit = value && typeof value.answers === "object" && value.answers !== null && Object.values(value.answers).some((a) => typeof a === "string" && a.trim().toLowerCase() === address);
                 if (hit) counts.set(raw, (counts.get(raw) ?? 0) + 1);
                 return !hit;

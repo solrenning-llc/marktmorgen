@@ -154,7 +154,8 @@ export async function resolveAccess(
       if (owned[0]) access = { email, store: owned[0], ref: storeRef(owned[0]), role: "owner" };
     }
     if (!access) {
-      const [first] = await memberStores(email);
+      // The first is enough: nothing of this is counted yet, and each store read costs commands (#6292).
+      const [first] = await memberStores(email, "first");
       if (first) access = { email, store: first.store, ref: storeRef(first.store), role: first.role };
     }
   }

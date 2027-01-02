@@ -7,7 +7,7 @@
 import { redisPipeline } from "@/lib/redis";
 import { aboutKey, readAbout } from "@/lib/product-about";
 import { ERASING_KEY, STORE_ID_PATTERN, type Store, ensureStoreId, erasingField, storeIdCommand, storeRef } from "@/lib/store";
-import { giveData, needData, noteData } from "@/lib/store-data";
+import { giveData, needData, noteData, noteDataConfirmed } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 
 /**
@@ -94,11 +94,17 @@ export async function writeStoreAbout(store: Store, productId: string, text: str
   await writeWhileStoreLive(store, productId, text, null);
 }
 
-/** writeStoreAbout only where there is none: one that is there stays, and the room is told its size (#6277). */
+/**
+ * writeStoreAbout only where there is none: one that is there stays, and asks for no room (#6277). Its size is set again,
+ * confirmed or thrown, since a try before this one may have counted the size of `text` and stopped there.
+ */
 export async function writeStoreAboutIfNone(store: Store, productId: string, text: string): Promise<void> {
   const size = (kept: string) => [{ slot: `ab:${productId}`, bytes: kept ? dataBytes([kept], 1) : 0, set: true }];
-  await needData(store, size(text));
-  if ((await writeWhileStoreLive(store, productId, text, "")) === "changed") await noteData(store, size(await readAbout(store.statsId, productId)));
+  if (!(await readAbout(store.statsId, productId))) {
+    await needData(store, size(text));
+    if ((await writeWhileStoreLive(store, productId, text, "")) === true) return;
+  }
+  if (!(await noteDataConfirmed(store, size(await readAbout(store.statsId, productId))))) throw new Error("the size of a description could not be counted");
 }
 
 /**

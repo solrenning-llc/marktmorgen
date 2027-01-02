@@ -1,6 +1,6 @@
 /**
  * #6277: an import of products that stops between adding a step's drafts and writing their descriptions goes on where
- * it stopped: every draft is made once, with its description, and counted. Each write of the step is refused once, and
+ * it stopped: every draft is made once, with its description, and counted. Each thing that a run sends is refused once, and
  * landed once with its answer lost, and then again at one of four places in the next run. Synthetic.
  */
 import assert from "node:assert/strict";
@@ -156,6 +156,52 @@ test("what the creator writes while the next run goes on stays, and the store's 
   await finish(id);
   assert.deepEqual(await made(), WHOLE.map((p) => (p.title === "First guide" ? { ...p, about: OWN } : p)));
   assert.ok(await countsOwn(first.id));
+});
+
+test("no room, and the creator's own short words there: the import asks for none, and goes on", async () => {
+  const id = await stoppedAtDescription();
+  const store = (await storeForEmail(OWNER))!;
+  const [first, second] = await readAllListings(store);
+  await writeStoreAbout(store, first.id, "Short.");
+  await writeStoreAbout(store, second.id, "Short too.");
+  await noteData(store, [{ slot: "test:full", bytes: contentRoomFor(store) - (await dataUsed(store))!.used }]);
+  const job = await finish(id);
+  assert.deepEqual([job?.state, job?.counts.added, (await made()).map((p) => p.about)], ["done", 3, ["Short.", "Short too.", ""]]);
+});
+
+test("the size of the creator's words is counted also when its first count, or the first two, are lost", async () => {
+  for (const landed of [false, true]) {
+    for (const nth of [1, 2]) {
+      const id = await stoppedAtDescription();
+      const store = (await storeForEmail(OWNER))!;
+      const [first] = await readAllListings(store);
+      const plain = redis.pipeline;
+      const error = console.error;
+      console.error = () => undefined;
+      let wrote = false;
+      let counts = 0;
+      redis.pipeline = (async (batch: Batch) => {
+        const text = (part: string) => batch.some((command) => command.some((value) => String(value).includes(part)));
+        if (!wrote && text("-- marktmorgen:about-write-live")) {
+          wrote = true;
+          await plain([["SET", `nl:product:about:${store.statsId}:${first.id}`, OWN]]);
+        } else if (wrote && text(`ab:${first.id}`) && !text("about-write-live") && ++counts <= nth) {
+          if (landed) await plain(batch);
+          throw new Error(landed ? "answer lost" : "refused");
+        }
+        return plain(batch);
+      }) as typeof redis.pipeline;
+      await runImport(id, Date.now() + 30_000).catch(() => null);
+      redis.advance(10 * 60_000);
+      await runImport(id, Date.now() + 30_000).catch(() => null);
+      redis.pipeline = plain;
+      console.error = error;
+      const job = await finish(id);
+      assert.ok(counts >= nth, `setup: count ${nth} was sent`);
+      assert.deepEqual([job?.counts.added, (await made())[0].about], [3, OWN]);
+      assert.ok(await countsOwn(first.id), `${landed}, ${nth}`);
+    }
+  }
 });
 
 test("out of room when the next run writes what is missing: the import ends, and says why", async () => {

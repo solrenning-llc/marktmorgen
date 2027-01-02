@@ -1274,7 +1274,7 @@ async function productsStep(job: ImportJob, store: Store, rows: string[][]): Pro
     return false;
   });
   // Rows a run already worked on, before it stopped short of saving its place, are made once, never twice (#6277). Each
-  // row's mark names the product chosen for it: "<id>" before it is added, "+<id>" once it is known to be; "1" is done, with its description.
+  // row's mark names the product chosen for it: "<id>" before it is added, "+<id>" once it is known to be; "1" is done, and its description is not looked for.
   const marks = unseen.length ? markedRows(repliesFor(await redisPipeline([["HMGET", seenKey(job.id), ...unseen.map((d) => `m:${d.line}`)]]), 1)?.[0], unseen.length) : [];
   const ids = new Map(unseen.flatMap((d, i) => (marks[i] && marks[i] !== "1" ? [[d.line, marks[i].replace("+", "")] as const] : [])));
   const landed = new Map((ids.size ? await readListings(store, [...ids.values()]) : []).map((p) => [p.id, p]));

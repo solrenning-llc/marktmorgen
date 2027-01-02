@@ -50,7 +50,7 @@
 import { REFUND_DAYS } from "@/lib/plan";
 
 const DAY_SECONDS = 86_400;
-/** How far a yearly period may start after its payment and still be read: clock and webhook skew, never a month. */
+/** How far a yearly period may start after its payment and still be read: clock skew, never a month. */
 const PERIOD_START_SLACK_SECONDS = DAY_SECONDS;
 
 export type PlanRefundCharge = {

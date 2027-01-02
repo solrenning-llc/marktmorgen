@@ -163,7 +163,7 @@ const main = async () => {
     }) as typeof redis.pipeline;
     const said = await press(token);
     redis.pipeline = real;
-    is("turned on between the reads and the copy: both stay, and nothing moved", [said, await holding(FROM), await holding(TO), ...(await where()).slice(1)], ["/signin?status=move-unread", mine, own, "old"]);
+    is("turned on between the reads and the copy: both stay, and nothing moved", [said, await holding(FROM), await holding(TO), ...(await where()).slice(1)], ["/signin?status=move-has-login", mine, own, "old"]);
   }
   {
     const token = await linkToMove();

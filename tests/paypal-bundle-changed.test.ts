@@ -1,11 +1,9 @@
 /**
- * A buyer is not charged for a PayPal bundle that changed while they were on PayPal's page, when they come back for the
- * first time (#4351, Codex X5; #6349). After a try that PayPal was asked for, the order goes on as it did (#6363).
+ * A buyer is not charged for a PayPal bundle that changed while they were on PayPal's page (#4351, Codex X5; #6349).
  *
  * The order kept only the bundle's id, and the hand-over gives what the bundle holds by then: a creator who swapped a
  * product in between changed what the buyer got. An order now keeps a print of what the page offered. When the bundle
- * holds something else before the first try, or an ordinary product is a bundle by then, the order is closed and PayPal
- * is not asked. Through the two real routes. Synthetic only: PayPal is a stand-in for fetch, Redis is lib/redis-memory.ts.
+ * holds something else before a try to take the payment, or an ordinary product is a bundle by then, PayPal is not asked. Through the two real routes. Synthetic only: PayPal is a stand-in for fetch, Redis is lib/redis-memory.ts.
  */
 import { NextRequest } from "next/server";
 import { POST as payPayPal } from "@/app/api/store/paypal/checkout/route";
@@ -16,6 +14,7 @@ import { wordsIn } from "@/lib/buyer-words";
 import { importedKey } from "@/lib/imported-purchases";
 import { ORDER_KEY_BYTES } from "@/lib/order-data";
 import { LANGUAGES, type LanguageCode } from "@/lib/store-language";
+import { CAPTURE_TRIES_PER_ORDER } from "@/lib/paypal-sales";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, removeProduct, setPayPalSeller, setProductBundle, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
 import { channelCookieName, nextChannelCookie } from "@/lib/visit-channel";
 import { productIds } from "@/lib/catalog";
@@ -38,6 +37,8 @@ let made = 0;
 /** How many times PayPal was asked to take a payment, and whether it says no. */
 let captures = 0;
 let declines = false;
+/** Whether PayPal's answers about an order are lost on the way. */
+let lost = false;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
@@ -52,6 +53,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const order = /^\/v2\/checkout\/orders\/([A-Z0-9]+)\/capture$/.exec(url.pathname)?.[1];
   if (order) {
     captures += 1;
+    if (lost) throw new TypeError("fetch failed");
     if (declines) return json({ name: "UNPROCESSABLE_ENTITY", details: [{ issue: "INSTRUMENT_DECLINED" }] }, 422);
     const capture = { id: `3C679366HH9089${order.slice(-2)}`, status: "COMPLETED", amount: { currency_code: "USD", value: "49.00" } };
     return json({ id: order, status: "COMPLETED", payer: { email_address: `buyer${order.slice(-2)}@example.com` }, purchase_units: [{ payee: { merchant_id: SELLER }, payments: { captures: [capture] } }] }, 201);
@@ -119,6 +121,9 @@ async function main(): Promise<void> {
     return { said: where.searchParams.get("status") ?? where.pathname.split("/").pop(), asked: captures - before, given: raw === null ? "nothing" : (JSON.parse(String(raw)) as { items: string[] | null }).items };
   };
   const refused = { said: "paypal-changed", asked: 0, given: "nothing" };
+  /** A later return to an order nobody asked PayPal about: it does not know that, and says that nothing was handed over. */
+  const unsaid = { said: "paypal-error", asked: 0, given: "nothing" };
+  const waiting = async () => (await redis.pipeline([["ZCARD", `nl:ppsell:pending:${statsId}`]]))[0];
 
   part("Control: the bundle as it was offered");
   await hold([a, b]);
@@ -139,15 +144,16 @@ async function main(): Promise<void> {
     order = await press(pack);
     await hold(items === null ? null : [...items]);
     is(what, await back(order), refused);
-    is(`${what}: nothing is left waiting on PayPal`, (await redis.pipeline([["ZCARD", `nl:ppsell:pending:${statsId}`]]))[0], 0);
+    is(`${what}: nothing is left waiting on PayPal`, await waiting(), 0);
+    is(`${what}: a second return`, await back(order), unsaid);
   }
   await hold([a, b, c]);
   order = await press(pack);
   await hold([a, b]);
   is("one less", await back(order), refused);
   await hold([a, b, c]);
-  is("put back as it was, the order stays closed", await back(order), refused);
-  is("and a new one is paid", await back(await press(pack)), { said: "thanks", asked: 1, given: [a, b, c] });
+  is("put back as it was offered, the order is paid", await back(order), { said: "thanks", asked: 1, given: [a, b, c] });
+  is("and so is a new one", await back(await press(pack)), { said: "thanks", asked: 1, given: [a, b, c] });
   const d = await product("Map");
   await hold([a, b, d]);
   order = await press(pack);
@@ -164,7 +170,7 @@ async function main(): Promise<void> {
   if (!(await setProductBundle(OWNER, alone, [a, b])).ok) throw new Error("not a bundle");
   is("an ordinary product that became a bundle (#6349)", await back(order, alone), refused);
 
-  part("Two returns at the same moment: one of them decides, and nobody is told of no charge while another may charge");
+  part("Two returns at the same moment: nobody is told of no charge while another may charge");
   const plain = redis.pipeline.bind(redis);
   /** Comes back, and does `first` right before this return sends its command that begins with `words`. */
   const meanwhile = async (what: string, words: string[], first: () => Promise<void>) => {
@@ -185,35 +191,26 @@ async function main(): Promise<void> {
   order = await press(pack);
   await hold([a, c]);
   let other: unknown;
-  is("this one finds the change, and the other, which read the bundle before it, was counted first", await meanwhile(order, ["SET", "nl:ppsell:try:"], async () => {
+  is("this one finds the change, and the other, which read the bundle before it, takes the payment", await meanwhile(order, ["GET", "nl:ppsell:try:"], async () => {
     await hold([a, b]);
     other = await back(order);
-  }), { said: "paypal-confirming", asked: 1, given: [a, b] });
+  }), { said: "thanks", asked: 1, given: [a, b] });
   is("the other took the payment", other, { said: "thanks", asked: 1, given: [a, b] });
   order = await press(pack);
-  is("this one read the bundle before the change, and the other closed the order first", await meanwhile(order, ["INCR", "nl:ppsell:try:"], async () => {
-    await hold([a, c]);
-    other = await back(order);
-  }), refused);
-  is("the other said so too", other, refused);
-  await hold([a, b]);
-  order = await press(pack);
   await hold([a, c]);
-  is("both find the change, and the other closed the order first: nobody is taking the payment", await meanwhile(order, ["SET", "nl:ppsell:try:"], async () => {
+  is("both find the change: the first does not know what the other does", await meanwhile(order, ["GET", "nl:ppsell:try:"], async () => {
     other = await back(order);
-  }), refused);
-  is("the other said the same", other, refused);
-  const left = Number(redis.run(["TTL", `nl:ppsell:try:${order}`])) - 30 * 86_400;
-  is("a closed order is kept for thirty days from its opening, as its count would be", left <= 0 && left > -30, true);
-  for (const odd of [null, 7, "x", ""]) {
+  }), unsaid);
+  is("nor the other", [other, await waiting()], [unsaid, 0]);
+  for (const odd of [null, 1, "x", ""]) {
     await hold([a, b]);
     order = await press(pack);
     await hold([a, c]);
     redis.pipeline = (async (commands: (string | number)[][]) => {
       const replies = await plain(commands);
-      return commands[0]?.[0] === "SET" && String(commands[0][1]).startsWith("nl:ppsell:try:") ? [replies[0], odd] : replies;
+      return commands.length === 1 && commands[0][0] === "GET" && String(commands[0][1]).startsWith("nl:ppsell:try:") ? [odd] : replies;
     }) as typeof redis.pipeline;
-    is(`closing it answers ${JSON.stringify(odd)}: nothing is said of the money`, await back(order), { said: "paypal-error", asked: 0, given: "nothing" });
+    is(`the count answers ${JSON.stringify(odd)}: nothing is said of the money`, await back(order), unsaid);
     redis.pipeline = plain;
   }
 
@@ -235,14 +232,21 @@ async function main(): Promise<void> {
     is(`a print of ${JSON.stringify(wrong)}`, await back(order), { said: "paypal-error", asked: 0, given: "nothing" });
   }
 
-  part("Once a try to ask PayPal was counted, the money may be taken: the order goes on as before");
+  part("After a try that PayPal was asked for");
   await hold([a, b]);
   order = await press(pack);
   declines = true;
   is("PayPal says no", await back(order), { said: "paypal-declined", asked: 1, given: "nothing" });
   declines = false;
   await hold([a, c]);
-  is("approved again after the bundle changed", await back(order), { said: "thanks", asked: 1, given: [a, c] });
+  is("approved again after the bundle changed: PayPal is not asked", await back(order), unsaid);
+  await hold([a, b]);
+  order = await press(pack);
+  lost = true;
+  is("PayPal's answer is lost: it may have taken the payment", [await back(order), await waiting()], [{ said: "thanks", asked: 1, given: "nothing" }, 1]);
+  lost = false;
+  await hold([a, c]);
+  is("the next return asks for nothing, and still waits on PayPal", [await back(order), await waiting()], [{ said: "thanks", asked: 0, given: "nothing" }, 1]);
 
   part("The notice, and the record's weight");
   is("the notice is there in every language", (Object.keys(LANGUAGES) as LanguageCode[]).every((lang) => Boolean(wordsIn(lang).notices["paypal-changed"]?.title)), true);
@@ -276,18 +280,23 @@ async function main(): Promise<void> {
   const changed = await press(pack);
   await hold(later.slice(1));
   reads = 0;
-  is("one that changed is refused", await back(changed), refused);
-  const looked = reads;
-  for (let i = 0; i < 3; i += 1) await back(changed);
-  is(`its products are read by the first return alone: ${looked} reads, and no more`, [looked > 0, reads - looked], [true, 0]);
+  for (let i = 0; i < 8; i += 1) await back(changed);
+  const triedReads = CAPTURE_TRIES_PER_ORDER * PAYPAL_CAPTURE_WATCH.bundleReadsPerTryAtMost;
+  is(`eight returns to one that changed: ${reads} product records read, for three tries`, reads > 0 && reads <= triedReads, true);
+  const together = await press(pack);
+  await hold(later.slice(2));
+  reads = 0;
+  await Promise.all(Array.from({ length: 8 }, () => back(together)));
+  is(`and eight at the same moment: ${reads}`, reads > 0 && reads <= triedReads, true);
   await hold(later);
+  order = await press(pack);
   reads = 0;
   total = 0;
   const all = await back(order);
   const first = reads;
   redis.pipeline = pipe;
   is("as it was offered: paid, and the twenty handed over", [all.said, all.asked, [...(all.given as string[])].sort()], ["thanks", 1, [...later].sort()]);
-  is(`${first} product records read by the return that takes the payment, at most ${PAYPAL_CAPTURE_WATCH.bundleReadsAtMost}`, first > 0 && first <= PAYPAL_CAPTURE_WATCH.bundleReadsAtMost, true);
+  is(`${first} product records read by the return that takes the payment, at most ${PAYPAL_CAPTURE_WATCH.bundleReadsPerTryAtMost}`, first > 0 && first <= PAYPAL_CAPTURE_WATCH.bundleReadsPerTryAtMost, true);
   is(`the ${total} commands that return sent, inside half of the order's own work`, total * COMMAND < ORDER_COMPUTE / 2, true);
   done();
 }

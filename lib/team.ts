@@ -353,13 +353,15 @@ export async function setRequireTwoStep(store: Store, on: boolean, by: string): 
   const sid = store.sid;
   await withTeam(sid, async () => {
     const team = await readTeam(sid);
-    // Said and logged only when it was surely written (#4188): a rule taken for on while it is off lets a teammate in without it.
-    const written = await saveTeam(sid, { ...team, requireTwoStep: on });
-    if (!written && ((await readTeam(sid)).requireTwoStep === true) !== on) throw new UnknownReplyError("the team's two-step rule");
+    // Logged only when Redis says that it was written (#4188): a rule taken for on while it is off lets a teammate in without it.
+    if (!(await saveTeam(sid, { ...team, requireTwoStep: on }))) throw new UnknownReplyError("the team's two-step rule");
   });
-  await logTeam(sid, { who: by, role: "owner", what: on ? "Required two-step sign-in for the team" : "Stopped requiring two-step sign-in for the team" });
+  await logTwoStepRule(sid, on, by);
   return true;
 }
+
+export const logTwoStepRule = (sid: string, on: boolean, by: string) =>
+  logTeam(sid, { who: by, role: "owner", what: on ? "Required two-step sign-in for the team" : "Stopped requiring two-step sign-in for the team" });
 
 /**
  * What this person is on this store: its owner, one of its team, or nothing.

@@ -1,31 +1,38 @@
 /**
- * The team's two-step rule is said to be saved only when Redis says so, or when it is read back (#4188). The answer was
- * not read, so the owner could be told that two-step sign-in is required of the team while the record still had the
- * rule off, and a teammate who signs in by the emailed link was let in. Synthetic store, in-memory Redis; the answers are changed here.
+ * The team's two-step rule is said to be saved only when Redis says so, or when the team is read again and has it
+ * (#4188). The answer to its write was not read, so the owner could be told that two-step sign-in is required of the team
+ * while the record still had the rule off, and a teammate who signs in by the emailed link was let in. Through the Team
+ * page's own route. Synthetic store and sessions, in-memory Redis; the answers are changed here.
  */
-import { claimHandle, ensureStatsId, ensureStoreId, storeForEmail } from "@/lib/store";
+import { NextRequest } from "next/server";
+import { POST } from "@/app/api/store/team/route";
 import { keyStates, makeKey } from "@/lib/api-keys";
-import { putMember, readTeam, setMemberRole, setRequireTwoStep, teamTwoStepBlocks } from "@/lib/team";
-import { UnknownReplyError } from "@/lib/redis-reply";
+import { SESSION_COOKIE, openSession } from "@/lib/auth";
+import { pausePreview } from "@/lib/api-key-pause";
+import { claimHandle, ensureStatsId, ensureStoreId, storeForEmail } from "@/lib/store";
+import { putMember, readLog, readTeam, setMemberRole, teamTwoStepBlocks } from "@/lib/team";
+import { makePasskey } from "./passkey-world";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
+process.env.NIMBUS_DATA_KEY ??= "tests-only-not-a-real-deployment-secret";
 type Commands = (string | number)[][];
 const original = redis.pipeline.bind(redis);
+const LOST = "lost";
 
-/** The team record's SET answered `answer`, not written unless `made`, and its next reading answered `back` when given, while `work` runs. */
-async function setAnswered<T>(sid: string, answer: unknown[], work: () => Promise<T>, made = false, back?: unknown[]): Promise<T> {
+/** The team record's next SET answers `answer`, and every reading of it after that `back` when given; made unless `made` is false. */
+async function setAnswered<T>(sid: string, answer: unknown[] | typeof LOST, made: boolean, back: unknown[] | typeof LOST | undefined, work: () => Promise<T>): Promise<T> {
   let asked = false;
   redis.pipeline = (async (commands: Commands) => {
-    if (commands.length !== 1 || commands[0][1] !== `nl:team:${sid}`) return original(commands);
-    if (commands[0][0] === "GET" && asked && back) {
-      asked = false;
-      return back;
-    }
-    if (commands[0][0] !== "SET") return original(commands);
-    asked = true;
-    if (made) await original(commands);
-    return answer;
+    const [name, key] = commands[0] ?? [];
+    if (commands.length !== 1 || key !== `nl:team:${sid}`) return original(commands);
+    const put = name === "SET" && !asked;
+    if (name !== "SET" && !(name === "GET" && asked && back)) return original(commands);
+    if (put) asked = true;
+    if (name === "SET" && made) await original(commands);
+    const said = name === "SET" ? answer : back!;
+    if (said === LOST) throw new Error("synthetic: no answer");
+    return said;
   }) as typeof redis.pipeline;
   try {
     return await work();
@@ -34,61 +41,73 @@ async function setAnswered<T>(sid: string, answer: unknown[], work: () => Promis
   }
 }
 
-const logLines = async (sid: string) => ((await original([["LRANGE", `nl:team:log:${sid}`, 0, -1]])) as [unknown[]])[0]?.length ?? 0;
-
 async function main(): Promise<void> {
   redis.clear();
   const [OWNER, MATE] = ["owner@team-save.example", "mate@team-save.example"];
   await claimHandle(OWNER, "team-save-exact", "Team Save Exact", "");
   await ensureStatsId(OWNER);
   await ensureStoreId(OWNER);
+  await makePasskey(OWNER, "pk-owner").keep();
   const store = (await storeForEmail(OWNER))!;
   await putMember(store, MATE, "editor");
-
-  part("The owner turns on two-step sign-in for the team; the record's write answers in another shape");
-  for (const [label, answer] of [["no reply", []], ["null", [null]], ["two replies", ["OK", "OK"]], ["an error text", ["ERR"]], ["1", [1]]] as [string, unknown[]][]) {
-    const before = await logLines(store.sid);
-    const outcome = await setAnswered(store.sid, answer, () => setRequireTwoStep(store, true, OWNER)).then(
-      (value) => ({ value }),
-      (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)),
-    );
-    is(`${label}: unknown, never "done"`, outcome, "unknown");
-    is(`${label}: nothing logged as required, and the rule is still off`, [await logLines(store.sid) - before, (await readTeam(store.sid)).requireTwoStep === true], [0, false]);
-  }
-
-  part("The write made, and answered in another shape");
-  const lines = await logLines(store.sid);
-  is("read back on, so said as done, and logged once", [await setAnswered(store.sid, [null], () => setRequireTwoStep(store, true, OWNER), true), (await readTeam(store.sid)).requireTwoStep, await logLines(store.sid) - lines], [true, true, 1]);
-
-  part("Turned off, with the same answers");
-  const off = (made: boolean, back?: unknown[]) => setAnswered(store.sid, [null], () => setRequireTwoStep(store, false, OWNER), made, back).then(() => "said done", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
-  const then = await logLines(store.sid);
-  is("not written: unknown, still on, and nothing logged", [await off(false), (await readTeam(store.sid)).requireTwoStep === true, await logLines(store.sid) - then], ["unknown", true, 0]);
-  is("written: done", [await off(true), (await readTeam(store.sid)).requireTwoStep === true], ["said done", false]);
-
-  part("Neither the write nor its reading back is known");
-  for (const back of [[], [7], ["a", "b"], ["not a team"]]) {
-    for (const made of [true, false]) {
-      const before = await logLines(store.sid);
-      const on = await setAnswered(store.sid, [null], () => setRequireTwoStep(store, true, OWNER), made, back).then(() => "said done", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
-      is(`${made ? "written" : "not written"}, read back as ${JSON.stringify(back)}: never said as done, nor logged`, [on, (await logLines(store.sid)) - before], ["unknown", 0]);
-      await setRequireTwoStep(store, false, OWNER);
-    }
-  }
-
-  part("The team's other changes do with that answer what they did before (#6369)");
   const key = await makeKey(store.sid, "From before makers were recorded");
   if (!key.ok) throw new Error("no key");
-  const states = async () => (await keyStates(store.sid, [key.made.id])).get(key.made.id);
-  await setMemberRole(store, MATE, "admin");
-  is("(control) a key that nobody is recorded as making works", await states(), "live");
-  const down = await setAnswered(store.sid, [null], () => setMemberRole(store, MATE, "support"), true);
-  is("a role made smaller: it goes on, and the key stays paused", [down.ok, (await readTeam(store.sid)).members[0]?.role, await states()], [true, "support", "paused"]);
-  await setMemberRole(store, MATE, "editor");
+  const session = await openSession(OWNER, "passkey", "pk-owner");
+  const press = async (on: boolean) => {
+    const response = await POST(new NextRequest("https://marktmorgen.com/api/store/team", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE}=${session}`, origin: "https://marktmorgen.com", host: "marktmorgen.com" },
+      body: JSON.stringify({ action: "two-step", on, expect: (await pausePreview(store)).stamp }),
+    }));
+    const body = (await response.json()) as { ok: boolean; error?: string };
+    return body.ok ? "done" : body.error;
+  };
+  const logged = async () => ((await readLog(store.sid)) ?? []).filter((line) => line.what.includes("two-step sign-in")).length;
+  const ruled = async () => (await readTeam(store.sid)).requireTwoStep === true;
+  const keyState = async () => (await keyStates(store.sid, [key.made.id])).get(key.made.id);
+  /** What the page is told, whether the rule is on, the lines logged, and the old key, after one press. */
+  const pressed = async (on: boolean, answer: unknown[] | typeof LOST, made: boolean, back?: unknown[] | typeof LOST) => {
+    const before = await logged();
+    const said = await setAnswered(store.sid, answer, made, back, () => press(on));
+    return [said, await ruled(), (await logged()) - before, await keyState()];
+  };
+  const ODD: [string, unknown[] | typeof LOST][] = [["no reply", []], ["null", [null]], ["two replies", ["OK", "OK"]], ["an error text", ["ERR"]], ["1", [1]], ["no answer", LOST]];
+  const UNREAD: [string, unknown[] | typeof LOST][] = [["no reply", []], ["a number", [7]], ["a text that is no team", ["not a team"]], ["no answer", LOST]];
+
+  part("Turned on, and the write is not made");
+  for (const [label, answer] of ODD) is(`${label}: said as not saved, nothing logged, and the key works again`, await pressed(true, answer, false), ["unsaved", false, 0, "live"]);
+
+  part("Turned on, the write made, and neither its answer nor the team read again is known");
+  for (const [label, back] of UNREAD) {
+    if (await ruled()) await press(false);
+    is(`${label}: said as not confirmed, nothing logged, and the key stays paused`, await pressed(true, [null], true, back), ["unsure", true, 0, "paused"]);
+  }
+
+  part("Turned off, and the write is not made");
+  for (const [label, answer] of ODD) {
+    const [said, ...rest] = await pressed(false, answer, false);
+    is(`${label}: not said as done, still on, and nothing logged`, [said === "done" || said === "unsure", ...rest], [false, true, 0, "paused"]);
+  }
+
+  part("Turned off, and neither is known");
+  for (const [label, back] of UNREAD) {
+    is(`${label}, not made: said as not confirmed, and nothing logged`, await pressed(false, [null], false, back), ["unsure", true, 0, "paused"]);
+  }
+  is("made: the same", await pressed(false, [null], true, LOST), ["unsure", false, 0, "paused"]);
+
+  part("The write made, its answer not known, and the team read again");
+  for (const [label, answer] of ODD) {
+    is(`${label}: turned on, and logged once`, await pressed(true, answer, true), ["done", true, 1, "paused"]);
+    is(`${label}: turned off, and logged once`, await pressed(false, answer, true), ["done", false, 1, "paused"]);
+  }
 
   part("Control: an exact answer");
-  is("turned on, and read back on", [await setRequireTwoStep(store, true, OWNER), (await readTeam(store.sid)).requireTwoStep], [true, true]);
+  is("turned on, and logged once", await pressed(true, ["OK"], true), ["done", true, 1, "paused"]);
   is("and a teammate in a session with no second step is stopped", await teamTwoStepBlocks(store, MATE, "editor", undefined), true);
+
+  part("The team's other changes do with such an answer what they did before (#6369)");
+  const role = await setAnswered(store.sid, [null], true, undefined, () => setMemberRole(store, MATE, "support"));
+  is("a role is changed, and said so", [role.ok, (await readTeam(store.sid)).members[0]?.role], [true, "support"]);
   done();
 }
 

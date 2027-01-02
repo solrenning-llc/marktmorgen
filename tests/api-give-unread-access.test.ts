@@ -43,12 +43,17 @@ async function main(): Promise<void> {
   const kept = (email: string, product: string) => redis.run(["HGET", importedKey(store.statsId!, email), product]);
   const damage = (email: string, product: string) => void redis.run(["HSET", importedKey(store.statsId!, email), product, '{"at":17'] as string[]);
 
+  /** The store's gifts of today and the room its data takes: what a gift counts. */
+  const counted = () => redis.keys().filter((key) => key.includes("api-give") || key.startsWith("nl:data:")).sort().map((key) => [key, String(redis.run(["TYPE", key])) === "hash" ? redis.run(["HGETALL", key]) : redis.run(["GET", key])]);
+
   part("The access kept for that product does not read");
   for (const [email, beside] of [["ada@example.com", false], ["bea@example.com", true]] as const) {
     if (beside) await give(email, workbook);
     damage(email, guide);
     const what = beside ? "with another product beside it" : "on its own";
+    const before = counted();
     is(`${what}: not said to be given`, await give(email, guide), [503, "unavailable"]);
+    is(`${what}: nothing counted for a gift that was not made`, counted(), before);
     is(`${what}: and left as it was`, kept(email, guide), '{"at":17');
   }
 

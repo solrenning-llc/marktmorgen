@@ -28,7 +28,7 @@ import { LANGUAGES, parseLanguage } from "@/lib/store-language";
 import { deliverableItems } from "@/lib/bundle-rules";
 import { MAX_CONTACT_NAME, changeLabels, importContactRows, leadsKey, parseContact, readTags } from "@/lib/contacts";
 import { enroll } from "@/lib/flows";
-import { grantUnlessErased, importedRowsFor, takeGiven } from "@/lib/imported-purchases";
+import { grantUnlessErased, importedKey, importedRowsFor, takeGiven } from "@/lib/imported-purchases";
 import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { mailDay, releaseDay, reserveDay } from "@/lib/mail";
@@ -38,6 +38,7 @@ import { reserveMoved } from "@/lib/imports";
 import { storeBase } from "@/lib/purchase-email";
 import { accessWords } from "@/lib/buyer-words/access";
 import { redisPipeline } from "@/lib/redis";
+import { repliesFor } from "@/lib/redis-reply";
 import { withinLimit } from "@/lib/request-guard";
 import { takeAllowance } from "@/lib/store-allowance";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
@@ -228,6 +229,9 @@ export async function giveAccess(
   if (!before) return fail("deleted");
   const had = await importedRowsFor({ ...store, statsId, pastBuyers: true }, email);
   if (had.found.some((p) => p.productId === product.id)) return { ok: true, value: { email, product: product.id, status: "already", emailed: false } };
+  // A row did not read: when it is this product's, the person has no access to it, and it is not said to be given
+  // (#4206). Looked at before anything is counted or taken for this gift.
+  if (had.unknown && repliesFor(await redisPipeline([["HEXISTS", importedKey(statsId, email), product.id]]), 1)?.[0] !== 0) return fail("unavailable");
   if (store.period?.funded === true && !(await reservePaidResourceWindow(store))) return fail("unavailable");
   if (!(await withinLimit("api-give", store.sid, GIVES_PER_DAY, 86_400))) return fail("daily_limit");
   const taken = await takeAllowance(store, "api", API_WRITE_UNITS - 1);
@@ -239,9 +243,6 @@ export async function giveAccess(
   });
   if (!answers) return fail("unavailable");
   if (answers[0] === "erased") return fail("deleted");
-  // There already, and not among what was read above: the row that did not read may be this product's, and then the
-  // person has no access to it (#4206). Not said to be given.
-  if (answers[0] === "already" && had.unknown) return fail("unavailable");
   if (!store.pastBuyers) await setPastBuyers(storeRef(store));
   if (answers[0] !== "new") return { ok: true, value: { email, product: product.id, status: "already", emailed: false } };
 

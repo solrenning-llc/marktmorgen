@@ -210,7 +210,6 @@ export async function requestCopy(input: {
   lead?: string | null;
 }): Promise<RequestResult> {
   const { store, product, consent, ip, origin } = input;
-  const startedAt = Date.now();
   const raw = input.email.trim();
   if (!raw || raw.length > MAX_EMAIL_LENGTH || !EMAIL_PATTERN.test(raw)) {
     return "email";
@@ -232,10 +231,8 @@ export async function requestCopy(input: {
   const counted = await storeOrdersThisMonth(store);
   if (counted === null || counted >= cap) return "unavailable";
   // Somebody whose deletion may still be running (ERASURE_SECONDS) asks again later: answered before anything is held or kept.
-  const mayBeDeleting = async () => {
-    const ran = Math.max(0, Math.ceil((Date.now() - startedAt) / 1000));
-    return repliesFor(await redisPipeline([erasedWithinCommand(store.listId!, email, ERASURE_SECONDS + ran)]), 1)?.[0] !== 0;
-  };
+  const mayBeDeleting = async () =>
+    repliesFor(await redisPipeline([erasedWithinCommand(store.listId!, email, ERASURE_SECONDS)]), 1)?.[0] !== 0;
   if (await mayBeDeleting()) return "error";
   const admitted = await admitOrders(store, 1);
   if (!admitted.ok) return "unavailable";

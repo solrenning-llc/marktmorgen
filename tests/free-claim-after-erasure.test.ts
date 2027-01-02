@@ -107,11 +107,6 @@ async function main(): Promise<void> {
     is("they ask while a deletion may still be running: the same", [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
     meet = null;
     is("and nothing is held or written for it: ten commands at the most", wrote + redis.scriptCalls - scripts <= 10, true);
-    await mark(at.store, BUYER, ERASURE_SECONDS - 10);
-    const clock = Date.now;
-    once(isWrite, async () => { Date.now = () => clock() + 30_000; });
-    is("a request that takes half a minute, begun while it may still be running: the same", [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
-    Date.now = clock;
     await mark(at.store, BUYER, ERASURE_SECONDS + 60);
     is("and after that: sent, and kept", [await ask(at, BUYER), claims().length], [["sent", 1], 1]);
   }

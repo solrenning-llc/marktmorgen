@@ -54,12 +54,16 @@ import {
 } from "@/lib/contacts";
 import { noteForErasure } from "@/lib/erasure-index";
 import { personReturned } from "@/lib/crm";
+import { erasedWithinCommand } from "@/lib/suppression";
+import { ERASURE_SECONDS } from "@/lib/waitlist";
 import { contactOpen } from "@/lib/store-contact";
 
 export { MAX_LEADS };
 
 /** How long the emailed link keeps working. */
 export const CLAIM_TTL_SECONDS = 7 * 24 * 60 * 60;
+/** How long it is kept until the person is known not to have just been deleted (requestCopy). */
+const CLAIM_CHECK_SECONDS = 60;
 
 /**
  * How many times one emailed link may be used.
@@ -226,6 +230,10 @@ export async function requestCopy(input: {
   // Unknown (a paying store whose billing window is not known): none given.
   const counted = await storeOrdersThisMonth(store);
   if (counted === null || counted >= cap) return "unavailable";
+  // Somebody whose deletion may still be running (ERASURE_SECONDS) asks again later: answered before anything is held or kept.
+  const mayBeDeleting = async () =>
+    repliesFor(await redisPipeline([erasedWithinCommand(store.listId!, email, ERASURE_SECONDS)]), 1)?.[0] !== 0;
+  if (await mayBeDeleting()) return "error";
   const admitted = await admitOrders(store, 1);
   if (!admitted.ok) return "unavailable";
 
@@ -240,7 +248,20 @@ export async function requestCopy(input: {
     ...(input.lead && /^[0-9a-f]{12}$/.test(input.lead) ? { a: input.lead } : {}),
   };
   const claimed = await claimKey(token);
-  await redisPipeline([["SET", claimed, JSON.stringify(claim), "EX", CLAIM_TTL_SECONDS], ...noteForErasure(store.statsId, email, claimed)]);
+  const note = noteForErasure(store.statsId, email, claimed);
+  // Kept only while no deletion of the person may still be running (#4683), as a place on a waitlist is (lib/waitlist.ts,
+  // ERASURE_SECONDS): a deletion writes its mark first, so one that had passed the claim by is seen here, on Redis's own
+  // clock, and one that begins later finds the claim by its note. Until then the claim has a minute to live, so a
+  // request cut short here leaves nothing for longer. False also when any of it is not known.
+  const kept = await (async () => {
+    await redisPipeline([["SET", claimed, JSON.stringify(claim), "EX", CLAIM_CHECK_SECONDS], ...note]);
+    return !(await mayBeDeleting()) && repliesFor(await redisPipeline([["EXPIRE", claimed, CLAIM_TTL_SECONDS]]), 1)?.[0] === 1;
+  })().catch((error: unknown) => (console.error("keeping a free copy's request failed", error), false));
+  if (!kept) {
+    await redisPipeline([["DEL", claimed], ...note.slice(0, 1).map(([, notes]) => ["ZREM", notes, claimed])]).catch((error: unknown) => console.error("taking back a free copy's request failed", error));
+    await settleAdmitted(store, admitted.hour);
+    return "error";
+  }
 
   const name = store.name;
   const g = givingWords(store.language);

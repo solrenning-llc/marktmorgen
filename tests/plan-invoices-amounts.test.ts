@@ -137,7 +137,7 @@ async function main() {
   part("MEDIUM 2 (Claude 2): after the money-back refund the page still lists the plan's paid invoice");
   {
     const flow = readFileSync("lib/plan-refund-flow.ts", "utf8");
-    is("the refund flow ends the plan without clearing subscriptionId", flow.includes("setSubscription(storeRef(fresh), { active: false, period: null })"), true);
+    is("the refund flow ends the plan without clearing subscriptionId", flow.includes("setSubscription(storeRef(fresh), { active: false, period: null }, fresh)"), true);
     const email = "plan-invoices-amounts@example.test";
     await claimHandle(email, "planamountsback", "Synthetic shop", "");
     await ensureStatsId(email);

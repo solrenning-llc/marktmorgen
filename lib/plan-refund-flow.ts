@@ -47,6 +47,7 @@ import { BillingError, PLAN_REFUND_STOP_MARK, PLAN_STOP_LOCK_SECONDS, PLAN_STOP_
 import { holdLock, withLock } from "@/lib/redis-lock";
 import { LOCK_SECONDS, type PlanRefundMade, refundPlanPayment } from "@/lib/plan-refund-write";
 import { dropPause } from "@/lib/plan-pause";
+import { standingOf } from "@/lib/plan-standing";
 import { syncAssistant } from "@/lib/assistant-billing";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { LockBusyError, releaseLock, takeLock } from "@/lib/redis-lock";
@@ -437,18 +438,25 @@ export async function endPlanNow(store: Store, id: string): Promise<PlanEnding |
       }
     }
     // Only the subscription this store still names: a plan started since is not this one's to end.
-    const fresh = (await storeForId(store.sid)) ?? store;
-    const ends = fresh.subscriptionId === id && fresh.subscriptionActive;
-    if (ends) {
-      const saved = await setSubscription(storeRef(fresh), { active: false, period: null });
-      if (!saved || saved.subscriptionActive) return null;
+    let fresh = (await storeForId(store.sid)) ?? store;
+    const named = () => fresh.subscriptionId === id && fresh.subscriptionActive;
+    const ends = named();
+    // Written only on the plan just read: another one written down since stays as it is (#6309). Refused, the store is
+    // read again, since it may say by now that this plan ended, and it is tried once more while it does not.
+    for (const last of [false, true]) {
+      if (!named()) break;
+      const next = (await setSubscription(storeRef(fresh), { active: false, period: null }, fresh)) ?? (last ? null : await storeForId(store.sid));
+      if (!next) return null;
+      fresh = next;
     }
     await dropPause(fresh).catch((error) => console.error("dropping a break after a refund failed", error));
     const now = (await storeForId(store.sid)) ?? fresh;
-    // The add-on is set to stop at the end of its paid month (its own policy); not confirmed means not done yet.
+    // The add-on is set to stop at the end of its paid month (its own policy); not confirmed means not done yet. With
+    // another plan paid for since, it goes on with that one, and there is nothing to wait for (#6310).
+    const another = now.subscriptionId !== id;
     const addOn = (now.assistantPlan?.active ? await syncAssistant(now) : now).assistantPlan;
-    if (addOn?.active && !addOn.cancelsAtEnd) return null;
-    return { ends, addOn: addOn?.active ? "stops" : addOn && (!addOn.terminal || addOn.disputedAt) ? "unsure" : "none" };
+    if (addOn?.active && !addOn.cancelsAtEnd && !(another && standingOf(now) === "paid")) return null;
+    return { ends: ends && !another, addOn: addOn?.active ? (addOn.cancelsAtEnd ? "stops" : "none") : addOn && (!addOn.terminal || addOn.disputedAt) ? "unsure" : "none" };
   } catch (error) {
     console.error("ending a refunded plan failed", error);
     return null;

@@ -268,7 +268,6 @@ async function writeUpsell(session: string, slot: string, record: UpsellRecord):
  * have landed and only its reply been lost; refusing then would hold a claim that was never sent to Stripe). The
  * payload carries this press's own time and the claim is this press's alone (SET NX), so no other write matches it.
  * A read-back that is lost, garbled or different is unknown: false, and the press is refused, nothing is sent.
- * settleOne writes that an offer is paid the same way (#4658): false, and the offer is looked at again.
  */
 async function writeUpsellConfirmed(session: string, slot: string, record: UpsellRecord): Promise<boolean> {
   const key = recordKey(session, slot);
@@ -815,7 +814,7 @@ async function settleOne(
       if (!pi) {
         // Not there after long enough: the request never reached Stripe.
         if (Date.now() - record.at > LOST_ANSWER_MS) {
-          if (!(await writeUpsell(session, slot, { ...record, state: "failed" }))) return UNREAD;
+          await writeUpsell(session, slot, { ...record, state: "failed" });
           await unwatchPending(store, session, slot);
         }
         return null;
@@ -833,16 +832,17 @@ async function settleOne(
     const meta = pi.metadata as Record<string, string> | null;
     if (meta?.parent !== session || (meta?.step ?? "") !== slot) return null;
     const id = typeof pi.id === "string" ? pi.id : record.pi;
+    // Off the job's list only after the write, never before it (#4658): a write that fails on its way ends this look, and
+    // the offer is looked at again. One that stays on the list once written is taken off at the job's next look.
     if (pi.status === "succeeded") {
-      // Off the job's watch, and handed over, only once it is written down (#4658): until then the next look does both, once.
-      if (!(await writeUpsellConfirmed(session, slot, { ...record, pi: id, state: "paid" }))) return UNREAD;
+      await writeUpsell(session, slot, { ...record, pi: id, state: "paid" });
       await unwatchPending(store, session, slot);
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       if (target) await afterPaid(store, session, slot, target, pi, email);
       else await creditCharge(store, session, slot, pi);
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
-      if (!(await writeUpsell(session, slot, { ...record, pi: id, state: "failed" }))) return UNREAD;
+      await writeUpsell(session, slot, { ...record, pi: id, state: "failed" });
       await unwatchPending(store, session, slot);
     } else {
       // Still pending: told as checking while Stripe says processing, as not confirmed while it waits on the buyer.

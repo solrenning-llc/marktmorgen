@@ -319,8 +319,8 @@ export async function productsTool(store: Store, data: StatsData, w: Window, met
  * then all that reading them costs is taken in one go, before anything is
  * read: the kept numbers and the answer and, when they are not kept, every
  * page of the creator's Stripe account they read (lib/api-read-rules.ts).
- * Only a copy that was kept when measured and is gone a moment later takes
- * its pages of Stripe as a second step (refused with its own words, nothing
+ * Only a copy that was kept when measured and is gone a moment later, or is
+ * of another Stripe account, takes its pages of Stripe as a second step (refused with its own words, nothing
  * shown). The products they name are read once their listings are taken, or
  * named by their id (titlesFor).
  */

@@ -8,7 +8,7 @@ const store = { handle: "sample", stripeAccountId: "acct_fixture", tier: "creato
 function fixture() {
   const charge = { object: "charge", id: "ch_fixture", paid: true, captured: true, amount: 1000, amount_captured: 1000, created: 200, currency: "usd", payment_intent: "pi_fixture", livemode: false };
   const session = { object: "checkout.session", id: "cs_test_fixture0001", mode: "payment", status: "complete", payment_status: "paid", amount_total: 1000, created: 100, currency: "usd", livemode: false,
-    metadata: { store: "old-handle", product: "a".repeat(32), title: "Provider-recorded synthetic title" },
+    metadata: { store: "old-handle", product: "0a1b2c3d4e", title: "Provider-recorded synthetic title" },
     customer_details: { email: "buyer@example.test" },
     payment_intent: { object: "payment_intent", id: "pi_fixture", status: "succeeded", livemode: false, latest_charge: charge } };
   const dispute = { object: "dispute", id: "du_fixture", charge: "ch_fixture", payment_intent: "pi_fixture", amount: 500, currency: "usd", livemode: false, reason: "fraudulent",

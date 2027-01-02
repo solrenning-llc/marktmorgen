@@ -131,7 +131,7 @@ export function DisputePurchaseReviewPanel({ connected }: { connected: boolean }
           <p className="text-sm text-ink-soft">The source expiry was read without extending it. These records are not kept by this page.</p>
         </> : <p className="text-sm text-ink-soft">{result.preorder?.status === "missing" ? "No retained pre-order row was found for this checkout. This does not mean no purchase or access grant occurred." : "The retained pre-order record could not be checked. An unavailable record does not mean there was no purchase or access grant."}</p>}
       </section>
-      <p className="notice">Historical terms, refund-policy acceptance, original emails, downloads, attendance and buyer messages have not been loaded. No evidence has been submitted.</p>
+      <p className="notice">Historical terms, refund-policy acceptance, original emails, downloads, attendance and buyer messages have not been loaded. This page does not submit evidence.</p>
     </div> : null}
   </div>;
 }

@@ -19,6 +19,8 @@ function id(value: unknown, prefix: string): string | null {
 export const DISPUTE_ID = /^d[pu]_[A-Za-z0-9]{1,200}$/;
 /** A checkout's id as Stripe gives it, cs_live_ or cs_test_ and its own letters (#4713), as the store's other readers take it. */
 export const DISPUTED_CHECKOUT = /^cs_(?:test|live)_[A-Za-z0-9]{10,200}$/;
+/** A product's id as the store makes it (nextId, lib/store.ts: ten letters and digits), in the form the store's other readers take. */
+export const DISPUTED_PRODUCT = /^[a-z0-9]{6,40}$/;
 /** A charge's id is ch_ for a card and py_ for some other ways to pay; the object is a charge in both (as lib/closing-refunds.ts). */
 const CHARGE = "(?:ch|py)";
 function integer(value: unknown): value is number {
@@ -48,7 +50,7 @@ export function bindStripeDisputePurchase(input: {
       session.mode !== "payment" || session.status !== "complete" || session.payment_status !== "paid") return null;
   const metadata = row(session.metadata);
   if (!metadata || typeof metadata.store !== "string" || !input.saleHandles.has(metadata.store) ||
-      typeof metadata.product !== "string" || !/^[a-f0-9]{32}$/.test(metadata.product)) return null;
+      typeof metadata.product !== "string" || !DISPUTED_PRODUCT.test(metadata.product)) return null;
   const intent = row(session.payment_intent);
   const charge = row(intent?.latest_charge);
   const paymentIntent = id(intent, "pi");

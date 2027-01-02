@@ -92,6 +92,8 @@ async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; to
 }
 const refund = (pi: string, amount: number, inv: string | null, status = "succeeded"): Refund => ({ pi, amount, inv, status });
 const SPLIT: [string, Charge][] = [[A, { amount: 8000, share: 1000 }], [B, { amount: 9000, share: 9000 }]];
+/** B shared as well: $45 of its $90. Neither part alone is the $50. */
+const PARTS: [string, Charge][] = [SPLIT[0], [B, { amount: 9000, share: 4500 }]];
 
 async function main() {
   process.env.STRIPE_SECRET_KEY = "sk_test_closing_share_synthetic";
@@ -100,9 +102,15 @@ async function main() {
 
   part("A paid $10 of this invoice out of $80, B $90");
   let run = await closing({ charges: SPLIT });
+  is("B's part is enough: it gives the whole $50, and A is asked for nothing", [posts, run.saved.r, run.saved.back], [[[B, 5000]], "done", 5000]);
+  run = await closing({ charges: [SPLIT[1], SPLIT[0]] });
+  is("the same in the other order", posts, [[B, 5000]]);
+
+  part("B paid $45 of it");
+  run = await closing({ charges: PARTS });
   is("each payment is asked for no more than its part of this invoice", posts, [[A, 1000], [B, 4000]]);
   is("the member has the whole $50 back", [run.saved.r, run.saved.back], ["done", 5000]);
-  run = await closing({ charges: [[A, { amount: 8000, share: [400, 600] }], SPLIT[1]] });
+  run = await closing({ charges: [[A, { amount: 8000, share: [400, 600] }], PARTS[1]] });
   is("a payment listed twice for this invoice paid the sum of its parts", posts, [[A, 1000], [B, 4000]]);
   run = await closing({ charges: [[A, { amount: 8000, share: "1000" }], SPLIT[1]] });
   is("a part that does not read: nothing is sent, and the member is tried again", [posts, run.saved.r ?? null, run.out.failed], [[], null, 1]);
@@ -128,7 +136,7 @@ async function main() {
   is("$50 given back by hand: nothing is owed", [posts, run.saved.r], [[], "none"]);
   run = await closing({ charges: SPLIT, made: [refund(A, 2000, OTHER)] });
   is("$20 given back: A has no part left to give, and B gives the $30", [posts, run.saved.r, run.saved.back], [[[B, 3000]], "done", 3000]);
-  run = await closing({ charges: SPLIT, made: [refund(A, 500, null)] });
+  run = await closing({ charges: [SPLIT[0], [B, { amount: 9000, share: 4200 }]], made: [refund(A, 500, null)] });
   is("$5 given back: A is asked for the $5 left of its part", [posts, run.saved.r, run.saved.back], [[[A, 500], [B, 4000]], "done", 4500]);
   run = await closing({ charges: [[A, { amount: 8000, share: 1000, dispute: { amount: 2000, status: "lost" } }], SPLIT[1]] });
   is("$20 lost to a dispute: the same as given back", [posts, run.saved.r, run.saved.back], [[[B, 3000]], "done", 3000]);
@@ -145,18 +153,20 @@ async function main() {
   is("a cent short: as on main", [posts, run.saved.r], [[[A, 5000]], "done"]);
   run = await closing({ charges: [SPLIT[0], [B, { amount: 9000, share: 4000 }]] });
   is("just enough: each its part", [posts, run.saved.r], [[[A, 1000], [B, 4000]], "done"]);
+  run = await closing({ charges: [SPLIT[0], [B, { amount: 9000, share: 5000 }]] });
+  is("B's alone just enough: B gives it all", [posts, run.saved.r], [[[B, 5000]], "done"]);
 
   run = await closing({ charges: [SPLIT[0], [B, { amount: 9000, share: 3000 }]], made: [refund(A, 2000, null)] });
   is("A gave back more than its part: that takes nothing off what B can give", [posts, run.saved.r, run.saved.back], [[[B, 3000]], "done", 3000]);
 
   part("A part on its way");
   answers = "pending";
-  run = await closing({ charges: SPLIT });
+  run = await closing({ charges: PARTS });
   is("all of it is settled as waiting, as before", [posts, run.saved.r, run.saved.back], [[[A, 1000], [B, 4000]], "pending", 5000]);
   answers = "succeeded";
-  run = await closing({ charges: SPLIT, made: [refund(A, 1000, INVOICE, "pending")] });
+  run = await closing({ charges: PARTS, made: [refund(A, 1000, INVOICE, "pending")] });
   is("A's is on its way, and B gives its own", [posts, run.saved.r, run.saved.back], [[[B, 4000]], "pending", 5000]);
-  run = await closing({ charges: SPLIT, made: [refund(A, 1000, INVOICE, "failed")] });
+  run = await closing({ charges: PARTS, made: [refund(A, 1000, INVOICE, "failed")] });
   is("A's failed: it is asked for again", [posts, run.saved.r, run.saved.back], [[[A, 1000], [B, 4000]], "done", 5000]);
 
   part("As before");

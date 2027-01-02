@@ -428,8 +428,9 @@ export async function giveBackUnused(
      * #4480; Claude 1 on #4428), so a retry is never Stripe replaying an earlier answer. Any answer that does not read
      * throws, and the member is tried again.
      *
-     * A charge that also paid another invoice (#4451) is asked for no more than its part of this one, as long as the
-     * charges' parts can give all that is owed. When they cannot, each may give whatever it still holds, as before.
+     * A charge that also paid another invoice (#4451) is asked for no more than its part of this one while the charges'
+     * parts can give all that is owed, looked at anew before each refund. When they cannot, each may give what it still
+     * holds, as before.
      */
     const giveSplit = async (
       row: UnusedRow,
@@ -470,8 +471,11 @@ export async function giveBackUnused(
         // One refund of ours per charge under this invoice, and none on a disputed charge (Stripe refuses it).
         const held = (c: Read) => (c.prior || c.charge.disputed === true ? 0 : (c.charge.amount as number) - c.refunded);
         const partOf = (c: Read) => Math.max(0, Math.min(held(c), (shares.get(c.intent) ?? Infinity) - c.refunded));
-        const gives = charges.reduce((sum, c) => sum + partOf(c), 0) >= left ? partOf : held;
-        const next = left > 0 && round < intents.length ? charges.find((c) => gives(c) > 0) : undefined;
+        // Only where the one it falls to would give past its part: another whose part is enough gives it all, or each its own.
+        const first = charges.find((c) => held(c) > 0);
+        const past = first !== undefined && held(first) > partOf(first) && charges.reduce((sum, c) => sum + partOf(c), 0) >= left;
+        const gives = past ? partOf : held;
+        const next = left > 0 && round < intents.length ? (past ? charges.find((c) => partOf(c) >= left) ?? charges.find((c) => partOf(c) > 0) : first) : undefined;
         if (!next) break;
         const give = Math.min(left, gives(next));
         const cost = settledCost(give, next.charge);

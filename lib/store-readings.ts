@@ -257,33 +257,44 @@ export async function keptReading<T>(store: ReadingStore, kind: ReadingKind, rea
     if (kept) return { ...kept, stale: true };
     throw new ReadingsUsed();
   }
+  // Shown without being kept here: a person deleted from the store while `read` ran is left out all the same (#4758);
+  // not known, it names nobody. Nothing is written, so whether the store itself is still there is not asked. The copy of
+  // the members has no addresses to look up (keptMembers): when its reading fails it is shown as it was kept.
+  const present = async (shown: T): Promise<T> => {
+    const named = guard?.listId ? [...new Set(guard.names(shown))] : [];
+    if (!guard?.listId || !named.length) return shown;
+    const gone = await suppressedAmong(guard.listId, named).catch(() => new Set(named));
+    return gone.size ? guard.without(shown, gone) : shown;
+  };
   let value: T;
   try {
     value = await read();
   } catch (error) {
     if (error instanceof NotRead) {
       await giveStoreReading(store, now, HEAVY_KINDS.has(kind));
-      if (kept) return { ...kept, stale: true };
+      if (kept) return { ...kept, value: await present(kept.value), stale: true };
       throw error;
     }
-    if (kept) return { ...kept, stale: true, failed: true };
+    if (kept) return { ...kept, value: await present(kept.value), stale: true, failed: true };
     throw new ReadingFailed();
   }
   const text = JSON.stringify({ at: now, value });
-  if (value === null || value === undefined || Buffer.byteLength(text, "utf8") > READING_COPY_MAX_BYTES) return { value, at: now, stale: false };
+  if (value === null || value === undefined) return { value, at: now, stale: false };
+  const large = Buffer.byteLength(text, "utf8") > READING_COPY_MAX_BYTES;
   const names = guard ? [...new Set(guard.names(value))] : [];
   if (!guard || !names.length) {
-    await keepCopy(store, key, text);
+    if (!large) await keepCopy(store, key, text);
     return { value, at: now, stale: false };
   }
-  // No list to look them up in: kept and shown naming nobody (review of 2c1af02e0). Safe: an erasure always gives
-  // the store a list first (lib/suppression.ts), so with none nobody can have been deleted, and a copy naming nobody
-  // is never one an erasure has to undo.
+  // No list to look them up in: shown naming nobody, and kept so when it fits (review of 2c1af02e0). Safe: an erasure
+  // always gives the store a list first (lib/suppression.ts), so with none nobody can have been deleted, and a copy
+  // naming nobody is never one an erasure has to undo.
   if (!guard.listId) {
     const unnamed = guard.without(value, new Set(names));
-    await keepCopy(store, key, JSON.stringify({ at: now, value: unnamed, unnamed: true }));
+    if (!large) await keepCopy(store, key, JSON.stringify({ at: now, value: unnamed, unnamed: true }));
     return { value: unnamed, at: now, stale: false, unnamed: true };
   }
+  if (large) return { value: await present(value), at: now, stale: false };
   // Kept only when nobody it names was deleted meanwhile, checked where it is written (READING_COPY). Someone was:
   // shown without them and not kept; the next reading is made again without them. The step could not be run, or
   // its reply is not whole (a list of places among the names, nothing else): it fails closed (Codex E on #2111):

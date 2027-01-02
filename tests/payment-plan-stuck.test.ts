@@ -131,7 +131,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (session) sessionReads.push(session[1]);
   if (session) return sessions[session[1]] ? answer(sessions[session[1]]) : answer({ error: { message: "No such checkout" } }, 404);
   const sub = /^\/subscriptions\/(sub_[A-Za-z0-9]+)$/.exec(path);
-  if (sub && method === "GET") return answer(subscriptions[sub[1]] ?? {});
+  // As Stripe answers: a subscription with no trial says so, with a null.
+  if (sub && method === "GET") return answer({ trial_end: null, ...subscriptions[sub[1]] });
   if (sub && method === "DELETE") {
     cancels.push({ id: sub[1], at: Math.floor(Date.now() / 1000) });
     subscriptions[sub[1]] = { ...subscriptions[sub[1]], status: "canceled" };
@@ -304,12 +305,13 @@ async function main(): Promise<void> {
   is("the email names the product, the account, the risk and the fix", [
     (told?.text ?? "").includes("Twelve-week coaching"),
     (told?.text ?? "").includes(STUCK),
-    /keep charging the buyer/.test(told?.text ?? ""),
+    /may charge the buyer after their last payment, if the subscription still runs/.test(told?.text ?? ""),
     /Stripe dashboard/.test(told?.text ?? ""),
   ], [true, true, true, true]);
   // Rule 23 (Claude 6 on #3367, VR 2): this asserted /reconnect/; the studio offers no way to reconnect an account
   // already connected (only "Ask Stripe again" and "Disconnect it here"), so the email may promise only what is real:
   // the fix in the creator's own Stripe dashboard, and what the job does by itself.
+  is("it says that the account refused us or did not answer clearly: a plan whose dates never read gets this email too", (told?.text ?? "").includes("has refused our access or not answered us clearly"), true);
   is("and promises nothing the product does not do: no reconnecting, no studio link", [/reconnect/i.test(told?.text ?? ""), /\/studio/.test(told?.text ?? "")], [false, false]);
   is("it says what the job does by itself: tries once a week, saves the end and refunds what was taken after it", /once a week/.test(told?.text ?? "") && /refund/i.test(told?.text ?? ""), true);
   // The reviews of #3367 at 9489992283 (Claude 6 A1, Claude 3 LOW 4, rule 27; Claude 6 LEVE 2).
@@ -336,6 +338,26 @@ async function main(): Promise<void> {
   is("once the account answers again, the plan is given its end within a week and leaves the line", [settledOn > 0, updates.length - back, Number(updates.at(-1)?.body.get("cancel_at"))], [true, 1, addPeriods(ANCHOR + 400 * DAY, "month", 12)]);
   is("and the creator was told only that once", emails.length, 1);
   refusing.add(STUCK);
+
+  // #4745: a plan whose dates never read was let go on its first try, with no end and nobody told.
+  redis.clear();
+  emails.length = 0;
+  setClock(Math.floor(realNow() / 1000));
+  sessions.cs_test_date00000001 = checkout("cs_test_date00000001", { kind: "plan", plan_payments: "12", plan_interval: "month" });
+  subscriptions.sub_date00000001 = { id: "sub_date00000001", status: "active" };
+  await remember(ACCOUNT, "cs_test_date00000001", await planStore(ACCOUNT));
+  const datesTried: number[] = [];
+  const datesTold: number[] = [];
+  const beforeDates = updates.length;
+  for (let d = 1; d <= 50; d += 1) {
+    const calls = stripeCalls;
+    const sent = emails.length;
+    tick(1);
+    await settlePlans();
+    if (stripeCalls > calls) datesTried.push(d);
+    if (emails.length > sent) datesTold.push(d);
+  }
+  is("dates that never read: the same days as an account that refuses us, its creator told once, nothing written", [datesTried, datesTold, updates.length - beforeDates, await inALine(ACCOUNT, "cs_test_date00000001")], [triedOn.filter((d) => d <= 50), [30], 0, true]);
 
   redis.clear();
   emails.length = 0;

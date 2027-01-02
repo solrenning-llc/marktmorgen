@@ -60,7 +60,7 @@ async function main(): Promise<void> {
   // and the test failed on every run (#5819).
   const anchor = Math.floor(Date.now() / 1000) - 86_400;
   subscriptionBody = {
-    id: "sub_ProbePlan0001", object: "subscription", status: "active", billing_cycle_anchor: anchor,
+    id: "sub_ProbePlan0001", object: "subscription", status: "active", billing_cycle_anchor: anchor, trial_end: null,
   };
   // The plan's next try is read from the line of plans tried again, to check when it was put (#5822;
   // #5831 A5 and A6).

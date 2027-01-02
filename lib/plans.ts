@@ -19,15 +19,15 @@
  * refuses the call, Stripe down) leaves the line of new plans for a line of
  * its own, ordered by when it is next due, so it is tried again in turn and
  * never stands in front of a plan opened after it. Only the creator's own
- * account refusing us (isAccountRefusal, or a reply that is not its own)
- * counts toward PLAN_GIVE_UP_DAYS: a failure that is not the plan's (Stripe
- * down or busy, our own key refused or missing, a request cut off) starts the
- * count again, so a long outage on our side never slows or flags a plan. A
+ * account refusing us (isAccountRefusal, or a reply that is not its own or
+ * whose dates do not read) counts toward PLAN_GIVE_UP_DAYS: a failure that is
+ * not the plan's (Stripe down or busy, our own key refused or missing, a
+ * request cut off) starts the count again, so a long outage on our side never slows or flags a plan. A
  * refused plan waits longer each time, and after PLAN_GIVE_UP_DAYS it is never
  * let go: it is tried once every PLAN_STUCK_RETRY_DAYS, settled as soon as the
  * account answers again, and its creator is told once by email
- * (lib/plan-stuck-notice.ts), since only they can let us back in and until
- * then Stripe may keep charging the buyer. A plan the buyer stopped sooner
+ * (lib/plan-stuck-notice.ts), since they can let us back in or set the end at
+ * Stripe themselves, and until then Stripe may keep charging the buyer. A plan the buyer stopped sooner
  * waits there too, until Stripe has canceled it: if that earlier end is taken
  * away first, the plan's own end is set again before it comes.
  *
@@ -80,9 +80,10 @@ const DAY = 86_400;
 /**
  * Whether Stripe refused a call because of the creator's own account: our access to it revoked, or the account
  * closed or unknown (`account_invalid`, a 403 from the account, a 401 that names the account). Only this, and a
- * reply that is not the account's own, counts toward PLAN_GIVE_UP_DAYS. Stripe down or busy, our own key refused
- * (a 401 that does not name the account), our restricted key short of a permission (a 403 that names "required
- * permissions", the same for every account), no key at all, a request cut off: none is the plan's, and none counts.
+ * reply that is not the account's own or whose dates do not read, counts toward PLAN_GIVE_UP_DAYS. Stripe down or
+ * busy, our own key refused (a 401 that does not name the account), our restricted key short of a permission (a 403
+ * that names "required permissions", the same for every account), no key at all, a request cut off: none is the
+ * plan's, and none counts.
  */
 export function isAccountRefusal(error: unknown): boolean {
   if (!(error instanceof StripeError)) return false;
@@ -112,15 +113,18 @@ type Outcome = { state: PlanState; again?: number; short?: string[] };
 const isOwnReply = (reply: unknown, id: string): boolean =>
   reply !== null && typeof reply === "object" && Object.hasOwn(reply, "id") && (reply as { id?: unknown }).id === id;
 
+/** A moment as Stripe writes one: whole seconds, after the start of its clock. */
+const isTime = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+
 /**
  * Gives a paid plan, or a membership that ends by itself, its end. "open"
  * means the checkout can still be paid; "gone" means it never will be, or is
  * neither; "early" means it ends sooner than its last payment (the buyer
  * stopped it), so nothing is written, and the job reads it again before its
  * own end in case that sooner end is taken away; "unread" means Stripe
- * answered for something other than what was asked, or did not confirm the
- * end just set, so nothing is known and the job tries the plan again, as it
- * does a plan whose account refused the call; "owed" means a payment taken
+ * answered for something other than what was asked, without the dates the end
+ * is counted from, or did not confirm the end just set, so nothing is known
+ * and the job tries the plan again, as it does a plan whose account refused the call; "owed" means a payment taken
  * after the plan's own end is still to be given back (lib/plan-late-refunds.ts:
  * the creator's balance did not cover it, Stripe refused it, or more are left
  * than one try gives back), so the job tries the plan again; "untold" means every late payment is given back but
@@ -168,11 +172,15 @@ async function tryPlan(account: string, session: string, about?: { sid: string; 
   // After a free trial the first payment is taken when it ends. Stripe anchors
   // the cycle there; the trial's end is read too, so the count can never
   // start before the first payment whichever way Stripe reports it.
-  const cycle = typeof subscription.billing_cycle_anchor === "number" ? subscription.billing_cycle_anchor : 0;
-  const trialEnd = typeof subscription.trial_end === "number" ? subscription.trial_end : 0;
-  const anchor = Math.max(cycle, trialEnd);
-  if (!Number.isInteger(payments) || payments < 2 || !anchor) return { state: canceled ? "done" : "gone" };
-  const end = addPeriods(anchor, interval, payments);
+  if (!Number.isInteger(payments) || payments < 2) return { state: canceled ? "done" : "gone" };
+  // Both dates are Stripe's to say (#4745): a subscription always has its anchor, and its trial's end is a date, or
+  // null when it had no trial. With one of them missing or not a date, no end is counted from the other: a canceled
+  // plan could have payments that were agreed refunded, any other could stop early or be let go without its end.
+  const cycle = subscription.billing_cycle_anchor;
+  const trialEnd = subscription.trial_end;
+  if (!isTime(cycle) || !(isTime(trialEnd) || (trialEnd === null && subscription.status !== "trialing"))) return { state: "unread" };
+  const end = addPeriods(Math.max(cycle, trialEnd ?? 0), interval, payments);
+  if (!isTime(end)) return { state: "unread" };
   const now = Math.floor(Date.now() / 1000);
   if (canceled) {
     // Ended at or before its own end, or with its end still to come: it never charged past it. Otherwise (Stripe

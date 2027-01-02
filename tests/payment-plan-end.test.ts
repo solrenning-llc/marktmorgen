@@ -61,7 +61,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (session) return sessions[session[1]] ? answer(sessions[session[1]]) : answer({ error: { message: "No such checkout" } }, 404);
   const sub = /^\/subscriptions\/(sub_[A-Za-z0-9]+)$/.exec(path);
-  if (sub && method === "GET") return answer(subscriptions[sub[1]] ?? {});
+  // As Stripe answers: a subscription with no trial says so, with a null.
+  if (sub && method === "GET") return answer({ trial_end: null, ...subscriptions[sub[1]] });
   if (sub && method === "POST") {
     const body = new URLSearchParams(String(init?.body));
     updates.push({ id: sub[1], body });
@@ -122,6 +123,8 @@ async function main(): Promise<void> {
   sessions.cs_test_plan00000006 = checkout("cs_test_plan00000006", { kind: "plan", plan_payments: "1", plan_interval: "month" });
   subscriptions.sub_plan00000006 = { id: "sub_plan00000006", status: "active", billing_cycle_anchor: ANCHOR };
   is("a 'plan' of one payment is not one", await finishPlan(ACCOUNT, "cs_test_plan00000006"), "gone");
+  subscriptions.sub_plan00000006 = { id: "sub_plan00000006", status: "canceled" };
+  is("nor one Stripe has canceled, whose dates are not needed", await finishPlan(ACCOUNT, "cs_test_plan00000006"), "done");
   is("a checkout Stripe does not know", await finishPlan(ACCOUNT, "cs_test_unknown00001"), "gone");
   is("an address that is not an account", await finishPlan("not-an-account", "cs_test_plan00000001"), "gone");
   is("none of these changed any subscription", updates.length, 3);
@@ -265,6 +268,41 @@ async function main(): Promise<void> {
   const sixth = await settlePlans();
   is("the job keeps a plan whose read was answered with null and asks again", [fifth.failed, fifth.done, fifth.dropped, sixth.failed, sixth.dropped], [2, 0, 0, 2, 0]);
   raw.clear();
+
+  part("Was RED: with a date missing or not a date, the end is not known: nothing written, the plan kept (#4745)");
+  redis.clear();
+  const datesCs = "cs_test_plan00000041z";
+  const datesSub = "sub_plan00000041z";
+  sessions[datesCs] = checkout(datesCs, { ends_after: "3", ends_interval: "month" }, { subscription: datesSub });
+  const whole = { id: datesSub, status: "active", billing_cycle_anchor: ANCHOR, trial_end: null };
+  const before41 = updates.length;
+  // The day after the anchor, and past the end that would be counted from it: there, on a guess, the subscription is
+  // ended, or its payments refunded.
+  for (const [when, at] of [["before", ANCHOR + DAY], ["past", addPeriods(ANCHOR, "month", 3) + DAY]] as const) {
+    Date.now = () => at * 1000;
+    for (const status of ["active", "canceled", "trialing"]) {
+      const answered: unknown[] = [];
+      for (const odd of [undefined, null, String(ANCHOR), "", 0, -1, ANCHOR + 0.5, 1e300, true, {}]) {
+        subscriptions[datesSub] = { ...whole, status, billing_cycle_anchor: odd, trial_end: status === "trialing" ? ANCHOR : null };
+        answered.push(await finishPlan(ACCOUNT, datesCs).catch(() => "threw"));
+        // A null is how Stripe says that there was no trial; not of one that is in its trial now.
+        if (odd === null && status !== "trialing") continue;
+        subscriptions[datesSub] = { ...whole, status, trial_end: odd };
+        answered.push(await finishPlan(ACCOUNT, datesCs).catch(() => "threw"));
+      }
+      is(`${status}, ${when} the end the other date would give: each one unread, nothing written`, [[...new Set(answered)], answered.length, updates.length], [["unread"], status === "trialing" ? 20 : 19, before41]);
+    }
+  }
+  beforeEnds();
+  subscriptions[datesSub] = { ...whole, billing_cycle_anchor: Number.MAX_SAFE_INTEGER };
+  is("an anchor too far on for its end to be a date: unread, nothing written", [await finishPlan(ACCOUNT, datesCs), updates.length], ["unread", before41]);
+  await rememberPlan(ACCOUNT, datesCs);
+  subscriptions[datesSub] = { ...whole, billing_cycle_anchor: undefined };
+  const kept = await settlePlans();
+  is("the job keeps the plan to try again", [kept.failed, kept.dropped, kept.done, updates.length], [1, 0, 0, before41]);
+  subscriptions[datesSub] = { ...whole, trial_end: ANCHOR + 14 * DAY };
+  const found = await settlePlans();
+  is("and gives it its end once both read, counted from the trial's end", [found.done, updates.length - before41, Number(updates.at(-1)?.body.get("cancel_at"))], [1, 1, addPeriods(ANCHOR + 14 * DAY, "month", 3)]);
 
   Date.now = trueNow;
   done();

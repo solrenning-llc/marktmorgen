@@ -1163,16 +1163,21 @@ async function bundleChanged(store: Store, opened: Opened): Promise<boolean> {
 }
 
 /**
- * What a return that found the bundle changed says. An earlier try, or another return at this moment, may have taken
- * the payment: paid, or waiting on PayPal, is said as it is. Otherwise the order is marked, in its own record, and only
- * once that is confirmed is "changed" said: every return after it says the same from the record alone.
+ * What a return that found the bundle changed says. The order is marked, in its own record, and then looked at: an
+ * earlier try, or another return at this moment, may have taken the payment, so paid, or waiting on PayPal, is said as
+ * it is, and the mark goes, as when that does not read. Otherwise "changed" is said, once the mark is confirmed: every return after it says the same
+ * from the record alone. Another return that puts the order in pending after this look writes the record again without
+ * the mark when PayPal does not say at once that it is paid (watchLater).
  */
 async function refuseChanged(order: string, opened: Opened): Promise<CaptureResult> {
+  const note = async (record: Opened) =>
+    repliesFor(await redisPipeline([["SET", orderKey(order), JSON.stringify(record), "XX", "EXAT", String(keptUntil(opened))]]), 1)?.[0] === "OK";
   try {
-    const now = await standing(order, opened);
-    if (now.ok || now.reason !== "unknown") return now;
-    const [kept] = repliesFor(await redisPipeline([["SET", orderKey(order), JSON.stringify({ ...opened, x: 1 }), "XX", "EXAT", String(keptUntil(opened))]]), 1) ?? [];
-    return { ok: false, reason: kept === "OK" ? "changed" : "unknown" };
+    const marked = await note({ ...opened, x: 1 });
+    const now = await standing(order, opened).catch((error: unknown) => void console.error("where a PayPal order stands could not be read", order, error));
+    if (now && !now.ok && now.reason === "unknown") return { ok: false, reason: marked ? "changed" : "unknown" };
+    await note(opened);
+    return now ?? { ok: false, reason: "unknown" };
   } catch (error) {
     console.error("a PayPal order whose bundle changed could not be marked", order, error);
     return { ok: false, reason: "unknown" };

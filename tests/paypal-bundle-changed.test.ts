@@ -3,8 +3,8 @@
  *
  * The order kept only the bundle's id, and the hand-over gives what the bundle holds by then: a creator who swapped a
  * product in between changed what the buyer got for their money. An order now keeps a print of the products its bundle
- * had. A return that reads other products there does not ask PayPal for the payment, and marks the order, so no later
- * one does. Through the two real routes.
+ * had. A return that reads other products there does not ask PayPal for the payment, and marks the order, which is kept
+ * for thirty days from its opening: no later return asks either. Through the two real routes.
  * Synthetic only: PayPal is a stand-in for fetch, Redis is lib/redis-memory.ts.
  */
 import { NextRequest } from "next/server";
@@ -173,7 +173,7 @@ async function main(): Promise<void> {
   order = await press(pack);
   await hold([a, c]);
   let other: unknown;
-  is("this one finds the change, and the other, which read the bundle as it was offered, takes the payment", await meanwhile(order, ["ZSCORE", "nl:ppsell:pending:"], async () => {
+  is("this one finds the change, and the other, which read the bundle as it was offered, takes the payment", await meanwhile(order, ["SET", `nl:ppsell:o:${order}`], async () => {
     await hold([a, b]);
     other = await back(order);
   }), { said: "thanks", asked: 1, given: [a, b] });
@@ -196,6 +196,7 @@ async function main(): Promise<void> {
     }) as typeof redis.pipeline;
     is(`where it stands answers ${JSON.stringify(wrong)}: PayPal is not asked either, and nothing is said of it`, await back(order), { said: "paypal-error", asked: 0, given: "nothing" });
     redis.pipeline = plain;
+    is("and the order keeps no mark", (JSON.parse(await record(order)) as { x?: unknown }).x, undefined);
   }
   const unsaid = { said: "paypal-error", asked: 0, given: "nothing" };
   for (const wrong of ["the database does not answer", null, "QUEUED"]) {
@@ -214,6 +215,33 @@ async function main(): Promise<void> {
   order = await press(pack);
   await hold([a, c]);
   is("the order's record goes, with its buyer deleted, before the mark: it is not made again", [await meanwhile(order, ["SET", `nl:ppsell:o:${order}`], async () => void (await plain([["DEL", `nl:ppsell:o:${order}`]]))), await record(order)], [unsaid, "null"]);
+
+  await hold([a, b]);
+  order = await press(pack);
+  await hold([a, c]);
+  await back(order);
+  const [left] = await plain([["TTL", `nl:ppsell:o:${order}`]]);
+  is("a refused order is kept for thirty days from its opening", Number(left) > 30 * 86_400 - 60 && Number(left) <= 30 * 86_400, true);
+  const words = async (...answers: unknown[]) => [...answers, await back(order)].map((one) => (one as { said: string }).said);
+  await hold([a, b]);
+  order = await press(pack);
+  await hold([a, c]);
+  lost = true;
+  let mine: unknown = await meanwhile(order, ["SET", `nl:ppsell:o:${order}`], async () => {
+    await hold([a, b]);
+    other = await back(order);
+  });
+  lost = false;
+  is("the other asks PayPal right before this one's mark, and the answer is lost: both wait on PayPal, and so does the next", await words(mine, other), ["thanks", "thanks", "thanks"]);
+  await hold([a, b]);
+  order = await press(pack);
+  lost = true;
+  mine = await meanwhile(order, ["ZADD", "nl:ppsell:pending:"], async () => {
+    await hold([a, c]);
+    other = await back(order);
+  });
+  lost = false;
+  is("this one asks PayPal right after the other's mark, and the answer is lost: it waits, and so does the next", await words(mine, other), ["thanks", "paypal-changed", "thanks"]);
 
   part("An order from before, and a product that is no bundle, are paid as before");
   await hold([a, b]);
@@ -235,6 +263,7 @@ async function main(): Promise<void> {
   is("approved again after the bundle changed: PayPal is not asked", await back(order), refused);
   await hold([a, b]);
   order = await press(pack);
+  await plain([["DEL", `nl:ppsell:pending:${statsId}`]]);
   lost = true;
   is("PayPal's answer is lost: it may have taken the payment", [await back(order), await waiting()], [{ said: "thanks", asked: 1, given: "nothing" }, 1]);
   lost = false;
@@ -290,7 +319,7 @@ async function main(): Promise<void> {
   is("it changed", await back(order, far), refused);
   redis.pipeline = plain;
   const ofOrder = () => sent.filter((one) => one === "the bundle" || one.includes(" nl:ppsell:"));
-  is("the order's commands: whether it is paid, its record and count, the try counted, the bundle, where it stands, and the mark", ofOrder(), ["GET nl:ppsell:paid", "GET nl:ppsell:o", "GET nl:ppsell:try", "INCR nl:ppsell:try", "EXPIREAT nl:ppsell:try", "the bundle", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid", "SET nl:ppsell:o"]);
+  is("the order's commands: whether it is paid, its record and count, the try counted, the bundle, the mark, and where it stands", ofOrder(), ["GET nl:ppsell:paid", "GET nl:ppsell:o", "GET nl:ppsell:try", "INCR nl:ppsell:try", "EXPIREAT nl:ppsell:try", "the bundle", "SET nl:ppsell:o", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid"]);
   const each: number[] = [];
   redis.pipeline = (async (commands: (string | number)[][]) => {
     sent.push(...commands.map((command) => (away(command) ? "the bundle" : `${command[0]} ${String(command[1]).split(":").slice(0, 3).join(":")}`)));

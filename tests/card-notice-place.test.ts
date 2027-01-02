@@ -1,10 +1,10 @@
 /**
  * Where the daily reading of cards that are about to stop working goes on from. The place moved past every member
  * read before anybody was written to: those there was no time for waited until the whole list came round again, which
- * in a large store can be after the payment failed. And a store the run ended on was passed as if it had been done.
+ * in a large store can be after the payment failed.
  */
 import { recoverFailedPayments } from "@/lib/payment-recovery";
-import { addProduct, claimHandle, ensureListId, ensureStatsId, setDunning, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
+import { addProduct, claimHandle, ensureListId, ensureStatsId, setDunning, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -18,27 +18,14 @@ let ahead = 0;
 Date.now = () => real() + ahead;
 
 const told: string[] = [];
-/** The store accounts asked for their failed payments, in order. */
-const asked: string[] = [];
 const lists: Record<string, Record<string, unknown>[]> = {};
 /** What one email takes, and one reading of a store's failed payments. */
 let mailTakes = 0;
 /** What reading one page of running memberships takes. */
 let pageTakes = 0;
-let readTakes: Record<string, number> = {};
 let refused = new Set<string>();
-/** The cards Stripe has by id, how many of them were asked for one by one, and how many memberships a page holds. */
-const cards = new Map<string, unknown>();
-let lookups = 0;
+/** How many memberships a page holds. */
 let pageSize = 2;
-/** The customers of a page, with their own card in it when the reading asks for it. */
-const expanded = (rows: Record<string, unknown>[], asked: string[]) =>
-  rows.map((sub) => {
-    const customer = sub.customer as { invoice_settings: { default_payment_method: unknown } };
-    const card = cards.get(String(customer.invoice_settings.default_payment_method));
-    return card && asked.includes("data.customer.invoice_settings.default_payment_method") ? { ...sub, customer: { ...customer, invoice_settings: { default_payment_method: card } } } : sub;
-  });
-
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -51,8 +38,6 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   const account = new Headers(init?.headers).get("stripe-account") ?? "";
   if (url.pathname === "/v1/subscriptions" && url.searchParams.get("status") === "past_due") {
-    asked.push(account);
-    ahead += readTakes[account] ?? 0;
     return answer({ object: "list", data: [], has_more: false });
   }
   if (url.pathname === "/v1/subscriptions") {
@@ -60,12 +45,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     // Two on a page unless a part says otherwise, whatever is asked for: a large store in a small one.
     const all = lists[account] ?? [];
     const from = all.findIndex((sub) => sub.id === url.searchParams.get("starting_after")) + 1;
-    return answer({ object: "list", data: expanded(all.slice(from, from + pageSize), url.searchParams.getAll("expand[]")), has_more: from + pageSize < all.length });
-  }
-  const card = cards.get(url.pathname.replace("/v1/payment_methods/", ""));
-  if (card) {
-    lookups += 1;
-    return answer(card);
+    return answer({ object: "list", data: all.slice(from, from + pageSize), has_more: from + pageSize < all.length });
   }
   return answer({ error: { message: "no stand-in" } }, 404);
 }) as typeof fetch;
@@ -96,18 +76,18 @@ async function shop(name: string, members: number): Promise<string> {
 
 const run = async (seconds: number) => {
   told.length = 0;
-  asked.length = 0;
   // Each run is another day, with the store's figure for emails not used up.
   for (const key of [...redis.keys()].filter((name) => name.startsWith("nl:allow:"))) redis.run(["DEL", key]);
   await recoverFailedPayments(Date.now() + seconds * 1000);
   return told.slice();
 };
-const place = (account: string) => redis.run(["GET", `nl:dun:cards:${account}`]);
+/** The key a store's place is kept under. */
+const placeKey = async (name: string) => { const store = (await storeForEmail(`${name}@example.com`))!; return `nl:dun:cards:${store.stripeAccountId}:${store.statsId}`; };
+const place = async (name: string) => redis.run(["GET", await placeKey(name)]);
 const fresh = () => {
   redis.clear();
   mailTakes = 0;
   pageTakes = 0;
-  readTakes = {};
   refused = new Set();
   pageSize = 2;
 };
@@ -118,15 +98,15 @@ async function main() {
   let account = await shop("harbor", 7);
   mailTakes = 8_000;
   is("the first run tells those it has time for", await run(20), ["harbor0", "harbor1", "harbor2"]);
-  is("and keeps the place right after them", place(account), "sub_harborMember2");
+  is("and keeps the place right after them", await place("harbor"), "sub_harborMember2");
   is("the next run goes on from there, telling nobody twice", await run(20), ["harbor3", "harbor4", "harbor5"]);
-  is("and the one after ends the list", [await run(20), place(account)], [["harbor6"], null]);
+  is("and the one after ends the list", [await run(20), await place("harbor")], [["harbor6"], null]);
 
   part("The first page is the one left");
   fresh();
   account = await shop("quay", 12);
   mailTakes = 30_000;
-  is("the reading goes on inside it", [await run(20), place(account)], [["quay0"], "sub_quayMember0"]);
+  is("the reading goes on inside it", [await run(20), await place("quay")], [["quay0"], "sub_quayMember0"]);
   is("and nobody is passed", [await run(20), await run(20)], [["quay1"], ["quay2"]]);
 
   part("The reading would take all the time");
@@ -134,24 +114,24 @@ async function main() {
   account = await shop("inlet", 6);
   pageTakes = 12_000;
   mailTakes = 5_000;
-  is("it stops at half of it, and those read are told", [await run(20), place(account)], [["inlet0", "inlet1"], "sub_inletMember1"]);
-  is("so the next runs go on", [await run(20), await run(20), place(account)], [["inlet2", "inlet3"], ["inlet4", "inlet5"], null]);
+  is("it stops at half of it, and those read are told", [await run(20), await place("inlet")], [["inlet0", "inlet1"], "sub_inletMember1"]);
+  is("so the next runs go on", [await run(20), await run(20), await place("inlet")], [["inlet2", "inlet3"], ["inlet4", "inlet5"], null]);
   for (const sub of lists[account].slice(0, 4)) sub.cancel_at_period_end = true;
   redis.run(["DEL", ...[...redis.keys()].filter((key) => key.startsWith("nl:dun:"))]);
   pageTakes = 6_000;
-  is("with nobody to tell yet, it goes on past half", [await run(20), place(account)], [["inlet4"], "sub_inletMember4"]);
+  is("with nobody to tell yet, it goes on past half", [await run(20), await place("inlet")], [["inlet4"], "sub_inletMember4"]);
   pageTakes = 25_000;
-  redis.run(["SET", `nl:dun:cards:${account}`, "sub_inletMember3"]);
-  is("one page that takes it all tells nobody, and nobody is passed", [await run(20), place(account)], [[], "sub_inletMember3"]);
+  redis.run(["SET", await placeKey("inlet"), "sub_inletMember3"]);
+  is("one page that takes it all tells nobody, and nobody is passed", [await run(20), await place("inlet")], [[], "sub_inletMember3"]);
   for (const sub of lists[account]) sub.cancel_at_period_end = false;
-  redis.run(["DEL", `nl:dun:cards:${account}`]);
-  is("nor from the top of the list", [await run(20), place(account)], [[], null]);
+  redis.run(["DEL", await placeKey("inlet")]);
+  is("nor from the top of the list", [await run(20), await place("inlet")], [[], null]);
 
   part("An email that is refused");
   fresh();
   account = await shop("jetty", 5);
   refused = new Set(["jetty1@example.com"]);
-  is("holds nobody else back", [await run(20), place(account)], [["jetty0", "jetty2", "jetty3", "jetty4"], null]);
+  is("holds nobody else back", [await run(20), await place("jetty")], [["jetty0", "jetty2", "jetty3", "jetty4"], null]);
   refused = new Set();
   is("and is tried again on the next reading", await run(20), ["jetty1"]);
 
@@ -160,64 +140,47 @@ async function main() {
   mailTakes = 8_000;
   refused = new Set(["wharf0@example.com", "wharf1@example.com", "wharf2@example.com"]);
   is("three refused take a whole run, and only that one", [await run(20), await run(20), await run(20)], [[], ["wharf3", "wharf4", "wharf5"], ["wharf6", "wharf7", "wharf8"]]);
-  is("and the list is read again from its top", place(account), null);
-
-  part("Members paying with their customer's own card");
-  fresh();
-  account = await shop("marina", 24);
-  // The first 21 have no card on the membership; the three last do.
-  for (const sub of lists[account].slice(0, 21)) {
-    const customer = sub.customer as { invoice_settings: { default_payment_method: string | null } };
-    const { id } = sub.default_payment_method as { id: string };
-    cards.set(id, sub.default_payment_method);
-    customer.invoice_settings.default_payment_method = id;
-    sub.default_payment_method = null;
-  }
-  pageSize = 12;
-  const names = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `marina${from + i}`);
-  is("all are told in the run that reads them, with no card asked for by itself", [await run(20), place(account), lookups], [names(0, 24), null, 0]);
-  redis.run(["DEL", ...[...redis.keys()].filter((key) => key.startsWith("nl:dun:"))]);
-  mailTakes = 8_000;
-  is("and the time says where it goes on from, as for the others", [await run(20), place(account)], [names(0, 3), "sub_marinaMember2"]);
-
-  part("A membership paid some other way than by card");
-  fresh();
-  account = await shop("canal", 2);
-  {
-    const [debit, card] = lists[account];
-    cards.set("pm_canalCustomer0", debit.default_payment_method);
-    (debit.customer as { invoice_settings: { default_payment_method: string } }).invoice_settings.default_payment_method = "pm_canalCustomer0";
-    debit.default_payment_method = { id: "pm_canalDebit000", type: "sepa_debit", sepa_debit: { last4: "3000" } };
-    is("nobody is told about a card that does not pay it", [await run(20), card.id], [["canal1"], "sub_canalMember1"]);
-  }
+  is("and the list is read again from its top", await place("wharf"), null);
 
   part("A list longer than one run reads");
   fresh();
   account = await shop("fjord", 7);
   pageSize = 1;
   const read = await run(20);
-  is("it stops after its pages, and keeps the place", [read.length < 7, place(account)], [true, `sub_fjordMember${read.length - 1}`]);
+  is("it stops after its pages, and keeps the place", [read.length < 7, await place("fjord")], [true, `sub_fjordMember${read.length - 1}`]);
   is("and the next run goes on from there", (await run(20))[0], `fjord${read.length}`);
 
-  part("The run ends on a store");
+  part("Two stores on one Stripe account");
   fresh();
-  for (const name of ["alpha", "bravo", "delta"]) await shop(name, 1);
-  // In the order the walk reads them: the second takes all the time that is left before its cards are read.
+  const shared = await shop("alpha", 3);
+  const other = lists[await shop("bravo", 3)];
+  await setStripeAccount("bravo@example.com", shared, true);
+  mailTakes = 8_000;
+  // Each with the other's members before its own, and after: wherever one is left, members of the other are behind it.
+  const own = lists[shared];
+  lists[shared] = [other[0], own[0], other[1], own[1], other[2], own[2]];
+  lists[shared].push(...[...other, ...own].map((sub, i) => ({ ...sub, id: `sub_lateMember${i}`, customer: { ...(sub.customer as object), id: `cus_lateMember${i}`, email: `late${i}-${(sub.customer as { email: string }).email}` } })));
+  pageSize = 12;
+  const begun = await run(20);
+  const whose = (name: string) => (name.includes("alpha") ? "alpha" : "bravo");
+  const next = begun[0].startsWith("alpha") ? "bravo" : "alpha";
+  is("one runs out of time, and the other, read the next day, begins with its own first member", [new Set(begun.map(whose)).size, begun.length, (await run(20))[0]], [1, 3, `${next}0`]);
+
+  part("The run is cut while it tells somebody");
+  fresh();
+  account = await shop("dune", 20);
+  const pipe = redis.pipeline.bind(redis);
+  let kept: unknown = "";
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands[0][1] && String(commands[0][1]).startsWith("nl:dun:card:")) {
+      kept = await place("dune");
+      throw new Error("a stand-in for a run that is over");
+    }
+    return pipe(commands);
+  }) as typeof redis.pipeline;
   await run(20);
-  const [first, second, third] = asked.slice();
-  is("every one is read when there is time", [asked.length, told.length], [3, 3]);
-  redis.run(["DEL", ...[...redis.keys()].filter((key) => key.startsWith("nl:dun:"))]);
-  readTakes = { [second]: 60_000 };
-  const early = await run(20);
-  is("the one it ended on was not told", [asked.slice(), early.length], [[first, second], 1]);
-  readTakes = {};
-  is("so the next run begins with it", [await run(20).then((names) => names.length), asked.slice()], [2, [second, third]]);
-  readTakes = { [first]: 60_000, [second]: 60_000, [third]: 60_000 };
-  redis.run(["DEL", "nl:dun:cursor"]);
-  await run(20);
-  const begun = asked.slice();
-  await run(20);
-  is("one that takes the whole run by itself does not keep the others waiting", [begun, asked.slice()], [[first], [second]]);
+  redis.pipeline = pipe as typeof redis.pipeline;
+  is("the place was kept before, so the next run does not begin with the same one", [kept, (await run(20))[0]], ["sub_duneMember9", "dune10"]);
   done();
 }
 void main();

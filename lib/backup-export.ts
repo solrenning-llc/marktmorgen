@@ -144,7 +144,8 @@ export type RestoreResult = { ok: true; keys: number; skipped?: number } | { ok:
  * When the contract ledger is among the rows written, the commercial terms it keeps are read back from the target and each
  * digest recomputed, after the rows were written. A text missing, or one a contract cites that is not kept (`terms_unknown`),
  * or a text or a citation changed (`terms_digest_mismatch`) is a failure, with the digest where one text or one contract's is what fails, never the text;
- * a read with no usable answer, or that does not end, is another one (`terms_unread`).
+ * a read with no usable answer, or that does not end, is another one (`terms_unread`). A ledger
+ * that had an end, and is not there any more by then, is counted as `skipped` instead.
  */
 export async function restoreSnapshot(snapshot: BackupSnapshot, target: RestoreTarget, now: number): Promise<RestoreResult> {
   const rows = restoreRows(snapshot, now);

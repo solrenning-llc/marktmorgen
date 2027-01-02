@@ -61,9 +61,18 @@ async function main(): Promise<void> {
     return [...said, held(email)];
   };
 
+  const counted = () => redis.keys().filter((k) => k.startsWith("nl:data:")).sort().map((k) => redis.run(["HGETALL", k]));
+
   part("Taken back, and its answer lost");
   is("no answer: it is said as taken back", await losing("ada@example.com", true, null), [200, "taken_back", false]);
   is("an answer that is not one: the same", await losing("bea@example.com", true, ["1"]), [200, "taken_back", false]);
+  // Its room is given back only by a take that was answered: one beside it may have done so.
+  await call(postAccess, "POST", "gil@example.com");
+  const full = counted();
+  const answered = await take("gil@example.com");
+  const freed = counted();
+  await losing("gil@example.com", true, null);
+  is("the room it took is left counted, unlike when it is answered", [answered, JSON.stringify(freed) === JSON.stringify(full), counted()], [[200, "taken_back"], false, full]);
 
   part("Not taken back");
   is("the request fails, and the access stays", await losing("cal@example.com", false, null), [502, "unavailable", true]);

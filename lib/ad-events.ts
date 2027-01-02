@@ -987,11 +987,10 @@ export async function sendRenewals(copy: Store, now = Date.now(), deadline = Inf
   // Stripe lists invoices by when they were made, never by when they were paid: its event of the payment says that.
   if (Date.now() >= deadline) throw new Error("Stripe's invoices paid late not read: the pass ran out of time");
   const paid = await renewalPages(store.stripeAccountId, `/events?limit=100&type=invoice.paid&created[gte]=${since}`, deadline);
-  const late = paid.rows.map((event) => {
-    const invoice = (event as { data?: { object?: InvoiceRow | null } | null } | null)?.data?.object;
-    if (!invoice || typeof invoice.created !== "number") throw new Error("Stripe gave an invoice's payment in a shape that cannot be read");
-    return invoice;
-  }).filter((invoice) => (invoice.created as number) < since);
+  // One whose invoice does not read is no renewal that can be sent, as below for each row, and holds back no other.
+  const late = paid.rows
+    .map((event) => (event as { data?: { object?: InvoiceRow | null } | null } | null)?.data?.object)
+    .filter((invoice): invoice is InvoiceRow => typeof invoice?.created === "number" && invoice.created < since);
   count += await sendRenewalRows(store, store.statsId, late, now, deadline);
   // More pages than the cap: the renewals read in their exact shape are sent above, each a purchase of its
   // own with its own mark, so nothing unread is taken as absent; the pass still fails for the unread rest,

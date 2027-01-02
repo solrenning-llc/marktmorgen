@@ -59,14 +59,25 @@ async function runJob(request: NextRequest) {
 }
 
 async function passes(started: number): Promise<Response> {
+  // Every pass that threw is named, the ones after it still run, and the run answers ok only when none did, as the
+  // import job does (#4091).
+  const failedPasses: string[] = [];
   try {
-    const counts = await sendReminders();
-    const failed = await sendFailedPlanNotices();
-    const breaks = PLAN_BREAKS_ENABLED ? await runBreaks() : { told: 0, restarted: 0, failed: 0, dropped: 0 };
+    // Null in the answer for a pass that threw (no field at all for the reminders' own counts), never a made-up
+    // "nothing was due".
+    const threw = (name: string) => (error: unknown) => {
+      failedPasses.push(name);
+      console.error(`${name} failed`, error);
+      return null;
+    };
+    const counts = await sendReminders().catch(threw("sendReminders"));
+    const failed = await sendFailedPlanNotices().catch(threw("sendFailedPlanNotices"));
+    const breaks = PLAN_BREAKS_ENABLED ? await runBreaks().catch(threw("runBreaks")) : { told: 0, restarted: 0, failed: 0, dropped: 0 };
     // Trial nudges start no new nudge after 30 s, or 10 s after the passes before them when those ran late, never
     // after 40 s, and carry on the next day where they stopped (lib/trial-nudges.ts); a pass that fails is said,
     // and the payment request reminders still run.
     const nudges = await sendTrialNudges(undefined, Math.min(started + 40_000, Math.max(started + 30_000, Date.now() + 10_000))).catch((error) => {
+      failedPasses.push("sendTrialNudges");
       console.error("sending trial nudges failed", error);
       return { error: "failed" as const };
     });
@@ -74,15 +85,17 @@ async function passes(started: number): Promise<Response> {
     // slice of their own after the nudges' deadline, and a few seconds even when the passes before ran late. A pass
     // that threw is said as such, never as "nothing was due" (#4278); the reminders stay on their list.
     const requests = await sendDueReminders(Math.min(started + 52_000, Math.max(started + 48_000, Date.now() + 5_000))).catch((error) => {
+      failedPasses.push("sendDueReminders");
       console.error("sending payment request reminders failed", error);
       return null;
     });
+    const ok = failedPasses.length === 0;
     return Response.json(
-      { ok: true, ...counts, failedPayments: failed, breaks, nudges, requests, ...(requests === null ? { requestsFailed: true } : {}) },
-      { headers: { "Cache-Control": "no-store" } },
+      { ok, ...counts, failedPayments: failed, breaks, nudges, requests, ...(requests === null ? { requestsFailed: true } : {}), failedPasses },
+      { status: ok ? 200 : 500, headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
     console.error("sending billing reminders failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    return Response.json({ ok: false, error: "server_error", failedPasses }, { status: 500 });
   }
 }

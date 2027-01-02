@@ -51,16 +51,24 @@ async function run(request: NextRequest): Promise<Response> {
   const got = await claimMark("nl:closing:lock", 120, lock);
   if (got === "taken") return Response.json({ ok: true, busy: true });
   if (got !== "ours") return Response.json({ ok: false, error: "lock_unknown" }, { status: 503 });
+  // Every pass that threw is named, the ones after it still run, and the run answers ok only when none did, as the
+  // import job does (#4091).
+  const failedPasses: string[] = [];
   try {
     // Stores whose plan was started again before their closing: their members
     // go on being charged as they were, and their buyers are told it stays
     // (lib/closing-holds.ts, queue item 307 [EC1]). First, and briefly.
     const start = Date.now();
-    const released = await releaseRestarted(start + 12_000, tellStaysOpen);
+    const released = await releaseRestarted(start + 12_000, tellStaysOpen).catch((error) => {
+      failedPasses.push("releaseRestarted");
+      console.error("letting go of restarted stores' members failed", error);
+      return [];
+    });
     for (const row of released) if (row.state === "held") console.error("plan-closing: a restarted store's members or buyers are not all reached yet; tried again tomorrow");
     // Plans paid for stores already closing, not ended or returned in full
     // yet (lib/closing-plan-guard.ts): tried again on every run, never dropped.
     const undone = await retryPlanUndos(start + 20_000).catch((error) => {
+      failedPasses.push("retryPlanUndos");
       console.error("returning plans paid for closing stores failed", error);
       return null;
     });
@@ -68,6 +76,7 @@ async function run(request: NextRequest): Promise<Response> {
     // Plan refunds a request did not finish (lib/plan-refund-flow.ts, 305 [SY1]): a refund found ends its plan, one
     // never made takes back the stop set for it. Before the closing below, so a store ended here is looked at today.
     const refunds = await finishPlanRefunds(start + 26_000).catch((error) => {
+      failedPasses.push("finishPlanRefunds");
       console.error("finishing plan refunds failed", error);
       return null;
     });
@@ -75,11 +84,16 @@ async function run(request: NextRequest): Promise<Response> {
     // Deleted stores whose webhooks, API keys or assistant notes could not be forgotten at the delete (lib/store-forget-retry.ts):
     // tried again, at most FORGET_TRIES times in all; what is given up is counted for the owner's report.
     const forgets = await retryStoreForgets(start + 32_000).catch((error) => {
+      failedPasses.push("retryStoreForgets");
       console.error("trying again to forget deleted stores' webhooks, keys and assistant notes failed", error);
       return null;
     });
     if (forgets && (forgets.failed || forgets.gaveUp || forgets.left)) console.error(`store-forget: ${forgets.done} done, ${forgets.failed} failed again, ${forgets.gaveUp} given up, ${forgets.left} left for the next run`);
-    const looked = await closeEnded(start + 52_000);
+    // The last pass: with nothing after it, its error ends the run below.
+    const looked = await closeEnded(start + 52_000).catch((error) => {
+      failedPasses.push("closeEnded");
+      throw error;
+    });
     const count = (state: string) => looked.filter((row) => row.state === state).length;
     // Closed without Stripe at their deadline, Stripe never having answered (lib/plan-closing.ts, STRIPE_SILENT_DAYS, DONO-3).
     const counts = { looked: looked.length, told: count("told"), waiting: count("waiting"), removed: count("removed"), held: count("held"), running: count("running"), lapsed: looked.filter((row) => row.lapsed).length };
@@ -88,10 +102,11 @@ async function run(request: NextRequest): Promise<Response> {
       if (counts.lapsed) console.error(`plan-closing: ${counts.lapsed} closed stores were closed without Stripe at their deadline, Stripe never having answered; their records go with the next walk, only their dates are kept`);
       for (const row of looked) if (row.state === "held") console.error(`plan-closing: left for tomorrow: ${row.note ?? "no reason given"}`);
     }
-    return Response.json({ ok: true, ...counts }, { headers: { "Cache-Control": "no-store" } });
+    const ok = failedPasses.length === 0;
+    return Response.json({ ok, ...counts, failedPasses }, { status: ok ? 200 : 500, headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     console.error("the job for stores whose plan ended failed", error);
-    return Response.json({ ok: false, error: "server_error" }, { status: 500 });
+    return Response.json({ ok: false, error: "server_error", failedPasses }, { status: 500 });
   } finally {
     await releaseMark("nl:closing:lock", lock);
   }

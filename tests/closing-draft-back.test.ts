@@ -170,6 +170,15 @@ async function main() {
     is("the log names it, and not the other", [said.filter((words) => words.includes(DRAFT)).length, said.filter((words) => words.includes(SECOND)).length], [1, 0]);
   }
 
+  for (const how of ["busy", "outage"] as const) {
+    part(`A draft that fails every day (${how}) is asked for in three runs, and then holds nobody, on its page or after it`);
+    const { daily, told } = await setup([DRAFT, SECOND]);
+    later = [{ ...sub, id: "sub_ClosingMember03", metadata: { ...sub.metadata }, pause_collection: PAUSED }];
+    refusals.set(DRAFT, [how, how, how, how]);
+    is("the first and the second", [await daily(0), calls, await daily(1), calls, later[0].pause_collection, told], [HELD, [ON], HELD, [ON], PAUSED, []]);
+    is("the third lets everyone go, and the other draft on", [await daily(2), calls, advancing(), mark(), later[0].pause_collection, told], [FREE, [ON, ON2, SAYS, "POST /subscriptions/sub_ClosingMember03"], [false, true], null, null, [HANDLE]]);
+  }
+
   part("The draft goes on and the member's own write then fails: the next day both again");
   {
     const { daily, kept } = await setup();

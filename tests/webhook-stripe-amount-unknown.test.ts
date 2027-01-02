@@ -65,6 +65,12 @@ async function main() {
     ["its amount null", { amount_total: null }],
     ["its amount as text", { amount_total: "4900" }],
     ["its money missing", { currency: undefined }],
+    ["its totals missing", { total_details: undefined }],
+    ["its discount missing", { total_details: {} }],
+    ["its discount null", { total_details: { amount_discount: null } }],
+    ["its discount as text", { total_details: { amount_discount: "900" } }],
+    ["its discount below zero", { total_details: { amount_discount: -900 } }],
+    ["its discount in parts of a cent", { total_details: { amount_discount: 9.5 } }],
   ];
   for (const [what, change] of checkoutCases) {
     const store = await setup(["sale.completed"]);
@@ -75,6 +81,17 @@ async function main() {
     await watchStripe(Date.now() + 10_000);
     const sent = (await recentMessages(store, "sale.completed", 10)).map((m) => m.data as Record<string, unknown>);
     is(`${what}: the whole one before it is sent as it was, and it is not sent at $0 or in dollars`, sent.map((d) => [d.checkout_session, d.amount_cents, d.currency]), [["cs_good01", 4900, "eur"]]);
+  }
+
+  {
+    const store = await setup(["sale.completed"]);
+    events = [
+      { id: "evt_Coupon", type: "checkout.session.completed", created: 1_790_000_100, data: { object: without(session("cs_coupon01"), { total_details: { amount_discount: 900 } }) } },
+      { id: "evt_NoTotals", type: "checkout.session.completed", created: 1_790_000_000, data: { object: without(session("cs_nototals01"), { total_details: null }) } },
+    ];
+    await watchStripe(Date.now() + 10_000);
+    const sent = (await recentMessages(store, "sale.completed", 10)).map((m) => m.data as Record<string, unknown>);
+    is("a discount is sent as it is, and totals Stripe says are null are no discount", Object.fromEntries(sent.map((d) => [d.checkout_session, d.discount_cents])), { cs_coupon01: 900, cs_nototals01: 0 });
   }
 
   part("A one-click offer");
@@ -101,6 +118,24 @@ async function main() {
     await watchStripe(Date.now() + 10_000);
     const sent = (await recentMessages(store, "refund.issued", 10)).map((m) => m.data as Record<string, unknown>);
     is(`${what}: only the whole one is sent`, sent.map((d) => [d.charge, d.amount_refunded_cents, d.amount_cents, d.currency]), [["ch_GoodRefund", 1000, 4900, "eur"]]);
+  }
+
+  const before: [string, unknown, number | null][] = [
+    ["a second refund, after one of 400", { amount_refunded: 400 }, 600],
+    ["what was refunded before it not said", {}, 1000],
+    ["the same, with nothing said at all", undefined, 1000],
+    ["what was refunded before it null", { amount_refunded: null }, null],
+    ["as text", { amount_refunded: "400" }, null],
+    ["below zero", { amount_refunded: -400 }, null],
+    ["in parts of a cent", { amount_refunded: 400.5 }, null],
+    ["more than is refunded now", { amount_refunded: 1100 }, null],
+  ];
+  for (const [what, previous_attributes, cents] of before) {
+    const store = await setup(["refund.issued"]);
+    events = [{ id: "evt_Before", type: "charge.refunded", created: 1_790_002_100, data: { object: refund("ch_Before"), previous_attributes } }];
+    await watchStripe(Date.now() + 10_000);
+    const sent = (await recentMessages(store, "refund.issued", 10)).map((m) => m.data as Record<string, unknown>);
+    is(`${what}: ${cents === null ? "it waits" : `it is ${cents} cents`}`, sent.map((d) => [d.amount_refunded_cents, d.total_refunded_cents]), cents === null ? [] : [[cents, 1000]]);
   }
 
   part("A dispute");

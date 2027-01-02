@@ -1125,7 +1125,7 @@ async function watchFirst(order: string, opened: Opened): Promise<"added" | "the
 }
 
 /**
- * Where an order stands once its tries are spent (Codex X2's MEDIUM 1, Claude 5's LEVE on #3411): paid since it was
+ * Where an order stands once its tries are spent, or when its bundle changed (Codex X2's MEDIUM 1, Claude 5's LEVE on #3411): paid since it was
  * read (settle took it off pending), still in pending (a capture PayPal may hold, under the sweep's watch), or neither
  * (every try refused and let go of, or let go of by the sweep: nothing under watch). One round trip, two reads, each
  * read exactly (rule 24): the ZSCORE null or a score of whole seconds, as the watch writes it; the paid record as

@@ -428,8 +428,7 @@ export type Today = {
   /** Null when Stripe is not connected or did not answer. */
   sales: { sales: number; cents: number } | null;
 };
-/** Under the currency it was added up in (#4707). */
-const todaySalesKey = (statsId: string, day: string, currency: string) => `nl:stats:${statsId}:today:${day}:${currency}`;
+const todaySalesKey = (statsId: string, day: string) => `nl:stats:${statsId}:today:${day}`;
 const TODAY_SALES_SECONDS = 120;
 
 export async function readToday(store: Store, now = Date.now()): Promise<Today> {
@@ -442,7 +441,7 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
   const replies = repliesFor(await redisPipeline([
     ["HGETALL", countsKey(statsId, date)],
     ["PFCOUNT", visitorsKey(statsId, date)],
-    ["GET", todaySalesKey(statsId, date, store.currency)],
+    ["GET", todaySalesKey(statsId, date)],
   ]), 3);
   if (!replies) throw new UnknownReplyError("today's numbers");
   const [raw, people, cached] = replies;
@@ -453,13 +452,18 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
   for (const [field, count] of exactPairs(raw)) tally.add(field, count);
   const window = tally.window(visitors);
   let sales: Today["sales"] = null;
+  let again = cached === null;
   if (typeof cached === "string") {
     try {
-      sales = JSON.parse(cached) as Today["sales"];
+      const kept = JSON.parse(cached) as { sales: number; cents: number; currency?: string };
+      // Added up in another currency, it is none at all (#4707). One from before the currency was written says none.
+      if ((kept.currency ?? store.currency) === store.currency) sales = { sales: kept.sales, cents: kept.cents };
+      else again = true;
     } catch {
       sales = null;
     }
-  } else if (readsSales(store)) {
+  }
+  if (again && readsSales(store)) {
     const start = Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000);
     sales = await readPaidSales(store, start, 1)
       .then(({ sales: rows, partial }) => {
@@ -469,7 +473,7 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
         return { sales: own.length, cents: own.reduce((n, sale) => n + sale.cents, 0) };
       })
       .catch(() => null);
-    if (sales) await redisPipeline([["SET", todaySalesKey(statsId, date, store.currency), JSON.stringify(sales), "EX", TODAY_SALES_SECONDS]]);
+    if (sales) await redisPipeline([["SET", todaySalesKey(statsId, date), JSON.stringify({ ...sales, currency: store.currency }), "EX", TODAY_SALES_SECONDS]]);
   }
   return {
     date,

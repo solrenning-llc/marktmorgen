@@ -5,7 +5,7 @@
  * The real readings on the in-memory Redis, with a stand-in Stripe that lists one sale in dollars. Synthetic.
  */
 import { HEAVY_READINGS_PER_DAY } from "@/lib/store-reading-rules";
-import { keptMailRevenueBytes, readMailRevenue } from "@/lib/mail-revenue";
+import { keptMailRevenueBytes, readMailRevenue, readMailRevenuePaid } from "@/lib/mail-revenue";
 import { readToday } from "@/lib/stats";
 import { ReadingsUsed, keptSales } from "@/lib/store-readings";
 import { claimHandle, ensureStatsId, setCurrency, setStripeAccount, storeForEmail } from "@/lib/store";
@@ -74,9 +74,16 @@ async function main(): Promise<void> {
   is("read in dollars", (await readMailRevenue(store))?.by, { "broadcast-one": { sales: 1, cents: 7200 } });
   asked = 0;
   is("in the same currency it is the kept one, with its size", [(await readMailRevenue(store))?.by["broadcast-one"]?.cents, asked, ((await keptMailRevenueBytes(store)) ?? 0) > 0], [7200, 0, true]);
+  const inDollars = (await keptMailRevenueBytes(store)) ?? 0;
   store = await inMoney("eur");
-  is("in euros none is kept yet", await keptMailRevenueBytes(store), 0);
-  is("and it is read again: no euro, and one sale in another currency", (await readMailRevenue(store))?.by, { "broadcast-one": { sales: 0, cents: 0, elsewhere: 1 } });
+  const sizes: unknown[] = [];
+  const paid = await readMailRevenuePaid(store, null, (bytes) => sizes.push(bytes));
+  is("in euros it is read again: no euro, and one sale in another currency", [paid !== "refused" && paid?.by, asked > 0], [{ "broadcast-one": { sales: 0, cents: 0, elsewhere: 1 } }, true]);
+  is("and the copy in dollars that it read is counted in its size", sizes, [{ kept: ((await keptMailRevenueBytes(store)) ?? 0) + inDollars }]);
+  asked = 0;
+  is("in euros again it is the kept one", [(await readMailRevenue(store))?.by["broadcast-one"], asked], [{ sales: 0, cents: 0, elsewhere: 1 }, 0]);
+  store = await inMoney("usd");
+  is("back in dollars it is read again", [(await readMailRevenue(store))?.by["broadcast-one"]?.cents, asked > 0], [7200, true]);
 
   part("Today's sales, kept two minutes");
   store = await fresh();
@@ -84,7 +91,15 @@ async function main(): Promise<void> {
   asked = 0;
   is("in the same currency they are the kept ones", [(await readToday(store, NOW)).sales, asked], [{ sales: 1, cents: 7200 }, 0]);
   store = await inMoney("eur");
-  is("in euros they are read again", (await readToday(store, NOW)).sales, { sales: 0, cents: 0 });
+  is("in euros they are read again", [(await readToday(store, NOW)).sales, asked > 0], [{ sales: 0, cents: 0 }, true]);
+  asked = 0;
+  is("in euros again they are the kept ones", [(await readToday(store, NOW)).sales, asked], [{ sales: 0, cents: 0 }, 0]);
+  store = await inMoney("usd");
+  is("back in dollars they are read again", [(await readToday(store, NOW)).sales, asked > 0], [{ sales: 1, cents: 7200 }, true]);
+  const day = `nl:stats:${store.statsId}:today:${new Date(NOW).toISOString().slice(0, 10)}`;
+  redis.run(["SET", day, JSON.stringify({ sales: 3, cents: 900 })]);
+  asked = 0;
+  is("a copy from before the currency was written down is taken as it was", [(await readToday(store, NOW)).sales, asked], [{ sales: 3, cents: 900 }, 0]);
   done();
 }
 main().catch((error) => {

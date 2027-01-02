@@ -7,7 +7,7 @@
  * about anybody: the figures are a count and a sum, cached for ten minutes
  * so that opening the email page does not ask Stripe every time.
  *
- *   nl:stats:<statsId>:mailsales:v2:<currency> the last reading (JSON), for ten minutes
+ *   nl:stats:<statsId>:mailsales:v3 the last reading (JSON), for ten minutes
  *   nl:stats:<statsId>:mailvisits   the same for visits, for ten minutes
  *
  * What a figure means, exactly: checkouts paid on the page one of that
@@ -71,9 +71,9 @@ function oneCacheReply(reply: unknown): CacheReply {
   return value === null || typeof value === "string" ? { known: true, value } : { known: false };
 }
 
-// v2: with the sales in another currency counted apart (22 [E5], unit 2d). Under the currency it was added up in, so a
-// store that changed its currency is never shown the old one's figures as the new one's (#4701).
-const cacheKey = (store: { statsId: string | null; currency: string }) => `nl:stats:${store.statsId}:mailsales:v2:${store.currency}`;
+// v2: with the sales in another currency counted apart (22 [E5], unit 2d). v3: with the currency it was added up in, so
+// a store that changed its currency is never shown the old one's figures as the new one's (#4701).
+const cacheKey = (statsId: string) => `nl:stats:${statsId}:mailsales:v3`;
 const CACHE_SECONDS = 600;
 /** Pages of a hundred sales read from Stripe for one reading, the same as the studio's own numbers. */
 const PAGES = 10;
@@ -137,7 +137,7 @@ export function flowMoney(revenue: MailRevenue | null, flowId: string): MailMone
  */
 export async function keptMailRevenueBytes(store: Store): Promise<number | null> {
   if (!store.stripeAccountId || !store.statsId || !isRedisConfigured()) return 0;
-  const reply: unknown = await redisPipeline([["STRLEN", cacheKey(store)]]);
+  const reply: unknown = await redisPipeline([["STRLEN", cacheKey(store.statsId)]]);
   return Array.isArray(reply) && reply.length === 1 && count(reply[0]) ? reply[0] : null;
 }
 
@@ -152,8 +152,9 @@ export async function readMailRevenue(store: Store): Promise<MailRevenue | null>
  * sales are about to be read, so a reading that pays for its size
  * (lib/mcp-tools.ts, emailsTool) takes it then: "refused" when it says no,
  * with nothing read. Never throws otherwise. `sized` hears the bytes the kept
- * copy was read at, or, when it was made again, the bytes of the copy kept,
- * so that reading settles at them.
+ * copy was read at, or, when it was made again, the bytes of the copy kept
+ * and of one in another currency read before it, so that reading settles at
+ * them.
  */
 export async function readMailRevenuePaid(
   store: Store,
@@ -162,22 +163,27 @@ export async function readMailRevenuePaid(
 ): Promise<MailRevenue | null | "refused"> {
   if (!store.stripeAccountId || !store.statsId) return null;
   try {
+    let other = 0;
     if (isRedisConfigured()) {
-      const cached = oneCacheReply(await redisPipeline([["GET", cacheKey(store)]]));
+      const cached = oneCacheReply(await redisPipeline([["GET", cacheKey(store.statsId)]]));
       if (!cached.known) return null;
       if (cached.value !== null) {
-        sized?.({ read: Buffer.byteLength(cached.value) });
-        return mailRevenueEvidence(JSON.parse(cached.value));
+        const { currency, ...kept } = JSON.parse(cached.value) as { currency?: unknown };
+        if (currency === store.currency) {
+          sized?.({ read: Buffer.byteLength(cached.value) });
+          return mailRevenueEvidence(kept);
+        }
+        other = Buffer.byteLength(cached.value);
       }
     }
     if (beforeStripe && !(await beforeStripe())) return "refused";
     const since = Math.floor(Date.now() / 1000) - STATS_DAYS * 86400;
     const { sales, partial } = await readPaidSales(store, since, PAGES);
     const out: MailRevenue = { by: moneyByCampaign(sales, store.currency), partial };
-    const text = JSON.stringify(out);
-    sized?.({ kept: Buffer.byteLength(text) });
+    const text = JSON.stringify({ currency: store.currency, ...out });
+    sized?.({ kept: Buffer.byteLength(text) + other });
     if (isRedisConfigured()) {
-      await redisPipeline([["SET", cacheKey(store), text, "EX", CACHE_SECONDS]]).catch(() => {});
+      await redisPipeline([["SET", cacheKey(store.statsId), text, "EX", CACHE_SECONDS]]).catch(() => {});
     }
     return out;
   } catch (error) {

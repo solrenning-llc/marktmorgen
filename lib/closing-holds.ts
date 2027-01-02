@@ -40,12 +40,10 @@
  *
  * Every write to Stripe carries an idempotency key and every call is taken
  * from the closing's budget first (STRIPE_CALLS_PER_MEMBER for each member
- * the cap allows), but for what a draft that did not go on adds: the mark
- * on its member, and the second try (secondTry), which is a read, a write and
- * one more for each such draft. Nothing here is silent: what was not done is logged and
+ * the cap allows). Nothing here is silent: what was not done is logged and
  * counted for the creator's notices.
  */
-import { onAccount } from "@/lib/stripe-account";
+import { StripeError, onAccount } from "@/lib/stripe-account";
 import { StripeListUnreadable } from "@/lib/stripe-list";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { signedOf } from "@/lib/redis-count";
@@ -55,7 +53,6 @@ import { standingOf } from "@/lib/plan-standing";
 import { normaliseEmail } from "@/lib/auth";
 import { forgetCredit } from "@/lib/closing-credit";
 import {
-  DRAFTS_LEFT,
   HOLD_PAGES_PER_RUN,
   type HeldSub,
   MEMBERS_AT_ONCE,
@@ -533,39 +530,20 @@ export async function retryHolds(store: Store, endedAt: number, until: number): 
 const FINALIZED = new Set<unknown>(["open", "paid", "void", "uncollectible"]);
 
 /**
- * Lets the drafts a member's hold kept go on. One that Stripe does not say has (it advances by itself, or is no longer
- * a draft) is named in the log and is in `failed`; after one, none is asked for past `until`: those are in `waits`.
+ * Lets a draft that a member's hold kept go on. Throws unless Stripe says that it has, so that the member, held still,
+ * is tried again the next day. One that Stripe no longer has (404) or refuses to change (400, as one that was paid) is
+ * only named in the log: asking again would change nothing, and the member is let go.
  */
-async function draftsGoOn(account: string, drafts: string[], hold: string, until: number): Promise<{ failed: string[]; waits: string[] }> {
-  const failed: string[] = [];
-  for (const [i, draft] of drafts.entries()) {
-    if (failed.length && Date.now() > until) return { failed, waits: drafts.slice(i) };
-    try {
-      const reply: unknown = await onAccount("POST", account, `/invoices/${encodeURIComponent(draft)}`, new URLSearchParams({ auto_advance: "true", "metadata[closing_draft]": "" }), undefined, `closing-draft-back:${draft}:${hold}`);
-      if (!isOwnReply(reply, draft) || ((reply as Row).auto_advance !== true && !FINALIZED.has((reply as Row).status))) throw new Error("Stripe did not say that it goes on");
-    } catch (error) {
-      failed.push(draft);
-      console.error(`plan-closing: the draft ${draft} that a hold kept did not go on`, error);
-    }
+async function draftGoesOn(account: string, draft: string, nowSeconds: number): Promise<void> {
+  try {
+    // A key of its own each run: Stripe gives the answer of a failed write again under the same key.
+    const reply = (await onAccount("POST", account, `/invoices/${encodeURIComponent(draft)}`, new URLSearchParams({ auto_advance: "true", "metadata[closing_draft]": "" }), undefined, `closing-draft-back:${draft}:${nowSeconds}`)) as Row;
+    if (!isOwnReply(reply, draft) || (reply.auto_advance !== true && !FINALIZED.has(reply.status))) throw new Error(`Stripe did not say that the draft ${draft} goes on`);
+  } catch (error) {
+    const status = error instanceof StripeError ? error.status : 0;
+    if (status !== 400 && status !== 404) throw error;
+    console.error(`plan-closing: the draft ${draft} that a hold kept cannot go on; its member is let go without it`, error);
   }
-  return { failed, waits: [] };
-}
-
-/**
- * The run after one that let a member go with a draft that failed (#4394): it is asked for once more, and then left as
- * it is. Their subscription is read first, since the search can be behind: nothing is asked for a member who left, or
- * is held again, nor while the store's plan is ended (a new hold, if it holds them, replaces the mark).
- */
-async function secondTry(store: Store, account: string, id: string, drafts: string[], folder: string, until: number, nowSeconds: number): Promise<void> {
-  if (standingOf(store, nowSeconds) === "ended") return;
-  const path = `/subscriptions/${encodeURIComponent(id)}`;
-  const sub = (await onAccount("GET", account, path)) as HeldSub;
-  if (!isOwnReply(sub, id)) throw new Error("Stripe answered for another subscription");
-  if (!chargeable(sub) || sub.metadata?.store_hold !== DRAFTS_LEFT) return;
-  const { waits } = await draftsGoOn(account, drafts, DRAFTS_LEFT, until);
-  if (drafts.length) await redisPipeline([waits.length ? ["HSET", workKey(folder), `d:${id}`, waits.join(",")] : ["HDEL", workKey(folder), `d:${id}`]]);
-  if (waits.length) throw new Error("the run's time was over before each draft was asked for");
-  await onAccount("POST", account, path, new URLSearchParams({ "metadata[store_hold]": "" }), undefined, `closing-release:${id}:${DRAFTS_LEFT}:${nowSeconds}`);
 }
 
 /** Lets every held member of the store go again, as they were. `done` when every one was reached. */
@@ -587,23 +565,11 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         const replies = repliesFor(await redisPipeline([["HGET", workKey(folder), `d:${id}`]]), 1);
         const kept = replies ? replies[0] : undefined;
         if (kept !== null && (typeof kept !== "string" || !kept.split(",").every((d) => INVOICE_ID.test(d)))) throw new UnknownReplyError("the drafts a closing's hold kept (HGET)");
-        const drafts = typeof kept === "string" ? kept.split(",") : [];
-        const hold = String(sub.metadata?.store_hold);
-        if (hold === DRAFTS_LEFT) {
-          await secondTry(store, account, id, drafts, folder, until, nowSeconds);
-          out.released += 1;
-          return;
-        }
-        await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${hold}`);
-        // The drafts its hold kept as drafts go on as they were (their calls were taken with the hold); voided invoices do not come back.
-        const { failed: left, waits } = await draftsGoOn(account, drafts, hold, until);
-        if (left.length) {
-          // Let go already, the member would not be found by the next run, which then deleted the record of the draft
-          // (#4394): marked, they are.
-          await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, new URLSearchParams({ "metadata[store_hold]": DRAFTS_LEFT }), undefined, `closing-release:${id}:${hold}:${DRAFTS_LEFT}`);
-          await redisPipeline([["HSET", workKey(folder), `d:${id}`, [...left, ...waits].join(",")]]);
-          throw new Error("a draft its hold kept did not go on");
-        }
+        // The drafts its hold kept as drafts go on as they were (their calls were taken with the hold); voided invoices do
+        // not come back. Before the member is let go: one let go first is not found by the next run, which then deleted
+        // the record of a draft that had failed (#4394).
+        for (const draft of typeof kept === "string" ? kept.split(",") : []) await draftGoesOn(account, draft, nowSeconds);
+        await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${sub.metadata?.store_hold}`);
         if (typeof kept === "string") await redisPipeline([["HDEL", workKey(folder), `d:${id}`]]);
         out.released += 1;
       } catch (error) {

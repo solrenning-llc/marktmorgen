@@ -140,9 +140,6 @@ export function isPaymentPlan(sub: HeldSub): boolean {
   return meta.kind === "plan" || Boolean(meta.ends_after);
 }
 
-/** The mark of a member let go with a kept draft that did not go on: charged again as before, and found by the next run (#4394). */
-export const DRAFTS_LEFT = "drafts";
-
 /**
  * The update that holds one subscription's charges from the day the plan
  * ended: Stripe's pause of collection, its invoices voided, with no day to
@@ -154,7 +151,7 @@ export function holdBody(sub: HeldSub, endedAt: number): URLSearchParams {
   const body = new URLSearchParams({ "pause_collection[behavior]": "void", "metadata[store_hold]": String(endedAt) });
   const own = sub.pause_collection;
   const resumes = own && typeof own === "object" ? Number(own.resumes_at) : 0;
-  if (Number.isFinite(resumes) && resumes > 0 && (!sub.metadata?.store_hold || sub.metadata.store_hold === DRAFTS_LEFT)) body.set("metadata[hold_member_resumes]", String(Math.floor(resumes)));
+  if (Number.isFinite(resumes) && resumes > 0 && !sub.metadata?.store_hold) body.set("metadata[hold_member_resumes]", String(Math.floor(resumes)));
   return body;
 }
 

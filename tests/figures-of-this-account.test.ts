@@ -85,9 +85,15 @@ async function main(): Promise<void> {
   is("on the same account the last ones are shown, and said to be old", await earned("new", after), ["of A", true]);
   store = await at(B);
   is("on account B there are none to show", await earned("of B", after + 1000), "ReadingsUsed");
+  store = await fresh();
+  await clearStripeAccount(OWNER);
+  store = (await storeForEmail(OWNER))!;
+  for (let n = 0; n < HEAVY_READINGS_PER_DAY; n += 1) await earned("by PayPal alone", NOW + n * 1000 * READING_FRESH_SECONDS);
+  store = await at(A);
+  is("what was read with no account is still shown once the store has one", await earned("of A", after), ["by PayPal alone", true]);
 
   part("A copy from before the account was written down");
-  is("is taken as it was; one of another account, or of none, is not", [ofThisAccount({}, { stripeAccountId: A }), ofThisAccount({ account: A }, { stripeAccountId: A }), ofThisAccount({ account: B }, { stripeAccountId: A }), ofThisAccount({ account: null }, { stripeAccountId: A }), ofThisAccount({ account: A }, { stripeAccountId: null })], [true, true, false, false, false]);
+  is("is taken as it was; one of another account is not", [ofThisAccount({}, { stripeAccountId: A }), ofThisAccount({ account: A }, { stripeAccountId: A }), ofThisAccount({ account: B }, { stripeAccountId: A }), ofThisAccount({ account: A }, { stripeAccountId: null })], [true, true, false, false]);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

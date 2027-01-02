@@ -18,7 +18,7 @@
  * are at most a day old. A reading larger than READING_COPY_MAX_BYTES is not
  * kept.
  *
- *   nl:reading:<kind>:<statsId>       { at, value }, a day
+ *   nl:reading:<kind>:<statsId>       { at, value, account }, a day; the visits with no account
  *   nl:reading:day:<statsId>:<day>    the day's readings, two days
  *   nl:reading:day:<statsId>:<day>:heavy   of them, the heavy ones
  *

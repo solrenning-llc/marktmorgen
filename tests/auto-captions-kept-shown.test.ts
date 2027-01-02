@@ -262,9 +262,10 @@ async function main(): Promise<void> {
     await syncAutoCaptions(VIDEO, LATE).catch(() => "stopped");
     replyFor = () => null;
     const between = [redis.run(["ZSCORE", QUEUE, VIDEO]) !== null, String(redis.run(["GET", KEY])).includes('"stuck":true')];
-    await syncAutoCaptions(VIDEO, LATE + HOUR);
-    await syncAutoCaptions(VIDEO, LATE + 2 * HOUR);
-    is(`a refund never confirmed, and ${what}: the next look counts it, once, and lists it`, [between, await keptMonth(), await money(), redis.run(["ZSCORE", QUEUE, VIDEO])], [[true, true], { delivery: 0, order: 0, refund: 1 }, { owed: [{ id: VIDEO, cents: PRICE, stuck: true }], unconfirmed: [] }, null]);
+    // The next look comes in another month: the case is counted in the one it was marked in.
+    await syncAutoCaptions(VIDEO, LATE + 40 * 24 * HOUR);
+    await syncAutoCaptions(VIDEO, LATE + 40 * 24 * HOUR + HOUR);
+    is(`a refund never confirmed, and ${what}: a look forty days later counts it, once, in the month it was marked, and lists it`, [between, await keptMonth(), await money(), redis.run(["ZSCORE", QUEUE, VIDEO])], [[true, true], { delivery: 0, order: 0, refund: 1 }, { owed: [{ id: VIDEO, cents: PRICE, stuck: true }], unconfirmed: [] }, null]);
   }
 
   // Codex P's MEDIUM at f830b9f4d0 (adopted by Claude 3, nuvem E): a ZREM whose reply is lost and not applied left the

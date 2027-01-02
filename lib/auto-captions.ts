@@ -143,6 +143,8 @@ type Owed = {
   looks: number;
   /** Looked at REFUND_LOOKS_MAX times without being confirmed: no more automatic looks. */
   stuck?: true;
+  /** When it was marked so, in ms: the month that it is counted in, also by a look after that one. */
+  stuckAt?: number;
 };
 
 /** An invoice the customer's credit balance paid, wholly (Pending's `credit`) or in part (partFromBalance): what it paid goes back there. */
@@ -173,7 +175,7 @@ function parseOwed(raw: unknown): Owed | undefined {
   // 0 is a settlement that gives nothing back (every language delivered) whose close did not land: collectRefund closes it.
   const cents = value.cents === null ? null : Number.isSafeInteger(value.cents) && (value.cents as number) >= 0 ? (value.cents as number) : undefined;
   if (cents === undefined || typeof value.key !== "string" || !value.key || typeof value.since !== "number" || !Number.isSafeInteger(value.looks)) return undefined;
-  return { cents, key: value.key, since: value.since, looks: value.looks as number, ...(value.stuck === true ? { stuck: true as const } : {}) };
+  return { cents, key: value.key, since: value.since, looks: value.looks as number, ...(value.stuck === true ? { stuck: true as const } : {}), ...(Number.isSafeInteger(value.stuckAt) && (value.stuckAt as number) > 0 ? { stuckAt: value.stuckAt } : {}) };
 }
 
 function readCredit(raw: unknown): Credit {
@@ -749,7 +751,7 @@ async function unqueue(id: string, left: unknown, now: number): Promise<void> {
  */
 async function collectRefund(id: string, raw: string, pending: Pending, owed: Owed, now: number): Promise<"done" | "waiting"> {
   // Stopped: no more looks. It is listed and counted here, the count once a case however often it is asked.
-  const stop = [["ZREM", QUEUE, id], ...keepListed(pending), ...countKept("refund", now, id, pending.at)];
+  const stop = [["ZREM", QUEUE, id], ...keepListed(pending), ...countKept("refund", Math.min(owed.stuckAt ?? now, now), id, pending.at)];
   if (owed.stuck) {
     await redisPipeline(stop);
     return "waiting";
@@ -761,7 +763,7 @@ async function collectRefund(id: string, raw: string, pending: Pending, owed: Ow
   const looks = owed.looks + 1;
   if (looks >= REFUND_LOOKS_MAX) {
     console.error("a captions refund is still not confirmed after every automatic look", id);
-    if (!(await swapRecord(id, raw, JSON.stringify({ ...pending, owed: { ...owed, looks, stuck: true } })))) return "waiting";
+    if (!(await swapRecord(id, raw, JSON.stringify({ ...pending, owed: { ...owed, looks, stuck: true, stuckAt: now } })))) return "waiting";
     await redisPipeline(stop);
     return "waiting";
   }

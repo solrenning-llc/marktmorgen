@@ -266,7 +266,11 @@ async function main(): Promise<void> {
     is("nothing spent for them", calls, []);
     const signed = await commandsOf(() => signSubmissionDoor(at, path, [1], steps));
     is("the buyer signs their own", signed.value.ok, true);
-    is("from the month's control requests", calls, ["control", "sign"]);
+    is("signed, then handed out from the month's control requests", calls, ["sign", "control"]);
+    const none = world({ signPieces: async () => null });
+    calls.length = 0;
+    is("an upload no longer there", await signSubmissionDoor(at, path, [1], none.steps), { ok: false, reason: "unknown" });
+    is("takes none of them (#4029)", none.calls.filter((call) => call === "control"), []);
     is(`inside its commands (${signed.commands} billed)`, signed.commands <= SUBMISSION_STEP_COMMANDS.sign, true);
     const noControl = world({ reserveUploadControl: async () => false });
     is("no control requests left", await signSubmissionDoor(at, path, [1], noControl.steps), { ok: false, reason: "budget" });

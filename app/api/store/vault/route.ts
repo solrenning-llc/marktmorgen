@@ -114,9 +114,11 @@ export async function POST(request: NextRequest) {
       if (!numbers.length || numbers.length > PIECES_PER_ASK) return fail("invalid");
       const refused = await withinServiceWhy("vault-sign", folder, ASKS_PER_HOUR, 3600, store);
       if (refused) return serviceRefusedJson(refused, "slow_down");
-      if (!(await reserveUploadControl(store))) return fail("upload_budget_unavailable", 503);
+      // Signed first, which asks the provider nothing: an upload that is not there takes none of the month's budget
+      // (#4029). The addresses are handed out only once it is taken.
       const pieces = await signPieces(pathname, numbers);
       if (!pieces) return fail("unknown", 404);
+      if (!(await reserveUploadControl(store))) return fail("upload_budget_unavailable", 503);
       return Response.json({ ok: true, pieces }, { headers: { "Cache-Control": "no-store" } });
     }
 

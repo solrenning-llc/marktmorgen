@@ -1,5 +1,5 @@
 import { serviceRefusedJson, withinServiceWhy } from "@/lib/metered-limits";
-import { takeData } from "@/lib/store-data";
+import { giveData, takeData } from "@/lib/store-data";
 import { reserveStoreUpload } from "@/lib/upload-budget";
 import type { NextRequest } from "next/server";
 import { readKind } from "@/lib/catalog";
@@ -74,8 +74,14 @@ export async function POST(request: NextRequest) {
     // The video's records (what the service says of it, its captions' languages) take room in the store's data room first.
     if (!(await takeData(store, [{ slot: "sv", bytes: VIDEO_RECORD_BYTES }])).ok) return Response.json({ ok: false, error: "store_full" }, { status: 409 });
 
-    const opened = await openUpload({ folder, lessonId, name: safeFileName(text(body.name, 200)), bytes, type });
+    // Given back when no record was kept: a provider that fails for an hour must not fill the store's room (#4177).
+    const giveRoom = () => giveData(store, [{ slot: "sv", bytes: VIDEO_RECORD_BYTES }]);
+    const opened = await openUpload({ folder, lessonId, name: safeFileName(text(body.name, 200)), bytes, type }).catch(async (error: unknown) => {
+      await giveRoom();
+      throw error;
+    });
     if (!opened.ok) {
+      if (!opened.kept) await giveRoom();
       return Response.json({ ok: false, error: opened.reason === "off" ? "off" : "video_unavailable" }, { status: opened.reason === "off" ? 404 : 503 });
     }
     return Response.json({ ok: true, door: opened.door }, { headers: { "Cache-Control": "no-store" } });

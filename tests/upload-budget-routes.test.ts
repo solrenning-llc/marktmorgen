@@ -21,7 +21,7 @@ test('lost ledger acknowledgement cannot cause an unreserved provider call',asyn
  const row=begin();settings({lostAck:true});assert.equal((await vaultPost(open(6))).status,503);assert.deepEqual(state.events,[]);settings({lostAck:false});assert.equal((await vaultPost(open(5))).status,503);assert.equal(row.get('store:'+state.store.statsId+':bytes'),'6');
 });
 test('missing ledgers and stale policies refuse new grants and signatures',async()=>{
- begin();hashes.clear();assert.equal((await vaultPost(open())).status,503);assert.equal((await vaultPost(request({action:'sign',pathname:PATH,numbers:[1]}))).status,503);assert.deepEqual(state.events,[]);
+ begin();hashes.clear();assert.equal((await vaultPost(open())).status,503);const refused=await vaultPost(request({action:'sign',pathname:PATH,numbers:[1]}));assert.equal(refused.status,503);assert.deepEqual(await refused.json(),{ok:false,error:'upload_budget_unavailable'},'an address made is never handed out');assert.equal(state.events.includes('provider:open'),false);
  const month=policy.month;try{policy.month='2000-01';assert.equal((await vaultPost(open())).status,503);}finally{policy.month=month;}
 });
 test('completion and cancellation of existing grants work while new admission is paused',async()=>{
@@ -29,7 +29,14 @@ test('completion and cancellation of existing grants work while new admission is
  assert.deepEqual(state.events,['provider:complete','provider:abort']);assert.equal(calls.length,0);
 });
 test('signatures have a monthly control ceiling instead of only an hourly rate',async()=>{
- begin();for(let i=0;i<6;i++)assert.equal((await vaultPost(request({action:'sign',pathname:PATH,numbers:[1]}))).status,200);assert.equal((await vaultPost(request({action:'sign',pathname:PATH,numbers:[1]}))).status,503);assert.equal(state.events.filter(x=>x==='provider:sign').length,6);
+ begin();for(let i=0;i<6;i++)assert.equal((await vaultPost(request({action:'sign',pathname:PATH,numbers:[1]}))).status,200);assert.equal((await vaultPost(request({action:'sign',pathname:PATH,numbers:[1]}))).status,503);
+});
+test('asking to sign an upload that is not there takes none of the month\'s control budget (#4029)',async()=>{
+ const row=begin(),id='store:'+state.store.statsId+':';state.signable=false;
+ for(let i=0;i<8;i++)assert.equal((await vaultPost(request({action:'sign',pathname:PATH,numbers:[1]}))).status,404);
+ assert.deepEqual([row.get(id+'controls'),row.get('company:controls')],[undefined,'0']);
+ state.signable=true;for(let i=0;i<6;i++)assert.equal((await vaultPost(request({action:'sign',pathname:PATH,numbers:[1]}))).status,200,'every one of the month is still there');
+ assert.equal(row.get(id+'controls'),'6');
 });
 test('unproven direct providers cannot bypass the R2 budget through fallback',async()=>{
  begin();state.vaultConfigured=false;const blob=await blobPost(request({pathname:'files/'+FOLDER+'/product-1/file.pdf',clientPayload:JSON.stringify({productId:'product-1'})}));assert.equal(blob.status,503);

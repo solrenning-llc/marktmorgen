@@ -133,7 +133,7 @@ async function main(): Promise<void> {
   const path = upload?.pathname ?? "";
   resetWorld();
   is("the buyer signs their pieces", (await call({ ...base, action: "sign", pathname: path, numbers: [1] })).status, 200);
-  is("from the month's control requests", state.events.slice(-2), ["control", "sign"]);
+  is("from the month's control requests, once they are signed", state.events.slice(-2), ["sign", "control"]);
   is("numbers that are not whole are refused", (await call({ ...base, action: "sign", pathname: path, numbers: [1, "2"] })).body, { ok: false, error: "invalid" });
   resetWorld();
   state.learner = { email: "bob@example.com", scope: "all", owner: false };

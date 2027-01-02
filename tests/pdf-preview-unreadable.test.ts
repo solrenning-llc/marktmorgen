@@ -164,6 +164,50 @@ async function main(): Promise<void> {
     await redis.pipeline([["DEL", previewKey(noted.file, 3)]]);
   }
 
+  part("A preview whose file cannot be written takes no room, however often it is asked for (#4215)");
+  const unwritten = await product("Unwritten ebook", await readablePdf());
+  const roomUnwritten = await used();
+  const put = files.set;
+  files.set = () => { throw new Error("synthetic: the file store refused the write"); };
+  const asked: number[] = [];
+  for (let i = 0; i < 5; i += 1) asked.push(await ask(unwritten.id));
+  files.set = put;
+  is("no preview right now, five times", asked, [404, 404, 404, 404, 404]);
+  is("and nothing taken", (await used()) - roomUnwritten, 0);
+
+  part("A preview written with no room for its record is not shown, and its file is left for the next one");
+  const kept = () => [...files.keys()].filter((path) => path.includes("preview-")).length;
+  const filesBefore = kept();
+  const isRoomTake = (commands: (string | number)[][]) => commands[0]?.[0] === "EVAL" && String(commands[0][1]).startsWith("-- marktmorgen:store-data:v1") && kept() > filesBefore;
+  const noRoom = await tampered(isRoomTake, () => [[0, 0]], () => ask(unwritten.id));
+  is("no preview right now, the room asked for once", [noRoom.result, noRoom.picked], [404, 1]);
+  is("with room, it is kept, in the same file", [await ask(unwritten.id), kept()], [200, filesBefore + 1]);
+
+  part("No room for its record, and the store is being erased by then: its file goes at once");
+  const leaving = await product("Leaving ebook", await readablePdf());
+  const keptThen = kept();
+  const erasing = await erasingField(storeRef((await storeForEmail(OWNER))!));
+  const isLateTake = (commands: (string | number)[][]) => commands[0]?.[0] === "EVAL" && String(commands[0][1]).startsWith("-- marktmorgen:store-data:v1") && kept() > keptThen;
+  const late = await tampered(isLateTake, () => { redis.run(["HSET", ERASING_KEY, erasing, String(Date.now())]); return [[0, 0]]; }, () => ask(leaving.id));
+  redis.run(["HDEL", ERASING_KEY, erasing]);
+  is("no preview, and no file left in its folder", [late.result, late.picked, kept()], [404, 1, keptThen]);
+
+  part("Two visitors at once, and the second finds no room: the first one's preview still opens");
+  const both = await product("Two at once ebook", await readablePdf());
+  const filesThen = kept();
+  const pipeline = redis.pipeline.bind(redis);
+  let first = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (first !== 0 || kept() === filesThen || commands[0]?.[0] !== "EVAL" || !String(commands[0][1]).startsWith("-- marktmorgen:store-data:v1")) return pipeline(commands);
+    first = -1;
+    first = await ask(both.id);
+    return [[0, 0]];
+  }) as typeof redis.pipeline;
+  const secondVisitor = await ask(both.id);
+  redis.pipeline = pipeline;
+  is("one is shown it, the other not right now", [first, secondVisitor], [200, 404]);
+  is("and the next visitor is shown it, its file still there", [await ask(both.id), kept()], [200, filesThen + 1]);
+
   part("A store whose data room is full does not read the PDF for a preview it cannot keep");
   const full = await product("Full-room ebook", await readablePdf());
   const left = (await dataUsed(store))!;

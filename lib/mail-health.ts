@@ -73,6 +73,7 @@
  */
 import { createHash } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { stopWriting } from "@/lib/contacts";
 import { normaliseEmail } from "@/lib/auth";
 import type { Store } from "@/lib/store";
@@ -522,6 +523,8 @@ export function pauseNote(pause: Pause): string {
 export async function forgetHealthPerson(store: Pick<Store, "sid" | "listId">, email: string): Promise<number> {
   const id = healthId(store);
   if (!id || !isRedisConfigured()) return 0;
-  const [gone] = await redisPipeline([["DEL", seenKey(id, normaliseEmail(email))]]);
-  return Number(gone) || 0;
+  const gone = repliesFor(await redisPipeline([["DEL", seenKey(id, normaliseEmail(email))]]), 1)?.[0];
+  // Not known to be gone: the deletion is not finished and asks again (#4476).
+  if (gone !== 0 && gone !== 1) throw new UnknownReplyError("the deletion of an address's sending mark");
+  return gone;
 }

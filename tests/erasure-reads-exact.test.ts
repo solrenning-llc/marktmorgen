@@ -1,24 +1,25 @@
 /**
- * Rule 24 in four erasure steps of lib/person-erasure.ts and lib/community-erasure.ts: what they read before deleting,
+ * Rule 24 in five erasure steps of lib/person-erasure.ts and lib/community-erasure.ts: what they read before deleting,
  * and how many they say they deleted, are read exactly. A reply cut short or of another shape throws, so the erasure
  * is not recorded as done and is tried again; never "nothing to delete" or a count of 0 standing for "erased".
  *
  *   - forgetRsvpsPerson (community events): the event index and the HDEL/DEL replies;
  *   - forgetHandle (community mentions): the count of its compare-and-delete script;
  *   - forgetServer (Discord): the people and their address links (HKEYS/HVALS);
- *   - forgetImportedPerson (imported purchases): the DEL and HDEL.
- *
- * (forgetHealthPerson in lib/mail-health.ts has the same shape and is not corrected yet: #4476.)
+ *   - forgetImportedPerson (imported purchases): the DEL and HDEL;
+ *   - forgetHealthPerson (sending health): the DEL (#4476).
  *
  * Synthetic data only.
  */
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { createEvent, forgetRsvpsPerson } from "@/lib/community-events";
 import { MAX_KEPT_EVENTS } from "@/lib/community-text";
 import { forgetHandle } from "@/lib/community-mentions";
 import { forgetServer } from "@/lib/discord-store";
 import { forgetImportedPerson } from "@/lib/imported-purchases";
+import { forgetHealthPerson } from "@/lib/mail-health";
 import type { Store } from "@/lib/store";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
@@ -59,6 +60,7 @@ const steps: [string, (b: Batch) => boolean, () => Promise<unknown>][] = [
   ["forgetServer: their address links", (b) => b.length === 1 && b[0][0] === "HVALS", () => forgetServer("room0001", store.sid)],
   // forgetImportedPerson reads and deletes the purchases in one step (lib/imported-purchases.ts, HASH_TAKE_ALL), then the HDEL.
   ["forgetImportedPerson", (b) => b.length === 2 && b[0][0] === "EVAL" && b[1][0] === "HDEL", () => forgetImportedPerson(STATS, "a@example.com")],
+  ["forgetHealthPerson", (b) => b.length === 1 && b[0][0] === "DEL", () => forgetHealthPerson(store, "a@example.com")],
 ];
 
 async function seed(): Promise<void> {
@@ -69,6 +71,19 @@ async function seed(): Promise<void> {
     ["HSET", `nl:dc:mem:room0001`, "user0001", JSON.stringify({ e: "a@example.com" })],
   ]);
 }
+
+test("forgetHealthPerson deletes one key, so any count but 0 and 1 throws", async () => {
+  for (const count of [2, -1, 0.5]) {
+    await seed();
+    assert.equal(await outcome((b) => b.length === 1 && b[0][0] === "DEL", () => [count], () => forgetHealthPerson(store, "a@example.com")), "threw");
+  }
+});
+
+test("forgetHealthPerson says how many marks it deleted", async () => {
+  await seed();
+  redis.run(["SET", `nl:mail:health:${store.sid}:seen:${createHash("sha256").update("a@example.com").digest("hex").slice(0, 32)}`, "1"]);
+  assert.deepEqual([await forgetHealthPerson(store, "a@example.com"), await forgetHealthPerson(store, "a@example.com")], [1, 0]);
+});
 
 for (const [label, pick, run] of steps) {
   for (const [shape, alter] of SHAPES) {

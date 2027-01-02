@@ -115,13 +115,13 @@ async function main(): Promise<void> {
     is(`${JSON.stringify(reply)}, and it was not: refused`, await answering(false, reply), ["refused", ""]);
   }
 
+  part("A store with no stats id has no setup to change");
+  is("a token is refused", await threw(setServerToken({ ...live, statsId: null }, "meta", TOKEN)), "refused");
+
   part("A change that changes nothing, in a store being erased");
   await setTestCode(live, "TEST888");
   await erase(live, "erasing");
   is("is refused too", await threw(setTestCode(live, "TEST888")), "refused");
-
-  part("A store with no stats id has no setup to change");
-  is("a token is refused", await threw(setServerToken({ ...live, statsId: null }, "meta", TOKEN)), "refused");
 
   done();
 }

@@ -13,7 +13,9 @@ import { UnknownReplyError } from "@/lib/redis-reply";
  * checkout knows whether to keep anything without asking. A setup that
  * cannot be read exactly before the change, or a store erased or being
  * erased, answers 503 "unavailable" and writes nothing, neither the setup
- * nor the store's list. When the change
+ * nor the store's list. So does a write whose answer was lost and that is
+ * not found when read back; one the database finishes later is kept. When
+ * neither answers, it is 500, and the change may be kept. When the change
  * was written and reading it back or writing the store's list then fails
  * (an unknown reply or a transport error), it answers 503 "saved_unread":
  * the change is kept, the store's list is left as it was (the studio writes

@@ -130,6 +130,18 @@ async function main(): Promise<void> {
     await run();
     is("and the next run sends what the month covers", emailed().length, left === 4 ? 3 : 75);
   }
+  {
+    const { pid } = await launched(4, 4);
+    let once = false;
+    redis.pipeline = (async (list: (string | number)[][]) => {
+      const reply = await real(list);
+      if (!once && email(list[0]) && list[0][0] === "GET") { once = true; await real([["INCRBY", list[0][1], 4]]); }
+      return reply;
+    }) as typeof redis.pipeline;
+    await run();
+    redis.pipeline = real;
+    is("other emails take all that was left in between: the launch stops, and says that none are left", [emailed(), await after(pid)], [[], { waiting: everyone(0, 4), queued: 0, sent: 0, stopped: true, why: "emails" }]);
+  }
   /** The launch stopped with everyone on the waitlist, the studio says so, and started again it goes to each once. */
   const stopped = async (what: string, { pid, start }: Awaited<ReturnType<typeof launched>>) => {
     is(`${what}: the launch stops, and everyone stays on the waitlist`, [emailed(), await after(pid)], [[], { waiting: everyone(0, 4), queued: 0, sent: 0, stopped: true, why: "refused" }]);

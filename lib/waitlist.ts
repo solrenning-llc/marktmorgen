@@ -835,11 +835,12 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
       if (outcome === "refused") {
         await releaseDay(chunk.length, day);
         // When the month does not show the batch taken from it, its count did not answer: the next run tries again, for
-        // the launch's first day. When it does, asking again would spend the same once more, so the launch stops.
+        // the launch's first day. When it does, the batch most likely reached the sender, and asking again would spend as
+        // many once more: the launch stops.
         const after = (await allowancesUsedStrict(store, ["email"]))?.[0];
         const taken = before && after && after.used - before.used >= chunk.length;
         if (!taken && now() - job.started < 86_400) break;
-        await stopLaunch(store, sid, pid, member, job, "refused");
+        await stopLaunch(store, sid, pid, member, job, after && after.used >= after.figure ? "emails" : "refused");
         break;
       }
       job.sent += chunk.length;

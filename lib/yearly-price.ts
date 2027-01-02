@@ -66,20 +66,15 @@ export function yearlySaving(monthlyCents: number, yearly: Yearly): number {
   return Math.max(0, monthlyCents * 12 - yearly.cents);
 }
 
+/** The checkout's metadata key for the price of its first charge, when that charge comes later (lib/store-checkout.ts). */
+export const FIRST_CENTS_KEY = "first_cents";
+
 /**
- * What the first charge after a membership's free trial costs, as its checkout
- * made it: the year's price when the buyer chose yearly (lib/store-checkout.ts
- * sets that unit amount with `metadata[every]=year`), otherwise the option's
- * or the product's monthly price. Null when it was bought yearly and no
- * yearly price can be read now: the amount is then left unsaid, never the
- * monthly one in its place.
+ * The price of the first charge after a membership's free trial, or on the day a moved one renews: the one its checkout
+ * was made with, kept on the order (#4644, #4723), never the one the product has now. Null when the order keeps none that
+ * reads: the amount is then left unsaid.
  */
-export function firstChargeCents(
-  product: YearlyCandidate & { yearly?: Yearly | null },
-  option: { priceCents: number } | null,
-  every: string | undefined,
-  tiers: readonly string[] = [],
-): number | null {
-  if (every === "year") return activeYearly(product, tiers)?.cents ?? null;
-  return option ? option.priceCents : product.priceCents;
+export function firstChargeCents(metadata: unknown): number | null {
+  const kept = (metadata as Record<string, unknown> | null | undefined)?.[FIRST_CENTS_KEY];
+  return typeof kept === "string" && /^[1-9][0-9]{0,11}$/.test(kept) ? Number(kept) : null;
 }

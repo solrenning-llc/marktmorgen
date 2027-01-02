@@ -50,7 +50,7 @@ async function main(): Promise<void> {
   const kinds = [
     { name: "one-time", product: one.product.id, mode: "payment", meta: {} },
     { name: "payment plan", product: one.product.id, mode: "payment", meta: { kind: "plan", plan_payments: "3", plan_interval: "week" } },
-    { name: "membership with a trial", product: club.product.id, mode: "subscription", meta: { trial_days: "7", ends_after: "3" } },
+    { name: "membership with a trial", product: club.product.id, mode: "subscription", meta: { trial_days: "7", first_cents: "2000", ends_after: "3" } },
     { name: "introductory price", product: club.product.id, mode: "subscription", meta: { intro: "2", intro_cents: "500", regular_cents: "2000" } },
   ];
 

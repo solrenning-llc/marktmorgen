@@ -354,7 +354,7 @@ export class MemoryRedis {
     const args = rest.slice(1).map(String);
     // Redis checks command arity before looking up or changing any key.
     const minimum = name === "HSET" || name === "ZADD" ? 4
-      : name === "DEL" || name === "MGET" ? 2
+      : name === "DEL" || name === "MGET" || name === "EXISTS" ? 2
       : ["HDEL", "SADD", "SREM", "ZREM", "LPUSH", "RPUSH", "HMGET", "ZMSCORE"].includes(name) ? 3 : 0;
     // INCR and DECR take exactly a key, INCRBY and DECRBY a key and an amount (review of #5900, held to Redis 7).
     // HINCRBY takes exactly a key, a field and an amount (issue #5903, held to Redis 7), and HSETNX a key, a field and a
@@ -4686,7 +4686,11 @@ export class MemoryRedis {
         return gone;
       }
       case "EXISTS":
-        return this.data.has(key) && !MemoryRedis.empty(this.data.get(key)) ? 1 : 0;
+        // How many of the keys are there, one named twice counted twice, as Redis counts them.
+        return [key, ...args].filter((one) => {
+          this.live(one);
+          return this.data.has(one) && !MemoryRedis.empty(this.data.get(one));
+        }).length;
       case "DUMP": {
         // A stand-in for Redis's own serialized value (lib/backup-export.ts): the value and its type, never the key
         // name or its time to live, as DUMP's is; RESTORE below is the only reader of it. Null for a missing key.

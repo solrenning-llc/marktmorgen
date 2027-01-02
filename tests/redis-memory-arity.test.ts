@@ -7,7 +7,7 @@ import {MemoryRedis} from "@/lib/redis-memory";
 
 const arity=(name:string)=>`ERR wrong number of arguments for '${name.toLowerCase()}' command`;
 const invalid:[(string|number)[],string][]=[];
-for(const name of ["DEL","MGET"])invalid.push([[name],arity(name)]);
+for(const name of ["DEL","MGET","EXISTS"])invalid.push([[name],arity(name)]);
 for(const name of ["HDEL","SADD","LPUSH","RPUSH","HMGET"]){
  for(const tail of [[],["key"]])invalid.push([[name,...tail],arity(name)]);
 }
@@ -42,6 +42,10 @@ test("a wrong HSETNX changes no hash, and no missing key",()=>{
 });
 
 test("valid minimum and variadic commands retain their existing replies",()=>{
+ const there=new MemoryRedis();there.run(["SET","one",""]);there.run(["SADD","two","member"]);
+ assert.deepEqual([["one"],["one","missing","two"],["one","one"],["missing","gone"]].map((keys)=>there.run(["EXISTS",...keys])),[1,2,2,0]);
+ there.run(["SET","brief","v","EX",1]);there.advance(1001);
+ assert.equal(there.run(["EXISTS","one","brief"]),1,"a second key past its end is not there");
  const store=new MemoryRedis();
  store.run(["HSET","hash","a","1","b",2]);
  assert.deepEqual(store.run(["HMGET","hash","a","b"]),["1","2"]);

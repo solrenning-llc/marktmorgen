@@ -25,13 +25,14 @@ async function main(): Promise<void> {
   // Each check is far enough from the last for the feed's own pace, and none crosses into the next UTC day.
   let at = Date.UTC(2027, 0, 5, 0, 1);
   let tried = 0;
+  let named: string[] = [];
   const check = async (name: string, fails = false, meanwhile = () => {}) => {
     at += 30 * MINUTE;
     const answer = await bookedCalendarFeed(owner, async () => {
       tried += 1;
       meanwhile();
       if (fails) throw new Error("synthetic");
-      return { ics: name, listId: null, named: [] };
+      return { ics: name, listId: null, named };
     }, at);
     return [answer.state, "ics" in answer ? answer.ics : null];
   };
@@ -58,9 +59,18 @@ async function main(): Promise<void> {
   is("the file is made", await check("third", false, () => mark(during)), ["made", "third"]);
   is("the mark is the booking's", redis.run(["GET", bookingsChangedKey(CALLS)]), during);
 
+  part("a file that is answered and not kept leaves the mark");
+  at += 24 * 60 * MINUTE;
+  mark("not a time");
+  named = ["buyer@unreadmark.example"];
+  is("it is answered", await check("not kept"), ["made", "not kept"]);
+  named = [];
+  is("so the next one is made, not the older one answered", [redis.run(["GET", bookingsChangedKey(CALLS)]), await check("kept")], ["not a time", ["made", "kept"]]);
+
   part("with no making left in the day, the file before is answered, as for any change");
+  at += 24 * 60 * MINUTE;
   redis.run(["DEL", bookingsChangedKey(CALLS)]);
-  for (let i = 1; i < CALENDAR_BUILDS_PER_DAY; i += 1) {
+  for (let i = 0; i < CALENDAR_BUILDS_PER_DAY; i += 1) {
     mark("not a time");
     is("one making more", await check("fourth"), ["made", "fourth"]);
   }
@@ -69,7 +79,7 @@ async function main(): Promise<void> {
   mark(String(at + 1));
   redis.run(["SET", bookingCreditsKey(CALLS, new Date(at).toISOString().slice(0, 10)), "1"]);
   is("the next booking's file is made with the booking's own credit", await check("booked"), ["made", "booked"]);
-  is("and is then the one answered", await check("no"), ["copy", "booked"]);
+  is("and is then the one answered, its mark left as it is", [await check("no"), redis.run(["EXISTS", bookingsChangedKey(CALLS)])], [["copy", "booked"], 1]);
   done();
 }
 main().catch((error) => {

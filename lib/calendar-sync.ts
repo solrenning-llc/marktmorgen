@@ -1204,6 +1204,8 @@ export async function bookedCalendarFeed(owner: { statsId: string; handle: strin
     const prints = listId ? named.map((email) => suppressionPrint(listId, email)) : [];
     const erased = listId ? suppressedKey(listId) : "nl:none";
     [written] = await redisPipeline([["EVAL", KEEP_COPY, 3, cfgKey(owner.statsId), outKey(owner.statsId), erased, file, CALENDAR_COPY_SECONDS, ...prints]]).catch(() => [null]);
+    // Kept: a mark that did not read is let go, as it would take every making. Only that one, never a booking's own since.
+    if (written === 1 && changed === Infinity && owner.callsId) await releaseMark(bookingsChangedKey(owner.callsId), changedRaw as string);
   }
   if (written !== 0 && written !== 1 && written !== 2) return copy ? { state: "copy", ics: copy.ics } : { state: "none" };
   if (written === 0) return { state: "gone" };
@@ -1214,8 +1216,6 @@ export async function bookedCalendarFeed(owner: { statsId: string; handle: strin
     await giveCounted(taken, 2 * 86_400);
     return { state: "none" };
   }
-  // Let go only while it is the mark read above, never a booking's own since: left there, it would take every making.
-  if (changed === Infinity && owner.callsId) await releaseMark(bookingsChangedKey(owner.callsId), changedRaw as string);
 
   // A store whose feed is read has its refunds read by the five-minute job, meeting rooms or not, so a call refunded
   // or cancelled marks its bookings changed and the feed is made again at the app's next check (inbox C4-33, M3):

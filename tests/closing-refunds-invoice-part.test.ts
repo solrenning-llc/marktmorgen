@@ -28,6 +28,7 @@ let made: Refund[] = [];
 let posts: [string, number][] = [];
 /** What Stripe says of a refund just asked for. */
 let answers = "succeeded";
+let lost = false;
 const refunded = (pi: string) => made.filter((r) => r.pi === pi && r.status !== "failed").reduce((sum, r) => sum + r.amount, 0);
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -57,6 +58,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     posts.push([pi, amount]);
     if (amount > charges.get(pi)!.amount - refunded(pi)) return Response.json({ error: { type: "invalid_request_error", code: "charge_exceeds_refundable", message: "too much" } }, { status: 400 });
     made.push({ pi, amount, inv: String(body.get("metadata[closing_refund]")), status: answers });
+    if (lost) throw new TypeError("synthetic: the answer is lost");
     return Response.json({ id: `re_closeshare${made.length}`, object: "refund", amount, currency: "usd", payment_intent: pi, status: answers, metadata: { closing_refund: body.get("metadata[closing_refund]") } });
   }
   if (path === "/refunds") {
@@ -151,6 +153,10 @@ async function main() {
   }
   run = await closing({ charges: SPLIT, final: true, made: [refund(A, 1000, INVOICE, "pending")], row: { r: "pending", back: 1000, want: 4000, f: 1 } });
   is("tried again before the letter went, and B gives the $40 by then: no rest is left to be told", [posts, run.saved.r, run.saved.back, run.saved.want ?? null, run.saved.f ?? null, run.out.unmade], [[[B, 4000]], "pending", 5000, null, null, []]);
+  lost = true;
+  run = await closing({ charges: SPLIT, final: true, made: [refund(A, 1000, INVOICE, "pending")], row: { r: "pending", back: 1000, want: 4000, f: 1 } });
+  lost = false;
+  is("the same, and Stripe's answer is lost: not told either, and tried again", [posts, run.saved.r, run.saved.want ?? null, run.saved.f ?? null, run.out.failed], [[[B, 4000]], "pending", null, null, 1]);
   run = await closing({ charges: SPLIT });
   is("all of it on its way is settled as waiting, as before", [posts, run.saved.r, run.saved.back], [[[A, 1000], [B, 4000]], "pending", 5000]);
   answers = "succeeded";

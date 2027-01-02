@@ -141,7 +141,7 @@ async function main() {
   is("an unreadable count admits nothing", await admitOrders(paid, 1, now), { ok: false, reason: "unavailable" });
 
   part("Every door that opens an order is admitted first");
-  is("a product's checkout, before Stripe's page opens", /admitOrders\(store, 1 \+ \(extras\.group/.test(read("lib/store-checkout.ts")), true);
+  is("a product's checkout, before Stripe's page opens", /places = 1 \+ \(extras\.group[^;]*;[^;]*;\s*const admitted = await admitOrders\(store, places,/.test(read("lib/store-checkout.ts")), true);
   is("a cart, holding what all its products leave", /admitOrders\(store, 1, Date\.now\(\), itemsHandedOver\(products\)\)/.test(read("lib/cart-checkout.ts")), true);
   is("an offer after paying, before it is charged", /admitOrders\(store, 1\)/.test(read("lib/upsell.ts")), true);
   is("a PayPal order, which is now counted too", [/admitOrders\(store, 1\)/.test(read("lib/paypal-sales.ts")), /countOrder\(store, `paypal:/.test(read("lib/paypal-sales.ts"))], [true, true]);

@@ -15,7 +15,7 @@ import { askBillingAddress } from "@/lib/billing-address";
 import { CURRENT_SHIPMENT_MAIL_LIFECYCLE } from "@/lib/shipment-record";
 import { confirmationBodyDigest, openConfirmationOrigin, reserveConfirmationOrigin, type ConfirmationOriginRuntime } from "@/lib/order-confirmation-outbox";
 import { itemsHandedOver } from "@/lib/store-data-rules";
-import { ADMITTED_FIELD, OrdersPausedError, admitOrders, holdCheckout } from "@/lib/order-admission";
+import { ADMITTED_FIELD, OrdersPausedError, admitOrders, holdCheckout, settleAdmitted } from "@/lib/order-admission";
 import { firstCharge } from "@/lib/move-rules";
 import { rememberPlan } from "@/lib/plan-remember";
 import { currentMeta } from "@/lib/tier-rules";
@@ -25,6 +25,9 @@ import { fairCoupon, memberCoupon, memberCustomer } from "@/lib/fair-coupon";
 import { isMemberPercent, memberKeepsFloor } from "@/lib/member-price-rules";
 import { currencyRule } from "@/lib/money";
 import { introCoupon } from "@/lib/intro-coupon";
+import { takeBuyerRead } from "@/lib/buyer-actions";
+import { COUPON_TRY_REQUEST_UNITS, beforeCheckout } from "@/lib/coupon-terms";
+import { storeIsLive } from "@/lib/store-live-cache";
 import { activeIntro } from "@/lib/intro-price";
 import { activeYearly } from "@/lib/yearly-price";
 import { shippingNow, shipsNowhere } from "@/lib/physical-legal-ship";
@@ -178,6 +181,10 @@ export class ReturningCodeRefused extends Error {
     this.reason = reason;
   }
 }
+
+/** Whether Stripe refused a checkout (400: none was made) because it has no coupon of this very id. */
+const saysNoCoupon = (error: unknown, coupon: string | null): boolean =>
+  Boolean(coupon) && error instanceof StripeError && error.status === 400 && error.code === "resource_missing" && /^No such coupon\b/i.test(error.stripeMessage) && error.stripeMessage.includes(`'${coupon}'`);
 
 /**
  * Opens a checkout for one product and returns where to send the buyer.
@@ -557,7 +564,9 @@ export async function createCheckout(
   // is read from or made on the creator's Stripe account for this checkout (its
   // coupons and codes, below): a checkout the store cannot take reads nothing
   // (rule MR; audit G2).
-  const admitted = await admitOrders(store, 1 + (extras.group ? extras.group.people : 0), Date.now(), itemsHandedOver([product, ...added.map((offer) => offer.target)]));
+  const places = 1 + (extras.group ? extras.group.people : 0);
+  const items = itemsHandedOver([product, ...added.map((offer) => offer.target)]);
+  const admitted = await admitOrders(store, places, Date.now(), items);
   if (!admitted.ok) throw new OrdersPausedError(admitted.reason);
   if (admitted.hour !== null) body.set(`metadata[${ADMITTED_FIELD}]`, String(admitted.hour));
 
@@ -595,6 +604,17 @@ export async function createCheckout(
   // (lib/platform-share.ts): the fee set below is the share of the least the
   // buyer can pay, and whatever is above what they did pay is given back.
   const mayComeOff: MayComeOff[] = [];
+  // A coupon of ours (an introductory, a member's or a country's price) made again when its creator deleted it at Stripe.
+  let couponAgain: (() => Promise<string>) | null = null;
+  // Such a coupon, or the member's customer, not had stops the buyer here: Stripe was asked for no checkout, so the
+  // place goes back, once the try is counted among the store's public requests. With none left, of the store's or of
+  // what one connection may take of them in a day, or no answer, it stays held as before, so nobody can press for ever.
+  // A store deleted while Stripe was asked is counted nothing: the count would come back after it was erased.
+  const notReady = async (error: unknown): Promise<never> => {
+    const counted = await storeIsLive(store).then((live) => live && takeBuyerRead(store, COUPON_TRY_REQUEST_UNITS)).catch(() => false);
+    if (counted) await settleAdmitted(store, admitted.hour, places, items);
+    throw beforeCheckout(error);
+  };
   if (extras.coupon && !pwyw && extras.welcome) {
     // A welcome offer with a deadline of the person's own (lib/welcome-offer.ts).
     body.set("discounts[0][coupon]", extras.coupon);
@@ -606,7 +626,9 @@ export async function createCheckout(
     body.set("metadata[winback]", "yes");
     mayComeOff.push(extras.coupon === store.winback.coupon ? { kind: "percent", percent: store.winback.percent } : { kind: "unknown" });
   } else if (intro) {
-    body.set("discounts[0][coupon]", await introCoupon(store.stripeAccountId, store.currency, product.priceCents - intro.cents, intro.count));
+    const coupon = (again: boolean) => introCoupon(store.stripeAccountId as string, store.currency, product.priceCents - intro.cents, intro.count, again);
+    body.set("discounts[0][coupon]", await coupon(false).catch(notReady));
+    couponAgain = () => coupon(true);
     // What the order says it was: the thanks page and the email read these (lib/purchase-email.ts).
     body.set("metadata[intro]", String(intro.count));
     body.set("metadata[intro_cents]", String(intro.cents));
@@ -617,12 +639,16 @@ export async function createCheckout(
     // address, which Stripe's page shows and the buyer cannot change. customer_email would be only a prefill,
     // typed over for somebody else (Codex X4 on #2999). No address proved, no member price: refused.
     if (!extras.member?.email) throw new Error("The payment page could not be opened");
-    body.set("customer", await memberCustomer(store.stripeAccountId, extras.member.email));
-    body.set("discounts[0][coupon]", await memberCoupon(store.stripeAccountId, memberOffNow));
+    body.set("customer", await memberCustomer(store.stripeAccountId, extras.member.email).catch(notReady));
+    const coupon = (again: boolean) => memberCoupon(store.stripeAccountId as string, memberOffNow, again);
+    body.set("discounts[0][coupon]", await coupon(false).catch(notReady));
+    couponAgain = () => coupon(true);
     body.set("metadata[member]", String(memberOffNow));
     mayComeOff.push({ kind: "percent", percent: memberOffNow });
   } else if (fairOffNow > saleOffNow) {
-    body.set("discounts[0][coupon]", await fairCoupon(store.stripeAccountId, fairOffNow));
+    const coupon = (again: boolean) => fairCoupon(store.stripeAccountId as string, fairOffNow, again);
+    body.set("discounts[0][coupon]", await coupon(false).catch(notReady));
+    couponAgain = () => coupon(true);
     body.set("metadata[fair]", `${extras.country}:${fairOffNow}`);
     mayComeOff.push({ kind: "percent", percent: fairOffNow });
   } else if (saleOffNow > 0) {
@@ -975,6 +1001,20 @@ export async function createCheckout(
         // account: the buyer typed it for a discount, so no checkout opens at
         // a price they did not ask for. They are told on the form.
         throw new ReturningCodeRefused("code");
+      }
+      if (couponAgain && saysNoCoupon(error, body.get("discounts[0][coupon]"))) {
+        // The offer is still on, and its coupon was deleted in the creator's Stripe dashboard (#4377): the same coupon
+        // is made again, once, so the buyer pays the price they were shown. Not made again, no checkout opens: it
+        // never opens at the full price. What is thrown then is Stripe's refusal of the checkout, which proves that none
+        // was made (stripeRefusedOpening, lib/stock.ts): a limited product's unit goes back at once.
+        console.error("an offer's coupon was deleted at Stripe; made again for this checkout", error);
+        const again = await couponAgain().catch((failure: unknown) => {
+          console.error("an offer's coupon could not be made again", failure);
+          throw error;
+        });
+        body.set("discounts[0][coupon]", again);
+        couponAgain = null;
+        continue;
       }
       if (body.has("discounts[0][promotion_code]") && error instanceof StripeError && error.status === 400 && /promotion|coupon|discount/i.test(error.message)) {
         // The code from the link is real but not for this sale — a minimum,

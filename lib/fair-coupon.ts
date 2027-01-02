@@ -13,6 +13,7 @@
  * address (memberCustomer), so the buyer cannot type another one over it.
  */
 import { createHash } from "node:crypto";
+import { COUPON_OURS, couponKept, noteOurs, usedAsBefore } from "@/lib/coupon-terms";
 import { redisPipeline } from "@/lib/redis";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { fairCouponId } from "@/lib/fair-price";
@@ -21,22 +22,25 @@ import { memberCouponId } from "@/lib/member-price-rules";
 const madeKey = (account: string, percent: number) => `nl:fair:c:${account}:${percent}`;
 const memberMadeKey = (account: string, percent: number) => `nl:member:c:${account}:${percent}`;
 
-/** The coupon's id, made on the account if it is not there yet. Throws when Stripe has neither made nor found it. */
-export async function fairCoupon(account: string, percent: number): Promise<string> {
-  return percentCoupon(account, percent, fairCouponId(percent), madeKey(account, percent), "Fair price for your country", "fair-price", "fair price");
+/**
+ * The coupon's id, made on the account if it is not there yet. Throws when Stripe has neither made nor found it.
+ * `again`: Stripe just said it has no such coupon (its creator deleted it), so our note that it was made is not read.
+ */
+export async function fairCoupon(account: string, percent: number, again = false): Promise<string> {
+  return percentCoupon(account, percent, fairCouponId(percent), madeKey(account, percent), "Fair price for your country", "fair-price", "fair price", again);
 }
 
 /**
  * A member price's coupon (lib/member-price.ts, 620 [SZ4]): the same, one per
  * percentage, named so the buyer sees on Stripe's page why the price is lower.
  */
-export async function memberCoupon(account: string, percent: number): Promise<string> {
-  return percentCoupon(account, percent, memberCouponId(percent), memberMadeKey(account, percent), "Member price", "member-price", "member price");
+export async function memberCoupon(account: string, percent: number, again = false): Promise<string> {
+  return percentCoupon(account, percent, memberCouponId(percent), memberMadeKey(account, percent), "Member price", "member-price", "member price", again);
 }
 
-async function percentCoupon(account: string, percent: number, id: string, key: string, name: string, purpose: string, what: string): Promise<string> {
-  const [known] = await redisPipeline([["GET", key]]).catch(() => [null]);
-  if (known === "1") return id;
+async function percentCoupon(account: string, percent: number, id: string, key: string, name: string, purpose: string, what: string, again: boolean): Promise<string> {
+  const [known] = again ? [null] : await redisPipeline([["GET", key]]).catch(() => [undefined]);
+  if (known === COUPON_OURS) return id;
   try {
     const made: unknown = await onAccount(
       "POST",
@@ -57,13 +61,18 @@ async function percentCoupon(account: string, percent: number, id: string, key: 
       throw new Error(`Stripe did not confirm the ${what} coupon it was asked to make`);
     }
   } catch (error) {
-    // Made already, by an earlier checkout whose note was lost: it is used only
-    // if it takes off what this one should.
+    if (usedAsBefore(known, error)) return id;
+    // Made already, by an earlier checkout whose note was lost: it is used, and noted, only
+    // if it is what this one should be, for any product (#4712).
     if (!(error instanceof StripeError) || error.code !== "resource_already_exists") throw error;
-    const found = (await onAccount("GET", account, `/coupons/${encodeURIComponent(id)}`)) as { percent_off?: unknown; valid?: unknown };
-    if (Number(found.percent_off) !== percent || found.valid === false) throw new Error(`coupon ${id} is not the ${what} it should be`);
+    const kept = await couponKept(account, id, { percent_off: percent }, 1).catch((failure: unknown) => {
+      if (usedAsBefore(known, failure)) return null;
+      throw failure;
+    });
+    if (kept === null) return id;
+    if (!kept) throw new Error(`coupon ${id} is not the ${what} it should be`);
   }
-  await redisPipeline([["SET", key, "1"]]).catch(() => undefined);
+  await redisPipeline([noteOurs(key, again || known !== null)]).catch(() => undefined);
   return id;
 }
 

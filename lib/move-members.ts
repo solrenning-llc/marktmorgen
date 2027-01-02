@@ -18,6 +18,7 @@
  */
 import { type DigitalConsent, DigitalConsentMissing } from "@/lib/digital-consent";
 import { OrdersPausedError } from "@/lib/order-admission";
+import { wasBeforeCheckout } from "@/lib/coupon-terms";
 import { randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
@@ -686,11 +687,11 @@ export async function openMove(
     await redisPipeline([["SET", key, held.value.url, "XX", "EX", life]]);
     return { ok: true, url: held.value.url };
   } catch (error) {
-    // Let go only when nothing was made (B3): not asked yet, refused by the store's own rules before Stripe, or
-    // refused by Stripe itself. A failure whose outcome is unknown (an answer lost on the way back, a timeout, a
+    // Let go only when nothing was made (B3): not asked yet, refused by the store's own rules before Stripe, stopped
+    // by an offer's coupon before a checkout was asked for, or refused by Stripe itself. A failure whose outcome is unknown (an answer lost on the way back, a timeout, a
     // server error) keeps the mark for the longest a checkout lives: the link opens nothing until then.
     const nothingMade =
-      !asked || error instanceof OrdersPausedError || error instanceof DigitalConsentMissing || (error instanceof StripeError && error.status >= 400 && error.status < 500);
+      !asked || error instanceof OrdersPausedError || error instanceof DigitalConsentMissing || wasBeforeCheckout(error) || (error instanceof StripeError && error.status >= 400 && error.status < 500);
     if (nothingMade) await release();
     else await keepUnknown();
     // The store's orders for the month are reached (lib/order-admission.ts): not open right now, nothing charged.

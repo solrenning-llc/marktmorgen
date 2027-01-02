@@ -131,12 +131,13 @@ function sayAll(words: Record<string, unknown>, english: Record<string, unknown>
     if (typeof value === "string") out.push({ key, text: value, names: [] });
     else if (typeof value === "function") {
       const fn = value as (...args: unknown[]) => unknown;
-      // Each argument by the name the English word gives it.
+      // Each argument by the name the English word gives it, without the number the bundler adds ("count2") when a module
+      // that comes along with the checkout has something of its own by that name.
       const params = english[key]!.toString().match(/^\(([^)]*)\)/)?.[1] ?? "";
       const names: string[] = [];
       const args = params
         .split(",")
-        .map((p) => p.trim().replace(/^_/, ""))
+        .map((p) => p.trim().replace(/^_/, "").replace(/\d+$/, ""))
         .filter(Boolean)
         .map((p, i) => {
           if (NUMBERS.has(p)) return key === "buyAllFor" ? 2 : 7;

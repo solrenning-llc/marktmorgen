@@ -928,7 +928,8 @@ async function readOpened(order: string): Promise<Opened | null | "unknown"> {
 /**
  * An order's record and how many times its capture was asked for (watchFirst), in one command, for captureOrder:
  * a return past CAPTURE_TRIES_PER_ORDER then writes nothing at all. The count read exactly (rule 24): none is 0, a
- * string of digits is that number; anything else, or no answer, is "unknown", never 0.
+ * string of digits is that number; anything else, or no answer, is "unknown", never 0. A count whose key is of another
+ * type reads as none, as MGET gives it; the INCR that follows then refuses it, and PayPal is not asked.
  */
 async function readOpenedAndTries(order: string): Promise<{ opened: Opened | null | "unknown"; tries: number | "unknown" }> {
   const [both] = await redisPipeline([["MGET", orderKey(order), tryKey(order)]]);
@@ -1126,7 +1127,7 @@ async function watchFirst(order: string, opened: Opened): Promise<"added" | "the
 }
 
 /**
- * Where an order stands once its tries are spent, or when its bundle changed (Codex X2's MEDIUM 1, Claude 5's LEVE on #3411): paid since it was
+ * Where an order stands once its tries are spent, or when its bundle changed or did not read (Codex X2's MEDIUM 1, Claude 5's LEVE on #3411): paid since it was
  * read (settle took it off pending), still in pending (a capture PayPal may hold, under the sweep's watch), or neither
  * (every try refused and let go of, or let go of by the sweep: nothing under watch). One round trip, two reads, each
  * read exactly (rule 24): the ZSCORE null or a score of whole seconds, as the watch writes it; the paid record as

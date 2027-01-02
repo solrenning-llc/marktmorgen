@@ -1799,7 +1799,7 @@ export const NUMBERS_SUMMARY_RETRY_COMMANDS = NUMBERS_SUMMARY_RETRY.triesPerPeri
  * those thirty days is in tests/store-data-registry.ts (nl:ppsell:o:, nl:ppsell:try:).
  * Each return that finds the count under the bound also reads the product's record, for what its bundle holds
  * (bundleReadsPerReturnAtMost; none when the store's own record has it; #4351), before its try is counted: one that
- * finds the bundle changed then reads where the order stands, two commands, and writes nothing. A cost per return too,
+ * finds the bundle changed, or does not read it, then reads where the order stands, two commands, and writes nothing. A cost per return too,
  * under the same limit, and no more commands than before it: the MGET was two GETs (tests/paypal-bundle-changed.test.ts).
  */
 export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCaptureAsked: 2, commandsPerCaptureAsked: 4, capturesAskedPerOrderAtMost: 3, commandsPerRefusedReturnAtMost: 2, bundleReadsPerReturnAtMost: 1 } as const;

@@ -78,7 +78,7 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
     throw error;
   });
   // Their record is the only place that names their handle and their unsubscribe token: it is read first and
-  // deleted last, and only once what it names is gone, so a step that fails leaves it for the retry (Claude 6 on #2957,
+  // deleted after them, and only once what it names is gone, so a step that fails leaves it for the retry (Claude 6 on #2957,
   // Claude 5 on #2576). It is read with the exact text it is kept as, and taken only while it still holds it.
   const named = await readMemberRecord(id, who).then(
     (read) => ({ read }),
@@ -104,8 +104,6 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
     if (room && entries > 0) await giveData(room, [{ ...TRACE_ENTRY, bytes: entries * TRACE_ENTRY.bytes }]);
     return entries ? 1 : 0;
   });
-  await step(() => forgetPointsPerson(id, who));
-  await step(() => forgetNoticesPerson(id, who));
   await step(() => forgetPushPerson(id, who, room));
   await step(() => forgetDmPerson(id, who, room));
   await step(() => forgetChatPerson(id, who));
@@ -124,6 +122,11 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
       throw new UnknownReplyError("a member's record that changed while it was deleted");
     });
   }
+  // Last, once their record is gone: a point (LIKE_PRESS, lib/community.ts) and a notice (FILE_NOTICES,
+  // lib/community-notify.ts) are written only while that record is there, in the same step. Deleted before it, one
+  // given in between stayed for good, after the deletion was said to be done (#4788, #4789).
+  await step(() => forgetPointsPerson(id, who));
+  await step(() => forgetNoticesPerson(id, who));
   if (failures.length) throw failures[0];
   return records;
 }

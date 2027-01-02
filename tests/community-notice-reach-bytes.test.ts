@@ -28,7 +28,7 @@ import { CREATOR, freshConfig, memberKey, moderateMember, saveConfig, touchMembe
 import { MAX_ANSWER, MAX_DISPLAY_NAME, MAX_MEMBERS, MAX_QUESTION, MAX_QUESTIONS } from "@/lib/community-text";
 import { MAX_HANDLE, MAX_MENTIONS } from "@/lib/community-mentions";
 import * as push from "@/lib/community-push";
-import { noticesFor, tell } from "@/lib/community-notify";
+import { FILE_NOTICES, noticesFor, tell } from "@/lib/community-notify";
 import { emailKey, mintPass, passCookieName } from "@/lib/learn";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail, type Store } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
@@ -91,6 +91,8 @@ async function main(): Promise<void> {
   await saveConfig(ID, { ...freshConfig(club.name), access: [ticket.product.id] });
   const members = `nl:cm:${ID}:m`;
   const touchesMembers = (command: Command) => command.slice(1).some((arg) => arg === members);
+  /** Who is still in, asked before the write; the write asks again in its own step (FILE_NOTICES, #4788), with no record on the wire. */
+  const asks = (command: Command) => touchesMembers(command) && command[1] !== FILE_NOTICES;
 
   part("A comment that tells twelve people whose records are at their largest");
   // Characters JSON escapes, so each is four bytes on the wire: escaped once in the record, again in the reply.
@@ -123,9 +125,9 @@ async function main(): Promise<void> {
   looked.length = 0;
   const reads: number[] = [];
   for (const [kind, to] of [["reply", [author]], ["answer", [above]], ["mention", named]] as const) {
-    const before = seen.filter((s) => touchesMembers(s.command)).length;
+    const before = seen.filter((s) => asks(s.command)).length;
     await tell(ID, [...to], { kind, post: "p00000000001", comment: "c00000000001", by, words: "An answer" }, club, phone);
-    reads.push(seen.filter((s) => touchesMembers(s.command)).length - before);
+    reads.push(seen.filter((s) => asks(s.command)).length - before);
   }
   const memberBytes = seen.filter((s) => touchesMembers(s.command)).reduce((sum, s) => sum + s.bytes, 0);
   const allBytes = seen.reduce((sum, s) => sum + s.bytes, 0);

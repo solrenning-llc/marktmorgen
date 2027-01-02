@@ -120,3 +120,6 @@ if __name__ == '__main__':
     main()
     from test_held_store_redis import main as held_store_checks
     held_store_checks()
+    # And a community notice, only for a person still in (lib/community-notify.ts).
+    from test_community_notice_file_redis import main as notice_checks
+    notice_checks()

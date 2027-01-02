@@ -46,7 +46,8 @@ async function world(
   globalThis.fetch = (async () => { throw new Error("Unexpected external request"); }) as typeof fetch;
   store.pipeline = async (batch) => {
     commands.push(batch);
-    if (reply) return (await reply(batch[0], commands.length - 1)) as unknown[];
+    // The deletion's mark goes in a batch of two; what these tests answer themselves goes one by one.
+    if (reply && batch.length === 1) return (await reply(batch[0], commands.length - 1)) as unknown[];
     return pipeline(batch);
   };
   try { await run(commands); }
@@ -284,7 +285,8 @@ test("a walk that does not reach the end of the list within its ceiling is unkno
   const page = Array.from({ length: RESEARCH_PAGE }, (_, i) => answer(`ceiling${i}@example.com`));
   await world([], async (commands) => {
     await assert.rejects(forgetResearchPerson("ana@example.com"), UnknownReplyError);
-    assert.equal(commands.length, RESEARCH_PAGES, "the walk stops at its ceiling");
+    // The deletion's mark first (one batch, confirmed), then the walk stops at its ceiling.
+    assert.equal(commands.length, 1 + RESEARCH_PAGES, "the mark, then the walk stops at its ceiling");
     assert.equal(removals(commands).length, 0);
     await assert.rejects(researchCopyPerson("ana@example.com"), UnknownReplyError);
   }, () => [page]);

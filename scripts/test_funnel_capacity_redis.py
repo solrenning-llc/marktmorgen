@@ -103,6 +103,9 @@ def main():
         assert all(key.startswith(prefix) for key in keys)
         redis.command("DEL", *keys)
         redis.close()
+    # An answer to the research while its person is being deleted, in the same dedicated service.
+    from test_research_answer_redis import main as research_answer
+    research_answer()
 
 
 if __name__ == "__main__":

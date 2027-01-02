@@ -507,8 +507,10 @@ export class MemoryRedis {
           const [, members, room, who, number, message, past] = args;
           this.scriptCalls += 1;
           if (this.run(["HEXISTS", members, who]) === 0) return -1;
-          this.scriptCalls += 2;
-          return [this.run(["ZADD", room, number, message]), this.run(["ZREMRANGEBYRANK", room, 0, past])];
+          this.scriptCalls += 1;
+          const added = this.run(["ZADD", room, number, message]);
+          this.scriptCalls += 1;
+          return [added, this.run(["ZREMRANGEBYRANK", room, 0, past])];
         }
         // lib/stats-notes.ts ADD_NOTE_IF_LIVE: a chart note and its list's expiry, only while the store is live and not
         // being erased (Codex L-20261119-1516, #5010 row 128); each inner call counted as Upstash bills it.

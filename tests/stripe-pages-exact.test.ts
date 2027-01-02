@@ -146,6 +146,32 @@ async function main(): Promise<void> {
   is("past the pass's deadline, nothing is sent", sentTo.filter((id) => id.startsWith("in_RenewLate")), []);
   pages.delete("/invoices");
 
+  part("A renewal paid long after its invoice was made (#6406): Stripe lists it by its event, not among the day's invoices");
+  const DAY = 86_400;
+  const event = (id: string, created: unknown, more: object = {}) => ({ id: `evt_${id}`, object: "event", type: "invoice.paid", created: SEC - 60, data: { object: { ...invoice(id, "sub_Renew0001"), created, status_transitions: { paid_at: SEC - 60 }, ...more } } });
+  const page = (data: unknown[], has_more = false) => ({ object: "list", data, has_more });
+  const went = async (events: unknown[], deadline = Infinity) => {
+    pages.set("/events", events);
+    asked.length = 0;
+    sentTo.length = 0;
+    const out = await outcome(() => sendRenewals(store, NOW, deadline));
+    pages.delete("/events");
+    return [out, sentTo.length];
+  };
+  is("made three days ago and paid a minute ago: sent", [await went([page([event("in_Late0001", SEC - 3 * DAY)])]), sentTo], [[1, 1], [adEventId("in_Late0001")]]);
+  is("the day's payments are what is asked", asked.filter((a) => a.startsWith("/events")), [`/events?limit=100&type=invoice.paid&created[gte]=${SEC - DAY}`]);
+  is("once", await went([page([event("in_Late0001", SEC - 3 * DAY)])]), [0, 0]);
+  is("one made in the day is the other list's", await went([page([event("in_Late0002", SEC - DAY)])]), [0, 0]);
+  is("a first payment is no renewal", await went([page([event("in_Late0003", SEC - 3 * DAY, { billing_reason: "subscription_create" })])]), [0, 0]);
+  is("one on the second page is sent", await went([page([event("in_Late0004", SEC - 300)], true), page([event("in_Late0005", SEC - 40 * DAY)])]), [1, 1]);
+  is("more pages than the cap: what was read is sent, and the pass fails", await went([page([event("in_Late0006", SEC - 3 * DAY)], true), ...Array.from({ length: 10 }, (_, i) => page([event(`in_LateX${i}`, SEC - 300)], true))]), ["threw", 1]);
+  is("no page past the cap is asked", asked.filter((a) => a.startsWith("/events")).length, 10);
+  for (const [n, [what, one]] of ([["an invoice with no time", event("in_Late0007", undefined)], ["an event with no invoice", { id: "evt_1", data: {} }], ["nothing", null]] as const).entries()) is(`${what}: not sent, and it holds back no other`, await went([page([one, event(`in_LateY${n}`, SEC - 3 * DAY)])]), [1, 1]);
+  is("a list that does not read fails", await went([{ object: "list", data: "none", has_more: false }]), ["threw", 0]);
+  pages.set("/invoices", [page([invoice("in_Today0001", "sub_Renew0001")])]);
+  is("the day's own renewal is sent, and then the events do not read", await went([{ object: "list", data: "none", has_more: false }]), ["threw", 1]);
+  is("out of time: no event is asked for, and the pass fails", [await went([page([event("in_Late0008", SEC - 3 * DAY)])], Date.now() - 1), asked.filter((a) => a.startsWith("/events")).length], [["threw", 0], 0]);
+
   done();
 }
 

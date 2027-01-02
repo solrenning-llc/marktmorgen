@@ -558,7 +558,7 @@ async function sweepStore(store: Store, counts: SweepCounts, deadline: number, r
   }
   if (!worthAsking(store, requesting)) return;
   // A membership's renewals, sent to the creator's ad platforms as purchases
-  // of their own (lib/ad-events.ts): the day's paid invoices, read page by
+  // of their own (lib/ad-events.ts): the day's paid invoices and payments, read page by
   // page up to its cap and within the pass's deadline, only on a store that
   // sends from the server.
   if (store.stripeAccountId && sendsFromServer(store)) {

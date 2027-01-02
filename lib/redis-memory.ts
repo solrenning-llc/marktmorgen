@@ -2607,16 +2607,17 @@ export class MemoryRedis {
           return 1;
         }
         // lib/calendar-sync.ts, KEEP_COPY: the feed's copy written only while the store's calendar settings exist, and
-        // only when nobody it names was deleted from the store (their prints in KEYS[3]); one was: the copy goes, 2.
-        if (key.startsWith("-- marktmorgen:calendar-copy:v2\n") && args[0] === "3" && args.length >= 6) {
-          const [, settings, copy, erased, value, seconds, ...prints] = args;
+        // only when nobody it names was deleted from the store since they booked (their prints in KEYS[3]); one was: the copy goes, 2.
+        if (key.startsWith("-- marktmorgen:calendar-copy:v3\n") && args[0] === "3" && args.length >= 6) {
+          const [, settings, copy, erased, value, seconds, ...rest] = args;
+          const prints = rest.slice(0, rest.length / 2);
           this.live(settings);
           this.scriptCalls += 1;
           if (!this.data.has(settings)) return 0;
           if (prints.length) {
             this.scriptCalls += 1;
             const found = this.run(["HMGET", erased, ...prints]) as unknown[];
-            if (found.some((one) => one !== null)) {
+            if (found.some((one, i) => one !== null && !(/^\d+$/.test(String(one)) && Number(one) < Number(rest[prints.length + i])))) {
               this.scriptCalls += 1;
               this.run(["DEL", copy]);
               return 2;

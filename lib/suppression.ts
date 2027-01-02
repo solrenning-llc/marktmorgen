@@ -200,13 +200,19 @@ export async function keepUnlessErased(key: string, listId: string, text: string
 
 /** Which of these addresses were deleted from this store, in one command. Throws when the reply is not whole (wholeErasedReply). */
 export async function suppressedAmong(listId: string | null | undefined, emails: string[]): Promise<Set<string>> {
-  const out = new Set<string>();
+  return new Set((await deletedTimes(listId, emails)).keys());
+}
+
+/** The same, each with its print as it is kept: the second of the deletion. */
+export async function deletedTimes(listId: string | null | undefined, emails: string[]): Promise<Map<string, string | number>> {
+  const out = new Map<string, string | number>();
   if (!listId || !emails.length || !isRedisConfigured()) return out;
   const replies = repliesFor(await redisPipeline([suppressedAmongCommand(listId, emails)]), 1);
   if (!replies) throw new UnknownReplyError("the store's deleted people");
   const list = wholeErasedReply(replies[0], emails.length);
   emails.forEach((email, i) => {
-    if (list[i] !== null) out.add(email);
+    const print = list[i];
+    if (print !== null) out.set(email, print);
   });
   return out;
 }

@@ -320,6 +320,8 @@ export async function paidCalls(store: Store): Promise<
     buyerTz: string;
     /** How many times its buyer has moved it. */
     moves: number;
+    /** When its checkout was opened (seconds); absent when Stripe names no such second. */
+    opened?: number;
     /** What the buyer answered to the creator's questions at checkout. */
     answers: Answer[];
     /** What was paid, in cents. */
@@ -415,6 +417,7 @@ function callFromRow(row: SessionRow, handles: Set<string>): CallRow | "refunded
     name: typeof name === "string" && name.trim() ? name.trim().slice(0, 120) : null,
     buyerTz: isTimeZone(meta.tz) ? meta.tz : "UTC",
     moves: 0,
+    ...(Number.isSafeInteger(row.created) ? { opened: row.created as number } : {}),
     answers: readAnswers(row),
     amount: typeof row.amount_total === "number" ? row.amount_total : 0,
     currency: chargedIn(row.currency) ?? "",

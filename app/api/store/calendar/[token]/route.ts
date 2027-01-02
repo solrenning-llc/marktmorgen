@@ -1,7 +1,7 @@
 import { storeForHandle } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
 import { paidCalls } from "@/lib/calls";
-import { FeedGone, bookedCalendar, bookedCalendarFeed, ensureFeedToken, slotRooms, storeIdForToken, withoutErasedBookers } from "@/lib/calendar-sync";
+import { FeedGone, bookedCalendar, bookedCalendarFeed, ensureFeedToken, namedIn, slotRooms, storeIdForToken, withoutErasedBookers } from "@/lib/calendar-sync";
 import { readKind } from "@/lib/catalog";
 
 /**
@@ -38,7 +38,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
       if (!store || store.statsId !== owner.statsId) throw new FeedGone();
       // Renamed, or settings from before they named the store's calls: written again, so its changes are read from now on.
       await ensureFeedToken(store).catch(() => {});
-      // Who deleted their details from the store is not named, though Stripe keeps the booking (review of #2111).
+      // Who deleted their details from the store is not named, though Stripe keeps the booking (review of #2111), unless
+      // they booked again later (#6018).
       const paid = store.stripeAccountId ? await paidCalls(store) : [];
       // A store from before lists has none to keep deleted people's prints in: tried once a day before anyone is
       // named (lib/store-readings.ts, listForNaming; review of fe4cb5e56). With none, nobody is named: the times stay,
@@ -51,7 +52,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
       const listings = await readKind(store, "call");
       const ics = bookedCalendar(store, calls, Date.now(), listings, await slotRooms(store, calls, listings));
       // Who the file may name, checked again where its copy is kept: a deletion meanwhile is not undone by it.
-      return { ics, listId: store.listId, named: calls.map((c) => c.email).filter((e): e is string => Boolean(e)) };
+      return { ics, listId: store.listId, ...namedIn(calls) };
     });
     // The store was deleted or closed: its copy, which names its buyers, is never answered again.
     if (answer.state === "gone") return missing();

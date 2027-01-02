@@ -45,7 +45,7 @@
  * from the same pool at the same worst cost as a chat message
  * (ASSISTANT_POOL) before the model is asked, settled at what it billed,
  * given back when nothing was billed; its request is inside a chat reply's
- * caps (withinReminderReply), so the add-on's month is unchanged. The email
+ * caps (withinReminderReply), so the pool's month is unchanged. The email
  * is one of the store's own emails (store-email, lib/email.ts), checked for
  * room before the model is asked and taken before it is sent; the reads and
  * Stripe calls around it are ASSIST_REMIND_REQUEST_UNITS of the store's

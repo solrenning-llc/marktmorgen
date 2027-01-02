@@ -27,7 +27,10 @@ import { erasePerson } from "@/lib/person-erasure";
 import { liftCommand, suppressCommand } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { assistantUnit, evaluate } from "./margin-alignment-table";
-import { ADD_ON_ROOM_CENTS, ASSIST_REMIND_YES, assistRemindYesCents, assistantMonthWorst } from "@/lib/store-assistant-rules";
+import { RESERVE_PAID_RESOURCE_WINDOW } from "@/lib/contract-resource-window";
+import { CONTRACT_FUNDING_RULES, CONTRACT_KEYS } from "@/lib/contract-funding-rules";
+import { COMMAND } from "./traffic-cost";
+import { ADD_ON_ROOM_CENTS, ASSIST_REMIND_YES, STORE_RECORD_BYTES, assistRemindYesCents, assistantMonthWorst } from "@/lib/store-assistant-rules";
 import { REMINDER_RETRIES } from "@/lib/reminder-retry";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -454,6 +457,14 @@ async function main(): Promise<void> {
     }
     is(`its passes (${billedEach.join(", ")})`, [billedEach.length, billedEach.length], [ASSIST_REMIND_YES.passes, 2 * (1 + REMINDER_RETRIES)]);
     is("and what each is billed at the most", Math.max(...billedEach), ASSIST_REMIND_YES.passCommands);
+    // A plan with a paid contract has its window confirmed in each pass: every call of that script, its loop over the six
+    // choices too, and the script's own command.
+    const calls = (RESERVE_PAID_RESOURCE_WINDOW.match(/redis\.call\(/g) ?? []).length + CONTRACT_KEYS.length - 1;
+    is("and the window of a paid contract, in each", [ASSIST_REMIND_YES.windowCommands, ASSIST_REMIND_YES.windowBytes], [1 + calls, CONTRACT_FUNDING_RULES.resourceCohortRequestBytes]);
+    const parts = { ...ASSIST_REMIND_YES };
+    const dollars = parts.aDay * parts.windowsAMonth * ((parts.commands + parts.passes * (parts.passCommands + parts.windowCommands)) * COMMAND + ((parts.bytes + parts.passes * (parts.passBytes + parts.windowBytes)) / 1e9) * 0.03);
+    is("a pass reads a store's record at its longest, and a month of 31 days touches 32 of its day windows", [parts.passBytes >= STORE_RECORD_BYTES, parts.windowsAMonth], [true, 31 + 1]);
+    is("the month is all of them", Math.ceil(dollars * 100), assistRemindYesCents());
     // In what the add-on costs at most, and its month still keeps the room under the floor.
     const unit = evaluate(assistantUnit(false));
     is(`a month of yeses (${assistRemindYesCents()} cents) is in the add-on's month`, assistantMonthWorst(0).review.costCeilings.infrastructure, assistRemindYesCents());

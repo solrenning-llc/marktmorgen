@@ -1566,18 +1566,20 @@ export type AddOnMonth = {
  * its keys, its script and the sentence. Then the job (sendAssistReminders) passes each one: it looks for what is due,
  * takes it from the line, finds its store, whose record it reads at its longest, reads the yes and its checkout at Stripe
  * and, when it could not go on, puts it back: lib/reminder-retry.ts REMINDER_RETRIES times after the first, and as many
- * passes again once its checkout was found still open. What a pass reads for a checkout found closed (its products, their
+ * passes again once its checkout was found still open. In each it takes its public requests, and for a plan with a paid
+ * contract the store's window is first confirmed there (lib/contract-resource-window.ts): one script, `windowCommands` and
+ * `windowBytes` at the most. What a pass reads for a checkout found closed (its products, their
  * stock, the marks) is not here: it is in the public requests that the pass takes first
  * (ASSIST_REMIND_REQUEST_UNITS). tests/assistant-reminder-erasure-race.test.ts counts the commands and bytes of a
- * yes, the passes and the commands of each.
+ * yes, the passes and the commands of each, and holds the window's two to its script and its own limit.
  */
-export const ASSIST_REMIND_YES = { aDay: 50, windowsAMonth: 32, commands: 10, bytes: 4_096, passes: 8, passCommands: 10, passBytes: STORE_RECORD_BYTES + 4_096 } as const;
+export const ASSIST_REMIND_YES = { aDay: 50, windowsAMonth: 32, commands: 10, bytes: 4_096, passes: 8, passCommands: 10, passBytes: STORE_RECORD_BYTES + 4_096, windowCommands: 25, windowBytes: 12_288 } as const;
 /** What a month of those yeses costs at the most, in cents rounded up. */
 export function assistRemindYesCents(): number {
-  const { aDay, windowsAMonth, commands, bytes, passes, passCommands, passBytes } = ASSIST_REMIND_YES;
+  const { aDay, windowsAMonth, commands, bytes, passes, passCommands, passBytes, windowCommands, windowBytes } = ASSIST_REMIND_YES;
   const million = BigInt(1_000_000), yeses = BigInt(aDay * windowsAMonth);
-  const spent = yeses * BigInt(commands + passes * passCommands) * BigInt(UPSTASH_MICRO_USD_PER_MILLION_COMMANDS);
-  const moved = yeses * BigInt(bytes + passes * passBytes) * BigInt(UPSTASH_MICRO_USD_PER_GB_TRANSFER);
+  const spent = yeses * BigInt(commands + passes * (passCommands + windowCommands)) * BigInt(UPSTASH_MICRO_USD_PER_MILLION_COMMANDS);
+  const moved = yeses * BigInt(bytes + passes * (passBytes + windowBytes)) * BigInt(UPSTASH_MICRO_USD_PER_GB_TRANSFER);
   return Number(ceilDiv(ceilDiv(spent, million) + ceilDiv(moved, BigInt(1_000) * million), BigInt(10_000)));
 }
 

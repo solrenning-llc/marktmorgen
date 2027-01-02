@@ -129,7 +129,8 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   // fails, their next check forgets them while no server is connected (checkMember).
   try {
     const still = await readServerOrThrow(room);
-    if (still?.id !== server.id) await forgetMemberIfSame(room, store.sid, user.id, JSON.stringify(row), email);
+    const kept = still?.id === server.id ? null : await readMemberRow(room, user.id);
+    if (kept?.raw === JSON.stringify(row)) await forgetMemberIfSame(room, store.sid, user.id, kept.raw, email);
   } catch (error) {
     console.error("whether Discord was disconnected during a join is not known", error);
   }

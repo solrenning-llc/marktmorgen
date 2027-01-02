@@ -53,6 +53,7 @@ import {
   stateOf,
   subscriptionRecord,
 } from "@/lib/billing";
+import { closingSince, refusePlanIfClosing } from "@/lib/closing-plan-guard";
 import { addPeriods } from "@/lib/plan-periods";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SITE_URL } from "@/lib/site-url";
@@ -728,6 +729,9 @@ export async function runBreaks(nowSeconds = Math.floor(Date.now() / 1000)): Pro
       counts.failed += 1;
       continue;
     }
+    // A store that is being erased gets no plan (#5150), and neither does one that cannot be asked about just now: the
+    // break is kept as it is for the next run.
+    if ((await closingSince(store).catch(() => "unknown")) !== null) { counts.failed += 1; continue; }
     try {
       const started = await restartPlan({
         store,
@@ -743,17 +747,24 @@ export async function runBreaks(nowSeconds = Math.floor(Date.now() / 1000)): Pro
         counts.restarted+=1;
         continue;
       }
-      let saved: Store | null;
-      try { saved = await setSubscription(ref, started, store); }
-      catch {
-        // Saving failed after the provider answered. This is not a card
-        // refusal and must not enter the legacy charge-failure cleanup.
-        counts.failed += 1;
-        continue;
-      }
+      let saved: Store | null = null;
+      // Saving failed after the provider answered. This is not a card
+      // refusal and must not enter the legacy charge-failure cleanup.
+      try { saved = await setSubscription(ref, started, store); } catch { /* not saved, below */ }
       // A provider response is not an acknowledged store write. Retain the
       // exact pause and due evidence when the nullable writer cannot confirm.
-      if (!saved) { counts.failed += 1; continue; }
+      // When the store's erasure began while Stripe answered, the plan just started is ended and its payment returned.
+      if (!saved) {
+        counts.failed += 1;
+        try {
+          // The erasure may have ended by now too: with no store left, its address says so.
+          const undone = await refusePlanIfClosing({ store: await storeForEmail(ref).catch(() => store), handle: store.handle, subscriptionId: started.subscriptionId, customerId: record.customer });
+          if (undone === "returning") console.error("a plan started for a store being erased is not settled", started.subscriptionId);
+        } catch (error) {
+          console.error("returning a plan started for a store being erased failed", started.subscriptionId, error);
+        }
+        continue;
+      }
       if (!(await forgetObserved(ref, stored.raw))) { counts.failed += 1; continue; }
       await tell(store, "restarted", record).catch(() => false);
       counts.restarted += 1;

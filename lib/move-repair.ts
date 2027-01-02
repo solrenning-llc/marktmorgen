@@ -12,11 +12,12 @@
  * leaves the record in place, for a person to look at with
  * scripts/move-repair.mjs, when it cannot tell which address holds the store,
  * when a move of either is running, or when both addresses hold ways in of
- * the same kind: it never merges two addresses' ways in.
+ * the same kind, other than a copy of two-step login that the move itself
+ * left: it never merges two addresses' ways in.
  */
 import { clearBrokenMove, endAllSessions, moveRunning, readBrokenMove } from "@/lib/auth";
 import { listPasskeys, movePasskeys, pendingNow, repointPasskeys } from "@/lib/passkeys";
-import { moveTwoStep, twoStepOn } from "@/lib/two-step";
+import { moveTwoStep, settleTwoStep, twoStepOn } from "@/lib/two-step";
 import { settleDoubledStore, storeForRefExact } from "@/lib/store";
 
 /** True when this address holds no broken move any more (repaired now, or there was none). */
@@ -39,8 +40,9 @@ export async function repairMove(email: string): Promise<boolean> {
       await movePasskeys(away, home);
     }
     if (await twoStepOn(away)) {
-      if (await twoStepOn(home)) return false;
-      await moveTwoStep(away, home);
+      // At both: a copy that the move left goes; another app is never touched, and waits for a person.
+      if (!(await twoStepOn(home))) await moveTwoStep(away, home);
+      else if ((await settleTwoStep(home, away)) !== "home") return false;
     }
     // An index a lost answer left on the other address is pointed back at the list's (C3-117).
     await repointPasskeys(home);

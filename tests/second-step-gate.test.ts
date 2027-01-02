@@ -965,7 +965,7 @@ async function main(): Promise<void> {
   is("in the gap, the record is already there", rSeen, [{ from: RSD, to: RSDD, op: "<token>" }, 0]);
   is("and cleared once the move is done", [await readBrokenMove(RSD), await readBrokenMove(RSDD), Boolean(await storeForEmail(RSDD))], [null, null, true]);
 
-  part("When moving two-step login refuses and its copy could not be taken back, the undo takes it");
+  part("When moving two-step login refuses and its copy could not be taken back at once, it is taken back after");
   const CPY = "cpy-from@example.com";
   const CPYD = "cpy-dest@example.com";
   await claimHandle(CPY, "cpy-from", "Cpy", "");
@@ -988,7 +988,7 @@ async function main(): Promise<void> {
   }) as typeof redis.pipeline;
   const cpyAnswer = (await moveRoute(form(`${ORIGIN}/api/auth/move`, { token: cpyToken }))).headers.get("location");
   redis.pipeline = cPipe;
-  is("refused, the app stays on the old address, and its copy at the new one is gone", [cpyAnswer, (await twoStepStatus(CPY)).on, (await twoStepStatus(CPYD)).on], [`${ORIGIN}/signin?status=move-has-login`, true, false]);
+  is("refused, the app stays on the old address, and its copy at the new one is gone", [cpyAnswer, (await twoStepStatus(CPY)).on, (await twoStepStatus(CPYD)).on], [`${ORIGIN}/signin?status=move-unread`, true, false]);
 
   part("A passkey login repairs a broken move before any session opens (review of 682c8d6bd)");
   const PKF = "pkf-from@example.com";

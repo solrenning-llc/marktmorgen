@@ -1,10 +1,9 @@
 import type { NextRequest } from "next/server";
-import { discardTwoStep, moveTwoStep } from "@/lib/two-step";
+import { MoveSplitError, OwnWaysInError, discardTwoStep, moveTwoStep } from "@/lib/two-step";
 import { forgetMovedRecovery, moveRecoveryAddress } from "@/lib/recovery-address";
 import { NIMBUS_FROM, sendEmail } from "@/lib/email";
 import { linkOrigin, originFrom } from "@/lib/request-origin";
 import {
-  SessionsUnknownError,
   endAllSessions,
   endMoving,
   clearBrokenMove,
@@ -21,7 +20,7 @@ import { accountStoresExact, moveAccount, storeForRefExact } from "@/lib/store";
 import { costStandingOf } from "@/lib/plan-standing";
 import { dropMemberships, moveMemberships } from "@/lib/team";
 import type { Role } from "@/lib/team-roles";
-import { MoveSplitError, discardPasskeys, movePasskeys, pendingRemoval } from "@/lib/passkeys";
+import { discardPasskeys, movePasskeys, pendingRemoval } from "@/lib/passkeys";
 import { holdsSecondStep } from "@/lib/second-step-gate";
 import { repairMove } from "@/lib/move-repair";
 import { movePhoneDevices } from "@/lib/phone-alerts";
@@ -154,8 +153,6 @@ async function step(work: () => Promise<unknown>, logFailure: () => void): Promi
 async function finishMove(from: string, to: string, op: string, link: string, away: (path: string) => Response, broke: () => void): Promise<Response> {
   let keysMoved = false;
   let appMoved = false;
-  // A copy of two-step login that may have been left at `to` when moving it refused (lib/two-step.ts moveTwoStep).
-  let appCopy = false;
   const undo = async () => {
     let ok = true;
     if (keysMoved) {
@@ -165,8 +162,6 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
     if (appMoved) {
       ok = (await step(() => discardTwoStep(from), () => console.error("forgetting two-step login added midway failed"))) && ok;
       ok = (await step(() => moveTwoStep(to, from), () => console.error("moving two-step login back failed"))) && ok;
-    } else if (appCopy) {
-      ok = (await step(() => discardTwoStep(to), () => console.error("forgetting a copy of two-step login failed"))) && ok;
     }
     // Sessions that could not be read are not logged out (audit SG2): the move is then left marked to repair.
     ok = (await step(async () => {
@@ -178,19 +173,18 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
   try {
     await movePasskeys(from, to);
     keysMoved = true;
-    appCopy = true;
     await moveTwoStep(from, to);
     appMoved = true;
   } catch (error) {
     console.error("moving the ways in refused");
-    // Passkeys that could not be put back cleanly: the move is kept marked until it is repaired.
-    if (error instanceof MoveSplitError) broke();
+    // Ways in that could not be put back cleanly: the move is kept marked until it is repaired.
+    const split = error instanceof MoveSplitError;
+    if (split) broke();
     const undone = await undo();
+    if (split || !undone) return away("/signin?status=move-busy");
     // The new address's sessions could not be read (lib/two-step.ts moveTwoStep; review of #2556 at df8030300):
-    // it holds no way in of its own, so that is never what the person is told. Put back cleanly, the account
-    // stays where it was; otherwise it is kept marked to repair, said as an account in the middle of a move.
-    if (error instanceof SessionsUnknownError) return away(undone ? "/signin?status=move-unread" : "/signin?status=move-busy");
-    return away("/signin?status=move-has-login");
+    // it holds no way in of its own, so that is never what the person is told, nor for a lock or a read that failed.
+    return away(error instanceof OwnWaysInError ? "/signin?status=move-has-login" : "/signin?status=move-unread");
   }
 
   let sessionId: string;

@@ -228,8 +228,8 @@ async function nextResumeTry(subscription: string, pause: PauseSpan, pauseId: st
 const refusedForCertain = (error: unknown) =>
   error instanceof StripeError && error.status >= 400 && error.status < 500 && error.status !== 409 && error.code !== "idempotency_error";
 
-export type PauseResult = { ok: true; from: number; until: number } | { ok: false; reason: "expired" | "cannot" | "error" };
-export type ResumeResult = { ok: true } | { ok: false; reason: "expired" | "cannot" | "declined" | "error" };
+export type PauseResult = { ok: true; from: number; until: number } | { ok: false; reason: "expired" | "cannot" | "error" | "unconfirmed" };
+export type ResumeResult = { ok: true } | { ok: false; reason: "expired" | "cannot" | "declined" | "error" | "unconfirmed" };
 
 async function memberSub(store: Store, token: string, subscription: string): Promise<{ sub: SubRow & PauseSub; account: string; customer: string } | "expired" | null> {
   if (!SUB_PATTERN.test(subscription)) return null;
@@ -243,6 +243,18 @@ async function memberSub(store: Store, token: string, subscription: string): Pro
 /** The date a member reads, in the store's language. */
 function day(store: Store, seconds: number): string {
   return speech(store).date(seconds * 1000);
+}
+
+/**
+ * Whether Stripe's answer to a change is this membership with what was asked: the pause with these two dates, or none
+ * at all (#4708). Anything else is not known to be done ("unconfirmed"), so nobody is told that it was.
+ */
+function answersFor(reply: unknown, subscription: string, pause: { from: number; until: number } | null): boolean {
+  if (!reply || typeof reply !== "object" || (reply as { id?: unknown }).id !== subscription) return false;
+  const sub = reply as PauseSub;
+  if (pause === null) return sub.pause_collection === null;
+  const made = pauseOf(sub);
+  return sub.pause_collection?.behavior === "void" && made?.from === pause.from && made.until === pause.until;
 }
 
 /** Pauses one membership for `months`, from the end of the period already paid for. */
@@ -260,8 +272,9 @@ export async function pauseMembership(store: Store, token: string, subscription:
     if (!found || cannotPause(found.sub, store.pause, now) !== null) return { ok: false as const, reason: "cannot" as const };
     const from = periodEndOf(found.sub);
     const until = addMonths(from, months);
+    let reply: unknown;
     try {
-      await onAccount(
+      reply = await onAccount(
         "POST",
         found.account,
         `/subscriptions/${encodeURIComponent(subscription)}`,
@@ -277,6 +290,10 @@ export async function pauseMembership(store: Store, token: string, subscription:
     } catch (error) {
       console.error("pausing a membership failed", error);
       return { ok: false as const, reason: "error" as const };
+    }
+    if (!answersFor(reply, subscription, { from, until })) {
+      console.error(`Stripe's answer does not show the pause that was asked (${subscription})`);
+      return { ok: false as const, reason: "unconfirmed" as const };
     }
     return { ok: true as const, found, from, until };
   });
@@ -295,7 +312,7 @@ export async function pauseMembership(store: Store, token: string, subscription:
  */
 export async function resumeMembership(store: Store, token: string, subscription: string, now = Math.floor(Date.now() / 1000)): Promise<ResumeResult> {
   // Read and changed under the membership's lock: a second press reads it after the first's change, no longer paused.
-  const done = await underLock(subscription, "resuming a membership", async (): Promise<Extract<ResumeResult, { ok: false }> | { ok: true; account: string; customer: string }> => {
+  const done = await underLock(subscription, "resuming a membership", async (): Promise<Extract<ResumeResult, { ok: false }> | { ok: true; account: string; customer: string; shown: boolean }> => {
     let found: Awaited<ReturnType<typeof memberSub>>;
     try {
       found = await memberSub(store, token, subscription);
@@ -349,22 +366,25 @@ export async function resumeMembership(store: Store, token: string, subscription
       const record: Sent = { key: idempotencyKey, asked: asked === "missing" ? "0" : asked.known, at: Date.now() };
       if (!(await markSent(subscription, pause, record, sent === null, now))) return { ok: false, reason: "error" };
     }
+    let reply: unknown;
     try {
-      await onAccount("POST", found.account, `/subscriptions/${encodeURIComponent(subscription)}`, body, undefined, idempotencyKey);
+      reply = await onAccount("POST", found.account, `/subscriptions/${encodeURIComponent(subscription)}`, body, undefined, idempotencyKey);
     } catch (error) {
       if (refusedForCertain(error)) await nextResumeTry(subscription, pause, pauseId);
       if (error instanceof StripeError && error.status === 402) return { ok: false, reason: "declined" };
       console.error("resuming a membership failed", error);
       return { ok: false, reason: "error" };
     }
-    return { ok: true, account: found.account, customer: found.customer };
+    const shown = answersFor(reply, subscription, null);
+    if (!shown) console.error(`Stripe's answer does not show the membership resumed (${subscription})`);
+    return { ok: true, account: found.account, customer: found.customer, shown };
   });
   if (!done.ok) return done;
   await forgetStatus(done.account, subscription).catch(() => null);
   // The course and community doors keep what they read (ten and five minutes): a member back in after a pause is
   // let in at once, as the page tells them, not minutes later. A failure here changes nothing of the resume.
   await forgetDoors(store, done.account, done.customer).catch((error) => console.error("asking the doors again after a resume failed", error));
-  return { ok: true };
+  return done.shown ? { ok: true } : { ok: false, reason: "unconfirmed" };
 }
 
 /** Lets the course and community doors ask Stripe again for this member, as a tier switch does (lib/tier-switch.ts). */

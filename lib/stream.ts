@@ -84,7 +84,6 @@
  */
 import { VIDEO_RECORD_BYTES } from "@/lib/stream-rules";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type { Since } from "@/lib/file-store";
 import { STREAM_PEEK_TIMEOUT_MS, STREAM_TIMEOUT_MS, timed } from "@/lib/fetch-timeout";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor, stringList } from "@/lib/redis-reply";
@@ -394,10 +393,11 @@ export async function streamWatched(folder: string): Promise<{ id: string; secon
  * and answers null as well: a store with hundreds of videos is more than
  * one run can take away.
  *
- * `since` leaves the videos whose upload was opened before it (lib/file-store.ts). One with no record here plays on no
- * page, and goes; a record that does not read, names another video or does not say when, is unknown, and nothing is touched.
+ * `mine` says of a time (ms) whether a video whose upload was opened then is one of them, as in listFiles. One with
+ * no record here plays on no page, and goes; a record that does not read, names another video or does not say when,
+ * is unknown, and nothing is touched.
  */
-export async function dropAllStreams(folder: string, until = Number.POSITIVE_INFINITY, since?: Since): Promise<number | null> {
+export async function dropAllStreams(folder: string, until = Number.POSITIVE_INFINITY, mine?: (at: number) => boolean): Promise<number | null> {
   const videos = await streamWatched(folder);
   if (videos === null) return null;
   if (!videos.length) return 0;
@@ -406,14 +406,12 @@ export async function dropAllStreams(folder: string, until = Number.POSITIVE_INF
   const own: string[] = [];
   for (let at = 0; at < videos.length; at += 200) {
     const some = videos.slice(at, at + 200);
-    const read = since ? repliesFor(await redisPipeline([["MGET", ...some.map(({ id }) => recordKey(id))]]), 1)?.[0] : some.map(() => null);
+    const read = mine ? repliesFor(await redisPipeline([["MGET", ...some.map(({ id }) => recordKey(id))]]), 1)?.[0] : some.map(() => null);
     if (!Array.isArray(read) || read.length !== some.length) return null;
     for (const [i, raw] of read.entries()) {
       const record = raw === null ? null : parseRecord(raw);
-      const opened = raw === null ? Number.POSITIVE_INFINITY : record?.id === some[i].id ? record.at : 0;
-      if (!opened) return null;
-      if (!since || opened >= since.at) own.push(some[i].id);
-      else since.other();
+      if (raw !== null && (record?.id !== some[i].id || !record.at)) return null;
+      if (!mine || !record || mine(record.at)) own.push(some[i].id);
     }
   }
   for (const id of own) {

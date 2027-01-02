@@ -260,7 +260,7 @@ export async function runClosingJourney(is: Check, sent: Sent[], stripe: StripeW
   let elder = "";
   const hands: Hands = {
     measure: async (folder) => [...files].filter(([path]) => path.startsWith(`vault/${folder}/`)).reduce((sum, [, n]) => sum + n, 0),
-    list: async (prefix, since) => [...files.keys()].filter((path) => path.startsWith(prefix) && (path !== elder || !since || void since.other?.())),
+    list: async (prefix, mine) => [...files.keys()].filter((path) => path.startsWith(prefix) && (path !== elder || !mine || mine(0))),
     remove: async (paths) => {
       for (const path of paths) files.delete(path);
     },

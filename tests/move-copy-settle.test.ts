@@ -119,7 +119,7 @@ async function main(): Promise<void> {
   for (const [from, to, handle, first] of [[K, L, "settle-six", ""], [M, N, "settle-seven", "settle-first@example.com"]] as const) {
     if (first) {
       await claimHandle(first, handle, `Store ${handle}`, "");
-      is("(it moved once before)", [(await moveAccount(first, from)).ok, typeof (await storeForEmail(from))?.movedAt], [true, "number"]);
+      is("(it moved once before)", [(await moveAccount(first, from)).ok, (await storeForEmail(from))?.stays?.length], [true, 1]);
     }
     // Written once since it opened, as a store in use is.
     await claimHandle(from, handle, `Store ${handle}`, "");

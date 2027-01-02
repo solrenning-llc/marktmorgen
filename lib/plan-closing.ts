@@ -71,7 +71,7 @@ import { readAllListings } from "@/lib/catalog";
 import { editCourse, filesInCourse, readCourse, saveCourse } from "@/lib/course";
 import { bytesWords } from "@/lib/delivery";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
-import { type Since, deleteFile, listFiles } from "@/lib/file-store";
+import { deleteFile, listFiles } from "@/lib/file-store";
 import { CLOSING_DAYS, ENDED_STORE_EXPORTS, ERASE_EVERY_DAYS, ERASE_WITHIN_DAYS, RECHECK_DAYS, WARN_MONTH_DAYS, WARN_WEEK_DAYS, closesStore, keptRoomFor } from "@/lib/plan-closing-rules";
 import { type Batched, deleteSalesTraces, markDue, stopRenewals, unmarkDue } from "@/lib/closed-store-data";
 import { communityFolder } from "@/lib/community-image";
@@ -85,7 +85,7 @@ import { onBreak, pauseView } from "@/lib/plan-pause";
 import { withLock } from "@/lib/redis-lock";
 import { SITE_URL } from "@/lib/site-url";
 import { storageUsed, storageWords } from "@/lib/storage-quota";
-import { type Store, heldSince, imageFolder, setExitNoticeDay, setPodcastEpisodes, setProductFile, setSubscription, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
+import { type Store, imageFolder, ownsFrom, setExitNoticeDay, setPodcastEpisodes, setProductFile, setSubscription, storeFolder, storeForRefExact, storeRef } from "@/lib/store";
 import { dropAllStreams, dropStream } from "@/lib/stream";
 import { readStreamPath } from "@/lib/stream-rules";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
@@ -766,8 +766,8 @@ export type Hands = {
    * not have.
    */
   measure: (folder: string) => Promise<number>;
-  /** Every path kept under a prefix, or those put there `since` (lib/file-store.ts). Throws when it cannot be read. */
-  list: (prefix: string, since?: Since) => Promise<string[]>;
+  /** Every path kept under a prefix, or those put there at a time that is `mine` (lib/file-store.ts). Throws when it cannot be read. */
+  list: (prefix: string, mine?: (at: number) => boolean) => Promise<string[]>;
   /** Deletes files. Throws when one could not be. */
   remove: (pathnames: string[]) => Promise<void>;
   /** The bytes a community's pictures are counted at (lib/community-files.ts), which sit outside the store's folders. */
@@ -777,7 +777,7 @@ export type Hands = {
 const HANDS: Hands = {
   measure: async (folder) => (await storageUsed(folder, SETUP_STORAGE_BYTES)).bytes,
   pictures: async (community) => (await picturesKept(communityFolder(community))) * PICTURE_BYTES,
-  list: (prefix, since) => listFiles(prefix, undefined, since),
+  list: (prefix, mine) => listFiles(prefix, undefined, mine),
   remove: deleteFile,
 };
 
@@ -795,7 +795,7 @@ const HANDS: Hands = {
  * Safe to run again: what is already gone is passed over.
  *
  * The folders of an account's first store are named from its address, so a store that moved away from that address,
- * alive, can still have files there (#6025). Only what was put there since this store came to the address goes, and
+ * alive, can still have files there (#6025). Only what was put there while this store was at the address goes, and
  * `others` says that something else was found: the folders' size then says nothing of this store.
  *
  * A store that keeps thousands of files is more than one run can delete.
@@ -818,7 +818,7 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
   const gone: string[] = [];
   let clean = true;
   let others = false;
-  const since: Since | undefined = store.extra ? undefined : { at: heldSince(store), other: () => { others = true; } };
+  const mine = store.extra ? undefined : (at: number) => ownsFrom(store, folder, at) || ((others = true), false);
   const failed = (what: string, error: unknown) => {
     clean = false;
     console.error(`removing what a store kept: ${what}`, error);
@@ -912,13 +912,13 @@ export async function removeStored(key: string, hands: Pick<Hands, "list" | "rem
   const images = closing ? `images/${await imageFolder(key)}/` : "";
   for (const prefix of [`vault/${folder}/`, `stores/${folder}/`, ...(pictures ? [pictures] : []), ...(images ? [images] : [])]) {
     try {
-      await removeAll(await hands.list(prefix, prefix === pictures ? undefined : since));
+      await removeAll(await hands.list(prefix, prefix === pictures ? undefined : mine));
       if (prefix === pictures && store.community) await forgetPictures(communityFolder(store.community.id));
     } catch (error) {
       failed(`what was left under ${prefix.split("/")[0]}/`, error);
     }
   }
-  if ((await dropAllStreams(folder, until, since).catch(() => null)) === null) failed("the video service could not be read to its end", folder);
+  if ((await dropAllStreams(folder, until, mine).catch(() => null)) === null) failed("the video service could not be read to its end", folder);
   return { files: gone.length, clean, ...(others ? { others } : {}) };
 }
 

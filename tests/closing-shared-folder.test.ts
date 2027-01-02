@@ -1,5 +1,5 @@
 /**
- * What a closing store deletes is what was put in its folders since it came to its address. A person's first store
+ * What a closing store deletes is what was put in its folders while it was at its address. A person's first store
  * keeps its files in folders named from their address, and moving to another address leaves them there: before #6375 a second first store opened at the old address, whose plan ended, emptied those folders and its place
  * at the video service, and the store that had moved, alive and paid for, lost its files.
  *
@@ -117,9 +117,9 @@ async function main(): Promise<void> {
   const at = Date.now();
   const usual = globalThis.fetch;
   let left = 0;
-  const since = { at, other: () => { left += 1; } };
+  const mine = (when: number) => when >= at || ((left += 1), false);
   globalThis.fetch = (async () => new Response(`<ListBucketResult><IsTruncated>false</IsTruncated>${[["a.pdf", at - 1], ["b.pdf", at]].map(([name, when]) => `<Contents><Key>${place}${name}</Key><Size>5</Size><LastModified>${new Date(when).toISOString()}</LastModified></Contents>`).join("")}</ListBucketResult>`)) as typeof fetch;
-  is("what was there before is left out, and said", [await listFiles(place, 1, since), left], [[`${place}b.pdf`], 1]);
+  is("what was there before is left out, and said", [await listFiles(place, 1, mine), left], [[`${place}b.pdf`], 1]);
   is("with no time asked, every file is listed", (await listFiles(place, 1)).length, 2);
   globalThis.fetch = usual;
 
@@ -128,6 +128,21 @@ async function main(): Promise<void> {
   is("control: it is older than the other's files", Date.parse((await storeForEmail(OLD))!.createdAt) < Math.min(...moved.theirs.map((path) => written.get(path)!)), true);
   const shut = await removeStored(OLD, undefined, undefined, true);
   is("the other's are left", [shut.clean, shut.others, [...files.keys()].sort(), [...videos]], [true, true, moved.theirs, [video(1)]]);
+
+  part("a store that left its address and came back: what it put there both times goes");
+  const back = await shared();
+  // What was there before both; the next store leaves what it put there, and the first one comes back.
+  const elder = `stores/${back.vault}/loose/0123456789abcdef/elder.pdf`;
+  put(elder, 1);
+  clock += DAY;
+  const away = await moveAccount(OLD, THIRD);
+  clock += DAY;
+  is("control: each one moved", [away.ok, (await moveAccount(NEW, OLD)).ok, (await storeForEmail(OLD))?.handle], [true, true, "firstone"]);
+  clock += DAY;
+  put(`stores/${back.vault}/loose/0123456789abcdef/after.pdf`);
+  await film(back.vault, 3);
+  const again = await removeStored(OLD, undefined, undefined, true);
+  is("its own are gone, and the others' are left", [again.clean, again.others, [...files.keys()].sort(), [...videos]], [true, true, [...back.own, elder].sort(), [video(2)]]);
 
   part("a store alone in its folders empties them, and says nothing of others");
   redis.clear();
@@ -164,10 +179,9 @@ async function main(): Promise<void> {
   }
   const unread = await shared();
   redis.pipeline = async (commands: (string | number)[][]) => (await pipe(commands)).map((reply, i) => (commands[i][0] === "MGET" && String(commands[i][1]).startsWith("nl:stream:v:") ? [null] : reply));
-  is("records that did not all answer: none is touched", [await dropAllStreams(unread.vault, undefined, { at: 1, other: () => {} }), videos.size], [null, 2]);
+  is("records that did not all answer: none is touched", [await dropAllStreams(unread.vault, undefined, () => true), videos.size], [null, 2]);
   redis.pipeline = pipe;
-  let old = 0;
-  is("one goes, and the other is said to be left", [await dropAllStreams(unread.vault, undefined, { at: Date.now() - DAY / 2, other: () => { old += 1; } }), old], [1, 1]);
+  is("one goes, and the other is left", [await dropAllStreams(unread.vault, undefined, (when) => when >= Date.now() - DAY / 2), [...videos]], [1, [video(1)]]);
   console.error = quiet;
 
   part("many videos are read in steps, and each is told by its own record");

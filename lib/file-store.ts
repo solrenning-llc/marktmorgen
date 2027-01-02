@@ -119,23 +119,18 @@ export async function writeFileWhole(pathname: string, bytes: Uint8Array, conten
   await blob.put(pathname, Buffer.from(bytes), { access: "private", contentType, addRandomSuffix: false, allowOverwrite: true });
 }
 
-/** From when (ms) what is asked about was put there; `other` hears of each thing that was there before. */
-export type Since = { at: number; other: () => void };
-
 /**
  * Every path kept under a prefix, in the store the prefix belongs to. Throws when it cannot be read, or when a
  * page is not in its exact shape (CX-123 rule 24): "has more" without a new cursor, a cursor handed out twice, a
  * page that does not say whether more follows, or a path outside the prefix is unknown, never the end of the
  * folder, so a caller deleting what is listed never takes a partial folder for the whole one. `maxPages` (a
- * thousand paths a page) bounds what one listing may ask: a folder with more throws, never read further. `since`
- * leaves out the files written before it; one whose own date does not read throws.
+ * thousand paths a page) bounds what one listing may ask: a folder with more throws, never read further. `mine`
+ * says of a time (ms) whether what was written then is asked for; a file whose own date does not read throws.
  */
-export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY, since?: Since): Promise<string[]> {
+export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY, mine?: (at: number) => boolean): Promise<string[]> {
   const asked = (at: number) => {
-    if (since && !Number.isFinite(at)) throw new Error("when a stored file was written could not be read");
-    if (!since || at >= since.at) return true;
-    since.other();
-    return false;
+    if (mine && !Number.isFinite(at)) throw new Error("when a stored file was written could not be read");
+    return !mine || mine(at);
   };
   const out: string[] = [];
   const seen = new Set<string>();

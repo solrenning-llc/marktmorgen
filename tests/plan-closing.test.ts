@@ -547,8 +547,8 @@ async function main(): Promise<void> {
   const ivyHands: Hands = {
     ...hands,
     measure: async (folder) => (await hands.measure(folder)) + (folder === ivy.folder ? 900 * GB : 0),
-    list: async (prefix, since) => {
-      if (elder.startsWith(prefix)) since?.other?.();
+    list: async (prefix, mine) => {
+      if (elder.startsWith(prefix)) mine?.(0);
       return hands.list(prefix);
     },
   };

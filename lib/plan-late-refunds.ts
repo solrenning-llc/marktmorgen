@@ -221,6 +221,15 @@ export async function refundLatePayments(account: string, subscription: string, 
     const paid: Given = { invoice: row.id, email, amount: charge.amount, currency: charge.currency, paidAt: row.created };
     const give = charge.amount - charge.amount_refunded;
     if (give > 0) {
+      // What it settled as must read before it takes a place in this try: one that does not stays owed and is read again,
+      // and the others are still given back. Not on `short`, as above.
+      try {
+        settledCost(give, charge);
+      } catch (error) {
+        console.error("what a plan's late payment settled as could not be read; left owed", row.id, error);
+        left = true;
+        continue;
+      }
       owed.push({ invoice: row.id, intent, currency: charge.currency, give, charge, paid });
       continue;
     }
@@ -287,16 +296,7 @@ export async function refundLatePayments(account: string, subscription: string, 
     }
     // Confirmed failures under this invoice move the key on; with none it is the key used before.
     const failures = failedRefunds(made, one.intent, one.invoice, one.currency, LATE_MARK);
-    let cost: ReturnType<typeof settledCost>;
-    try {
-      cost = settledCost(one.give, one.charge);
-    } catch (error) {
-      // What this payment settled as does not read: it stays owed and is read again, and the others are still given back.
-      // Not on `short`, as above.
-      console.error("what a plan's late payment settled as could not be read; left owed", one.invoice, error);
-      left = true;
-      continue;
-    }
+    const cost = settledCost(one.give, one.charge);
     if ((funds.get(cost.cur) ?? 0) < cost.amount) {
       left = true;
       short.push(one.invoice);

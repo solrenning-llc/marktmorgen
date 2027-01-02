@@ -69,6 +69,7 @@ function wholeRefunds(page: unknown, chargeId: string, paymentIntent: string): R
   const read = readStripePage(
     page,
     (row) =>
+      ownField(row, "object") === "refund" &&
       idOf(ownField(row, "charge")) === chargeId &&
       (ownField(row, "payment_intent") == null || idOf(ownField(row, "payment_intent")) === paymentIntent) &&
       typeof ownField(row, "status") === "string" &&

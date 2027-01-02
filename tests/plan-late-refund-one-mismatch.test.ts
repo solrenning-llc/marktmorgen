@@ -64,6 +64,12 @@ async function main(): Promise<void> {
       is("the mismatched one is not put on the creator's list of refunds to make", outcome?.short, []);
     }
   }
+  part("Payments whose record does not read take no place from one that does");
+  rows = [1, 2, 3, 4].map((n) => ({ ...good, id: `in_lateOdd00000${n}`, source: null }));
+  rows.push(good);
+  posted.length = 0;
+  const outcome = await refundLatePayments("acct_lateMismatch", subscription, 100).catch(() => null);
+  is("four before it: it is given back, and the plan stays owed", [posted, outcome?.state, outcome?.short], [[{ intent: intentOf(good.id), amount: 5000 }], "owed", []]);
   done();
 }
 

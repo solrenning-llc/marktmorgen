@@ -24027,7 +24027,7 @@ The same branch keeps the file as the owner sent it, with its SHA-256, the repor
 
 ### When its turn comes
 
-Section 9 of `1-INSTRUCOES.md`:
+Since January 1, 2027, phase 7 comes first, by the owner's order above. For the other phases, section 9 of `1-INSTRUCOES.md`:
 
 1. Read the study again, with its list of products and services, and check what changed on the site since December 25, 2026.
 2. Do phase 0 and show the owner the table of routes and identities.

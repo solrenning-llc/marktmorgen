@@ -1254,6 +1254,15 @@ export async function readOrder(
   const age = Date.now() / 1000 - created;
   if (age > DOWNLOAD_WINDOW_SECONDS && !(call && call.end > Date.now())) return { state: "expired" };
 
+  // What was paid, and in what: never 0 for an amount that does not read, nor the store's currency for one not named
+  // (#4802). A free checkout has Stripe's own amount_total of 0.
+  const { currency } = session;
+  const amount = session.amount_total as number;
+  if (!Number.isSafeInteger(amount) || amount < 0 || typeof currency !== "string" || !/^[a-z]{3}$/.test(currency)) {
+    console.error("a paid checkout's money does not read", { session: sessionId });
+    return { state: "error" };
+  }
+
   const details = session.customer_details as { email?: unknown } | null;
   const email =
     typeof details?.email === "string" && details.email ? details.email : null;
@@ -1304,8 +1313,8 @@ export async function readOrder(
     option,
     file: option ? option.file : product.options.length > 0 ? null : product.file,
     link: option ? option.link : product.options.length > 0 ? null : product.link,
-    amount: typeof session.amount_total === "number" ? session.amount_total : 0,
-    currency: typeof session.currency === "string" && session.currency ? session.currency : store.currency,
+    amount,
+    currency,
     reusable: reusableMethod(session),
     email,
     secondsLeft: Math.max(0, Math.floor(DOWNLOAD_WINDOW_SECONDS - age)),

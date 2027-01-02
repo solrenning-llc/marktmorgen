@@ -163,7 +163,7 @@ async function main(): Promise<void> {
   blob.files.set(pathname, bytes);
   await setProductFile(owner, made.product.id, { pathname, name: "book.pdf", bytes: bytes.length, contentType: "application/pdf", addedAt: "2026-11-11T00:00:00Z" });
   await setProductStamp(owner, made.product.id, true);
-  const session = { id: sid, object: "checkout.session", status: "complete", payment_status: "no_payment_required", amount_total: 0, mode: "payment", created: Math.floor(Date.now() / 1000), payment_intent: null, customer_details: { email: "buyer@example.test" }, metadata: { store: handle, product: made.product.id } };
+  const session = { id: sid, object: "checkout.session", status: "complete", payment_status: "no_payment_required", amount_total: 0, currency: "usd", mode: "payment", created: Math.floor(Date.now() / 1000), payment_intent: null, customer_details: { email: "buyer@example.test" }, metadata: { store: handle, product: made.product.id } };
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
     if (url.hostname === "api.stripe.com" && url.pathname === `/v1/checkout/sessions/${sid}`) return new Response(JSON.stringify(session));

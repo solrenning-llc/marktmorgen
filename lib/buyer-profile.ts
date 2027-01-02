@@ -33,7 +33,8 @@
  *
  *   nl:person:<statsId>:who            set of the people with notes
  *   nl:person:<statsId>:n:<person>     hash: <id> → JSON { at, by, text }
- *   nl:person:find:<token>             JSON { s: store id, e: address }, an hour
+ *   nl:person:find:<token>             JSON { s: store id, e: address }, an hour; once that person is erased,
+ *                                      { s, erased: true, r: records, n: notes }, without the address, five minutes
  */
 import { personKey } from "@/lib/person-key";
 import { readPaid } from "@/lib/paypal-sales";
@@ -41,6 +42,7 @@ import { randomBytes } from "node:crypto";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import type { ErasureNote } from "@/lib/person-erasure";
 import { type DataStore, giveData, needData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 import { HASH_TAKE_ALL, takenPairs } from "@/lib/redis-take";
@@ -99,6 +101,63 @@ export async function findToken(store: Pick<Store, "sid">, email: string): Promi
   const token = randomBytes(24).toString("hex");
   await redisPipeline([["SET", findKey(token), JSON.stringify({ s: store.sid, e: normaliseEmail(email) }), "EX", FIND_SECONDS]]);
   return token;
+}
+
+/**
+ * What a search's token stands for on this store, read once (app/api/store/person/route.ts): the address it found; or,
+ * after the person was erased, the answer that erasure gave, kept in the token's place without the address (keepErasedAnswer); or nothing. Only a missing token is none; an unreadable reply
+ * is unknown, so the route can ask the creator to try again rather than say the search expired.
+ */
+export type FindTokenState = { kind: "address"; email: string } | { kind: "erased"; records: number; notes: ErasureNote[] } | { kind: "none" };
+// Exhaustive: extending ErasureNote must also extend the kept answer's accepted notes.
+const ERASURE_NOTES: Readonly<Record<ErasureNote, true>> = { "discord-roles": true, "email-platform": true };
+const isErasureNote = (note: unknown): note is ErasureNote =>
+  typeof note === "string" && Object.prototype.hasOwnProperty.call(ERASURE_NOTES, note);
+
+export async function findTokenState(store: Pick<Store, "sid">, token: string): Promise<FindTokenState> {
+  if (!FIND_TOKEN.test(token) || !isRedisConfigured()) return { kind: "none" };
+  const replies = repliesFor(await redisPipeline([["GET", findKey(token)]]), 1);
+  if (!replies) throw new UnknownReplyError("a buyer page's search token");
+  const raw = replies[0];
+  if (raw === null) return { kind: "none" };
+  if (typeof raw !== "string" || !raw) throw new UnknownReplyError("a buyer page's search token");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new UnknownReplyError("a buyer page's search token");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new UnknownReplyError("a buyer page's search token");
+  const value = parsed as { s?: unknown; e?: unknown; erased?: unknown; r?: unknown; n?: unknown };
+  if (typeof value.s !== "string" || !value.s) throw new UnknownReplyError("a buyer page's search token");
+  if (value.s !== store.sid) return { kind: "none" };
+  if (value.erased === true) {
+    if (!Number.isSafeInteger(value.r) || (value.r as number) < 0 || !Array.isArray(value.n) || !value.n.every(isErasureNote)) {
+      throw new UnknownReplyError("a buyer page's search token");
+    }
+    return { kind: "erased", records: value.r as number, notes: value.n };
+  }
+  if (value.erased === undefined && typeof value.e === "string" && value.e) return { kind: "address", email: value.e };
+  throw new UnknownReplyError("a buyer page's search token");
+}
+
+/** How long the answer of a deletion stays in its search's place. */
+export const ERASED_SECONDS = 5 * 60;
+
+/**
+ * Once the person a search found is erased (Claude 3's two LOWs on #4868): the token's value, which holds their address,
+ * is replaced by the erasure's answer, without the address, in one write, so there is no moment with neither. A press
+ * again answers what the erasure answered, and the erasure is not run again for it. Kept ERASED_SECONDS (five minutes)
+ * from when it is written: a press again is minutes away at the most, and one made later must not be told that a buyer
+ * who has come back since was deleted; it is told that the search ran out, and searches again. A SET with EX, never KEEPTTL: a token that ran
+ * out meanwhile would be written new with no expiry (Claude 5 iacVn3r's NIT on #5451). Read exactly (#4800): anything
+ * but OK throws UnknownReplyError, and the erasure is said not finished.
+ */
+export async function keepErasedAnswer(store: Pick<Store, "sid">, token: string, answer: { records: number; notes: ErasureNote[] }): Promise<void> {
+  if (!FIND_TOKEN.test(token) || !isRedisConfigured() || !store.sid) throw new UnknownReplyError("a buyer page's search token replaced");
+  const value = JSON.stringify({ s: store.sid, erased: true, r: answer.records, n: answer.notes.filter(isErasureNote) });
+  const set = repliesFor(await redisPipeline([["SET", findKey(token), value, "EX", ERASED_SECONDS]]), 1)?.[0];
+  if (set !== "OK") throw new UnknownReplyError("a buyer page's search token replaced");
 }
 
 /** The address a search's token stands for, when it was made on this store and has not run out. */
@@ -848,13 +907,4 @@ export async function forgetNotesPerson(statsId: string | null, person: string, 
   const freed = notes.reduce((sum, [id, json]) => sum + noteTaken(person, id, json), 0);
   if (room && freed > 0) await giveData(room, [{ slot: NOTES_SLOT, bytes: freed }]);
   return notes.length ? 1 : 0;
-}
-
-/** Spends a search's token once the person it found is deleted (lib/person-erasure.ts). */
-export async function forgetFindToken(token: string): Promise<void> {
-  if (!FIND_TOKEN.test(token) || !isRedisConfigured()) return;
-  // Read exactly (#4800): the token holds the address, so only one reply, 0 (already gone) or 1, is done; any other
-  // throws UnknownReplyError and the erasure is said not finished, never complete with the token kept.
-  const gone = countOf(repliesFor(await redisPipeline([["DEL", findKey(token)]]), 1)?.[0]);
-  if (gone === null || gone > 1) throw new UnknownReplyError("a buyer page's search token deleted");
 }

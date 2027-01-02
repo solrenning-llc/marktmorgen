@@ -112,7 +112,7 @@ async function main(): Promise<void> {
   is("the package still pays for a session of its own call", await bookA(4), { checkoutForA: true, toStripe: true });
 
   // What the studio says beside "Stop selling it as a call" (components/call-editor.tsx).
-  const lastDay = async () => (await boughtByToken(bought.token))!.until;
+  const lastDay = async () => (await boughtByToken(bought.token))!.bought.until;
   const until = await lastDay();
   await setProductCall(owner, a.product.id, null);
   is("with the call turned off, its paid sessions cannot be booked", await bookA(5), { checkoutForA: false, toStripe: false });

@@ -40,6 +40,8 @@ let subAs: number[] = [];
 /** The other members: on the search's first page, or one on each page after it. */
 let later: Sub[] = [];
 let onePage = false;
+/** How long an answer that fails takes. */
+let slow = 0;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
@@ -83,6 +85,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     keys.push(new Headers(init?.headers).get("idempotency-key"));
     const how = refusals.get(id)?.shift();
     if (how === "missing" || !invoice) return json({ error: { code: "resource_missing", message: "No such invoice" } }, 404);
+    if (how === "busy") advanceNow();
     if (how === "busy") return json({ error: { code: "rate_limit", message: "Synthetic" } }, 429);
     if (how === "outage") throw new TypeError("fetch failed");
     if (how === "refused") return json({ error: { code: "invoice_not_editable", message: "Synthetic refusal" } }, 400);
@@ -95,6 +98,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   return json({ error: { message: `no stand-in for ${method} ${path}` } }, 404);
 }) as typeof fetch;
 
+const advanceNow = () => {
+  const now = Date.now() + slow;
+  if (slow) Date.now = () => now;
+};
+
 async function setup(drafts: string[] = [DRAFT]) {
   redis.clear();
   calls = [];
@@ -104,6 +112,7 @@ async function setup(drafts: string[] = [DRAFT]) {
   Date.now = () => NOW;
   later = [];
   onePage = false;
+  slow = 0;
   refusals = new Map();
   sub = { id: SUB, status: "active", metadata: { store: HANDLE, store_hold: ENDED_AT }, pause_collection: { behavior: "void" }, customer: { id: "cus_ClosingDraft01", email: "member@example.com" } };
   invoices = new Map(drafts.map((id) => [id, { id, object: "invoice", status: "draft", auto_advance: false, subscription: SUB, customer: "cus_ClosingDraft01" }]));
@@ -185,6 +194,15 @@ async function main() {
     for (const id of [DRAFT, SECOND]) refusals.set(id, ["busy", "busy", "busy", "busy"]);
     is("held twice", [await daily(0), calls, await daily(1), calls], [HELD, [ON, ON2], HELD, [ON, ON2]]);
     is("then let go", [await daily(2), calls, mark()], [FREE, [ON, ON2, SAYS], null]);
+  }
+
+  part("The time ends while the first draft fails: the second is left for the next day");
+  {
+    const { daily } = await setup([DRAFT, SECOND]);
+    slow = 60_000;
+    refusals.set(DRAFT, ["busy"]);
+    is("no more calls that day", [await daily(0), calls, mark()], [HELD, [ON], ENDED_AT]);
+    is("the next day both", [await daily(1), calls, mark()], [FREE, [ON, ON2, SAYS], null]);
   }
 
   part("A count that does not read lets nobody go");

@@ -575,9 +575,12 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         // The drafts its hold kept as drafts go on as they were (their calls were taken with the hold); voided invoices do
         // not come back. Before the member is let go: one let go first is not found by the next run, which then deleted
         // the record of a draft that had failed (#4394).
-        // Each is asked for every run, whatever the others said.
+        // Each is asked for every run, whatever the others said, while there is time.
         let waits: unknown = null;
-        for (const draft of typeof kept === "string" ? kept.split(",") : []) await draftGoesOn(account, folder, draft, nowSeconds).catch((error: unknown) => { waits = error; });
+        for (const draft of typeof kept === "string" ? kept.split(",") : []) {
+          if (waits && Date.now() >= until) break;
+          await draftGoesOn(account, folder, draft, nowSeconds).catch((error: unknown) => { waits = error; });
+        }
         if (waits) throw waits;
         await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${sub.metadata?.store_hold}`);
         if (typeof kept === "string") await redisPipeline([["HDEL", workKey(folder), `d:${id}`]]);

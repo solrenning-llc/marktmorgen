@@ -18,8 +18,9 @@ async function main() {
     return original(commands);
   };
   async function attempt(op:string,reply:unknown[],apply=false,cooldown=false,fail=false){
-    redis.clear();operation=op;answer=reply;applied=apply;throws=fail;calls=[];
-    try{return await say(id,cooldown?slow:open,who,false,"A synthetic message");}catch{return {threw:true};}
+    redis.clear();await original([["HSET",`nl:cm:${id}:m`,who,"{}"]]);operation=op;answer=reply;applied=apply;throws=fail;calls=[];
+    // The creator's message is two plain commands (ZADD); a member's is one script, written while their record is there.
+    try{return await say(id,cooldown?slow:open,who,op==="ZADD","A synthetic message");}catch{return {threw:true};}
   }
   try{
     part("The cooldown must be confirmed before sequencing a message");
@@ -34,20 +35,22 @@ async function main() {
     for(const reply of [[],[null],[true],["1"],[0],[-1],[1.5],[Infinity],[Number.MAX_SAFE_INTEGER+1],[1,2]]){
       is(`unconfirmed sequence ${String(reply)}`, [await attempt("INCR",reply),calls], [{ok:false,reason:"unknown"},["INCR"]]);
     }
-    part("A write batch must confirm the inserted message and bounded trim");
+    for(const [op,by] of [["ZADD","the creator"],["EVAL","a member"]] as const){const as=(reply:unknown[])=>op==="EVAL"&&reply.length?[reply]:reply;
+    part(`A write batch must confirm the inserted message and bounded trim: ${by}`);
     for(const reply of [[],[1],[0,0],[1,null],[1,"0"],[1,-1],[1,0,0],[null,0]]){
-      const result=await attempt("ZADD",reply,true);
+      const result=await attempt(op,as(reply),true);
       is(`unconfirmed applied write ${String(reply)} is never success`, result, {ok:false,reason:"unknown"});
-      is("one write attempt only, no automatic retry", calls.filter(c=>c==="ZADD").length,1);
+      is("one write attempt only, no automatic retry", calls.filter(c=>c===op).length,1);
       operation="";
       is("the ordinary room read recovers the message that actually arrived", (await room(id)).messages.map(m=>m.text),["A synthetic message"]);
     }
-    is("a confirmed write retains the existing success", (await attempt("ZADD",[1,0],true) as {ok?:boolean}).ok,true);
-    is("a confirmed positive trim is also accepted", (await attempt("ZADD",[1,2],true) as {ok?:boolean}).ok,true);
-    is("a transport exception after applying the write is explicitly unconfirmed",await attempt("ZADD",[],true,false,true),{ok:false,reason:"unknown"});
-    is("a transport exception never retries the write",calls.filter(c=>c==="ZADD").length,1);
+    is("a confirmed write retains the existing success", (await attempt(op,as([1,0]),true) as {ok?:boolean}).ok,true);
+    is("a confirmed positive trim is also accepted", (await attempt(op,as([1,2]),true) as {ok?:boolean}).ok,true);
+    is("a transport exception after applying the write is explicitly unconfirmed",await attempt(op,[],true,false,true),{ok:false,reason:"unknown"});
+    is("a transport exception never retries the write",calls.filter(c=>c===op).length,1);
     operation="";throws=false;
     is("a normal read recovers a message whose transport response was lost",(await room(id)).messages.length,1);
+    }
     redis.clear();await original([["SET",`nl:cm:${id}:chs:${who}`,"1","EX",60]]);
     operation="TTL";answer=[];applied=false;calls=[];
     is("an unconfirmed wait never claims a known number of seconds", await say(id,slow,who,false,"Wait test"),{ok:false,reason:"unknown"});

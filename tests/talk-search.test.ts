@@ -29,6 +29,8 @@ async function main(): Promise<void> {
 
   part("The room, as it is now");
   redis.clear();
+  // A member is heard while their record is there (lib/community-chat.ts, CHAT_SAY_IF_MEMBER).
+  await redis.pipeline([["HSET", `nl:cm:${CM}:m`, ...["m1", "m2", "m3"].flatMap((who) => [who, "{}"])]]);
   await say(CM, room, "m1", false, "Is the refund policy in the course?");
   await say(CM, room, "m2", false, "Yes, module three");
   await say(CM, room, "m3", false, "Where is the refund form?");

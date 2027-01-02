@@ -155,6 +155,11 @@ export function idsIn(...texts: string[]): string[] {
   return [...out];
 }
 
+/** The ids a store's own record names. The folders it moved away from are not among them: another store may be there now. */
+export function idsOfRecord(store: Store): string[] {
+  return idsIn(JSON.stringify({ ...store, stays: undefined }));
+}
+
 type State = { phase: string; cursor: string; version: string };
 
 async function readState(): Promise<State> {
@@ -219,7 +224,7 @@ async function noteIds(cursor: string): Promise<{ next: string; stores: number }
     const ref = storeRef(store);
     const listings = await readAllListings(store);
     const flows = store.listId ? await readFlows(store.listId) : [];
-    const ids = idsIn(JSON.stringify(store), JSON.stringify(listings), JSON.stringify(flows));
+    const ids = [...new Set([...idsOfRecord(store), ...idsIn(JSON.stringify(listings), JSON.stringify(flows))])];
     if (!ids.length) continue;
     const held = fields(await read(["HMGET", IDS_KEY, ...ids]), ids.length);
     const writes: (string | number)[] = [];

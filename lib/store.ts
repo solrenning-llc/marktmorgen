@@ -1050,10 +1050,10 @@ function heldSince(store: Pick<Store, "createdAt" | "stays">): number {
 
 /**
  * Whether what was put in the folder of a store's address at a time (ms) is its own: it has been there since before
- * then, or it was there at that time, before it left and came back.
+ * then, or it was there at that time, before it left and came back. A stay that does not say when counts for none.
  */
 export function ownsFrom(store: Pick<Store, "createdAt" | "stays">, folder: string, at: number): boolean {
-  return at >= heldSince(store) || (store.stays ?? []).some((stay) => stay.at === folder && at >= stay.from && at <= stay.to);
+  return at >= heldSince(store) || (store.stays ?? []).some((stay) => stay.at === folder && Number.isFinite(stay.from) && at >= stay.from && at <= stay.to);
 }
 
 /** A record's held links, and the entries it could not read, kept as they are (lib/takedown-hold.ts). */

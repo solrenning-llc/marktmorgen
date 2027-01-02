@@ -5,12 +5,15 @@
  *
  * Synthetic stores, in-memory Redis, file store and video service.
  */
-import { claimHandle, addProduct, createStore, imageFolder, moveAccount, ownerKey, setCommunity, setProductFile, storeFolder, storeForEmail, storeRef } from "@/lib/store";
+import { eraseClosed, markDue } from "@/lib/closed-store-data";
+import { IDS_KEY, recountStep } from "@/lib/data-recount";
+import { claimHandle, addProduct, createStore, imageFolder, moveAccount, ownerKey, ownsFrom, setCommunity, setProductFile, storeFolder, storeForEmail, storeRef } from "@/lib/store";
 import { communityFolder } from "@/lib/community-image";
 import { listFiles } from "@/lib/file-store";
 import { removeStored } from "@/lib/plan-closing";
 import { dropAllStreams } from "@/lib/stream";
 import { streamPath } from "@/lib/stream-rules";
+import { closeForErasure } from "./closed-for-erasure";
 import { files, written } from "./store-delete-files-world";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -45,7 +48,7 @@ const put = (path: string, at = Date.now()) => {
 const videos = new Set<string>();
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
-  // The other file store, which keeps nothing here (its dates: tests/first-store-delete.test.ts).
+  // The other file store, which keeps nothing here (its dates have a part of their own below).
   if (url.hostname.endsWith(".r2.cloudflarestorage.com")) return new Response("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
   if (url.hostname !== "video.bunnycdn.com") return new Response("{}", { status: 404 });
   if (init?.method === "DELETE") {
@@ -150,10 +153,37 @@ async function main(): Promise<void> {
   await one("SET", await ownerKey(OLD), JSON.stringify({ ...JSON.parse(whole), stays: [{ at: "x" }] }));
   const all = files.size;
   is("nothing is told to be the store's, and nothing goes", [await removeStored(OLD, undefined, undefined, true), files.size, videos.has(video(1)), hurt.own.every((path) => files.has(path))], [{ files: 0, clean: true, others: true }, all, true, true]);
+  const since = Date.now();
+  const stay = (from: unknown, to: unknown) => ownsFrom({ createdAt: new Date(since).toISOString(), stays: [{ at: "f", from, to } as { at: string; from: number; to: number }, { at: "g", from: since - 2, to: since }] }, "f", 5);
+  is("a stay that does not say from when, or to when, counts for no file; one that says both does", [stay(null, since), stay(1, undefined), stay(1, since)], [false, false, true]);
   redis.clear();
   await claimHandle(OLD, "firstone", "First", "");
   for (let n = 0; n < 21; n += 1) if (!(await moveAccount(n % 2 ? NEW : OLD, n % 2 ? OLD : NEW)).ok) throw new Error("not moved");
   is("21 moves: the last 20 stays", (await storeForEmail(NEW))?.stays?.length, 20);
+
+  part("the store that moved closes in its turn: the records of the one now at its old address stay");
+  redis.clear();
+  files.clear();
+  videos.clear();
+  await claimHandle(OLD, "firstone", "First", "");
+  if (!(await moveAccount(OLD, NEW)).ok || !(await claimHandle(OLD, "nextone", "Next", "")).ok) throw new Error("no two stores");
+  const [there, here] = [await storeFolder(OLD), await storeFolder(NEW)];
+  const records = (of: string) => [`nl:stream:col:${of}`, `nl:store:folder-owner:${of}`, `nl:orders:n:${of}:2026-10`, `nl:traffic:n:${of}:2026-10`];
+  for (const key of [...records(there), ...records(here)]) await one("SET", key, "1");
+  const named: (string | number)[] = [];
+  redis.pipeline = async (commands: (string | number)[][]) => {
+    for (const c of commands) if (c[0] === "HSET" && c[1] === IDS_KEY) named.push(...c.slice(2));
+    return pipe(commands);
+  };
+  for (let n = 0; n < 20 && !(await recountStep(Date.now() + 30_000)).done; n += 1);
+  redis.pipeline = pipe;
+  is("the recount of what each store keeps gives neither the old folder", [named.length > 0, named.includes(there)], [true, false]);
+  await closeForErasure(NEW, { final: true });
+  await markDue(NEW);
+  for (let n = 0; n < 10 && !(await eraseClosed(Date.now() + 30_000, async () => {})).done; n += 1);
+  const standing = async (of: string) => (await Promise.all(records(of).map((key) => one("EXISTS", key)))).join("");
+  is("the closed store and its own records are gone", [await storeForEmail(NEW), await standing(here)], [null, "0000"]);
+  is("the other's are all there", [(await storeForEmail(OLD))?.handle, await standing(there)], ["nextone", "1111"]);
 
   part("a store alone in its folders empties them, and says nothing of others");
   redis.clear();

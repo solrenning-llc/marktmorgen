@@ -36,9 +36,9 @@ import { IncludedBytes } from "@/lib/sent-bytes";
 import { ALL_TIME_PAGES, readInvoicePayments, readPaidSales, readRenewalPayments, readStoreDisputes, readStoreRefunds, readsSales } from "@/lib/stats";
 import { hasProduct } from "@/lib/catalog";
 import type { Store } from "@/lib/store";
-import { MAX_SEGMENTS, MAX_SEGMENT_NAME, type Narrow, type Segment, isNarrowed, readNarrow } from "@/lib/segments-rules";
+import { BUYER_LEDGER_UNITS, MAX_SEGMENTS, MAX_SEGMENT_NAME, type Narrow, type Segment, isNarrowed, readNarrow } from "@/lib/segments-rules";
 
-export { type Narrow, NO_NARROW, QUIET_DAYS, ACTIVE_DAYS, MAX_SEGMENTS, MAX_SEGMENT_NAME, type Segment, readNarrow, isNarrowed } from "@/lib/segments-rules";
+export { BUYER_LEDGER_UNITS, type Narrow, NO_NARROW, QUIET_DAYS, ACTIVE_DAYS, MAX_SEGMENTS, MAX_SEGMENT_NAME, type Segment, readNarrow, isNarrowed } from "@/lib/segments-rules";
 
 /** How long the copy of the store's buyers is kept (owner, C3-80 (b), 4 November 2026: an hour; ten minutes before). */
 export const LEDGER_SECONDS = 3_600;
@@ -81,13 +81,6 @@ export class LedgerNotCounted extends Error {
   }
 }
 
-/**
- * Studio requests one reading of the buyers from Stripe costs at the most,
- * when its one-hour copy ran out (tests/plan-cost-registry.ts,
- * BUYER_LEDGER), besides what it reads and writes by size (below): for a
- * caller that counts them (`count`, below).
- */
-export const BUYER_LEDGER_UNITS = 8;
 /** Bytes of the ledger's copy, or of the imported buyers, that one studio request covers when read (tests/plan-cost-registry.ts, LEDGER_MB). */
 export const LEDGER_BYTES_PER_UNIT = 1_000_000;
 /** The most one imported buyer weighs: its address and when it came, read, then written in the copy as a row. */

@@ -3,19 +3,33 @@ import { StudioEmptyState } from "@/components/empty-state";
 import { type DealChannels, dealTotals, dealsByChannel } from "@/lib/deal-channels";
 import { formatMoney } from "@/lib/money";
 import { buyerLedger } from "@/lib/segments";
+import { countLedger } from "@/lib/person-agenda-read";
 import type { Store } from "@/lib/store";
 
 /**
- * Reads the buyers' ledger (lib/segments.ts: cached ten minutes, and up to
- * half a minute to read again from the creator's Stripe account) and draws
- * the table. The deals page puts it in a Suspense boundary, so the board is
- * never kept waiting for it; a ledger that cannot be read shows a plain line
- * and nothing else changes.
+ * Reads the buyers' ledger (lib/segments.ts: its copy, when one can be kept,
+ * lasts an hour, and reading it again from the creator's Stripe account can
+ * take half a minute) and draws the table. The deals page puts it in a Suspense boundary, so the
+ * board does not wait for it. A ledger that cannot be read shows a plain line
+ * in the table's place, with the studio requests the try took, which are not
+ * given back.
  */
 export async function DealChannelsLoader({ store, deals, stages }: { store: Store; deals: readonly Deal[]; stages: readonly Stage[] }) {
-  const ledger = await buyerLedger(store).catch(() => null);
+  // Counted as studio requests before anything big is read, as every other reader of the ledger does (board #5285,
+  // row #2270): when they cannot be counted, Stripe is not read and the table says why.
+  // Only for a deal that names somebody: with none, no buyer is looked up and every row is the same. Only the line
+  // about sales that could not all be read is left out, and it says nothing about these deals.
+  if (!deals.some((deal) => deal.email.trim())) return <DealChannelsTable result={dealsByChannel(deals, stages, () => null)} currency={store.currency} />;
+  const counting = countLedger(store);
+  const took = { units: 0 };
+  const count = async (units: number) => {
+    const counted = await counting.count(units);
+    if (counted) took.units += units;
+    return counted;
+  };
+  const ledger = await buyerLedger(store, count).catch(() => null);
   const result = ledger ? dealsByChannel(deals, stages, (email) => ledger.buyers.get(email)?.channel ?? null, ledger.partial) : null;
-  return <DealChannelsTable result={result} currency={store.currency} />;
+  return <DealChannelsTable result={result} currency={store.currency} note={counting.said.message} took={took.units} unsure={counting.said.unsure} />;
 }
 
 /** What the page shows while the ledger is read. */
@@ -39,7 +53,11 @@ export function DealChannelsWaiting() {
  * reader says each figure with its channel and its kind; the words say what
  * the numbers are and are not.
  */
-export function DealChannelsTable({ result, currency }: { result: DealChannels | null; currency: string }) {
+export function DealChannelsTable({ result, currency, note, took = 0, unsure = false }: { result: DealChannels | null; currency: string; note?: string; took?: number; unsure?: boolean }) {
+  // After a count that was refused or not confirmed (`note`), more than `took` may have stayed counted.
+  const used = took > 0
+    ? ` This try used ${note ? "at least " : ""}${took} of your studio requests, and opening this page again can use as many or more.`
+    : unsure ? " This try may still have used some of your studio requests." : "";
   return (
     <section aria-labelledby="deal-channels-title" className="mt-10">
       <h2 id="deal-channels-title" className="t-h3">
@@ -50,7 +68,9 @@ export function DealChannelsTable({ result, currency }: { result: DealChannels |
       </p>
       {result === null ? (
         <p className="mt-4 text-ink-soft" role="status">
-          Your sales could not be read just now, so this table is not shown. Your deals are all still here; open this page again in a few minutes.
+          {note
+            ? `${note} This table is not shown; your deals are all still here.${used}`
+            : `Your sales could not be read just now, so this table is not shown. ${took > 0 ? "Your deals are all still here." : "Your deals are all still here; open this page again in a few minutes."}${used}`}
         </p>
       ) : result.rows.length === 0 ? (
         <StudioEmptyState title="No deals yet" body="Once you add some, this shows which channels bring the people your deals are with." className="mt-4" />

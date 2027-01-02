@@ -41,7 +41,7 @@ export const metadata: Metadata = {
 export default function TermsPage() {
   const domains = isDomainsConfigured();
   return (
-    <LegalPage title="Terms of Service" lastUpdated="November 10, 2026">
+    <LegalPage title="Terms of Service" lastUpdated="December 29, 2026">
       <p>
         These Terms of Service (“Terms”) govern your access to and use of the
         websites, products, and subscription services operated by Solrenning
@@ -478,7 +478,7 @@ export default function TermsPage() {
           {allowanceListWords("creator")}; on {PLAN_TITLES.pro},{" "}
           {allowanceListWords("pro")}; and on {PLAN_TITLES.scale},{" "}
           {allowanceListWords("scale")}. A studio request is any page of your
-          studio you open (each counts as {STUDIO_PAGE_UNITS}), any save, and
+          studio you open (each counts as at least {STUDIO_PAGE_UNITS}), any save, and
           the studio&apos;s own refreshing, and a search in the studio counts as{" "}
           {STUDIO_SEARCH_UNITS}; an API request is one made with
           one of your store&apos;s keys (a contact added or a product given

@@ -8,6 +8,14 @@ import type { Who } from "@/lib/contacts";
 import { RFM_GROUPS, type RfmGroup } from "@/lib/rfm-rules";
 
 /**
+ * Studio requests one reading of the buyers from Stripe costs at the most,
+ * when its one-hour copy ran out (tests/plan-cost-registry.ts,
+ * BUYER_LEDGER), besides what it reads and writes by size: for a caller that
+ * counts them (lib/segments.ts, buyerLedger's `count`).
+ */
+export const BUYER_LEDGER_UNITS = 8;
+
+/**
  * Spent at least, in the smallest unit of the store's currency; first found
  * the store through; has not bought in this many days; and, only when chosen,
  * one group of the store's buyers by how recently and how often they bought

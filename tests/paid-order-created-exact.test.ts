@@ -60,12 +60,12 @@ async function main(): Promise<void> {
     rawBody[name] = JSON.stringify(paid(name, id)).replace(`"created":${NOW - 86_400}`, '"created":1e999');
     is("created 1e999 (Infinity) is an error", (await readOrder(store, name)).state, "error");
   }
-  is("created an hour in the future is an error", await read("cs_test_o6createdfut01", { created: NOW + 3600 }), { state: "error" });
+  is("created five minutes and a second ahead is an error", await read("cs_test_o6createdfut01", { created: NOW + 301 }), { state: "error" });
   is("created as text is an error", await read("cs_test_o6createdtxt01", { created: String(NOW - 86_400) }), { state: "error" });
   is("created with a fraction of a second is an error", await read("cs_test_o6createdfra01", { created: NOW - 86_400.5 }), { state: "error" });
   is("created before 1970 is an error", await read("cs_test_o6createdneg01", { created: -1 }), { state: "error" });
   is("created missing is an error", await read("cs_test_o6creatednul01", { created: null }), { state: "error" });
-  is("created a minute ahead (the clocks' slack) is still a three-day window", await read("cs_test_o6createdskw01", { created: NOW + 60 }), { state: "paid", amount: 4900, currency: "usd", secondsLeft: 259_200 });
+  is("created five minutes ahead (the clocks' slack) is still a three-day window", await read("cs_test_o6createdskw01", { created: NOW + 300 }), { state: "paid", amount: 4900, currency: "usd", secondsLeft: 259_200 });
 
   part("the error is logged with the session, never the buyer");
   const logged: unknown[][] = [];

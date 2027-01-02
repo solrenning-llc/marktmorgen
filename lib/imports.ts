@@ -1852,17 +1852,21 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
   // import sends from what it took for the whole file when it started (ImportJob.held), saved as taken before the
   // send, so an email that may have gone is never given back; one started before that takes from the month here.
   const held = job.held;
-  const room = held ? Math.min(messages.length, Math.max(0, held.n)) : await reserveMoved(store, messages.length);
+  // A month that could not be asked has no room, as on a plan with monthly emails (takeFromMonth): they are counted as not
+  // emailed, never left out of the count (#6339).
+  const room = held ? Math.min(messages.length, Math.max(0, held.n)) : await reserveMoved(store, messages.length).catch(() => 0);
   const sending = messages.slice(0, room);
   if (held && room > 0) {
     held.n -= room;
     // That save confirmed in its exact shape before anything is sent (CX-123 rule 24; second review on #3384, LOW 1):
-    // on any other reply nothing is sent, the addresses wait again, and nothing is given back on it, since the
-    // import may have saved the smaller hold; those then stay counted, never given back for emails that may go.
-    const saved = repliesFor(await redisPipeline([saveJob(job)]), 1)?.[0];
+    // on any other reply, or none (#6339), nothing is sent, the addresses wait again, and the hold goes back to what it
+    // was where the smaller one was saved after all.
+    const smaller = JSON.stringify(job);
+    const saved = repliesFor(await redisPipeline([saveJob(job)]).catch(() => null), 1)?.[0];
     if (saved !== "OK") {
       held.n += room;
       await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
+      await writeJobIf(smaller, job).catch((error) => console.error("what an import holds could not be put back", error));
       await releaseDay(messages.length, day);
       await unsent(portion);
       throw new UnknownReplyError("an import's hold saved before its send");

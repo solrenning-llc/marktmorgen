@@ -31,10 +31,11 @@ export const MAX_PRODUCT_ROLES = 3;
 export const MAX_DISCORD_PRODUCTS = 20;
 /**
  * Public requests of the store that one join takes when the buyer presses the button (#6433), for that and for the
- * return from Discord: with MAX_DISCORD_PRODUCTS products, all but one asked of Stripe, an earlier account to forget
- * and the server's option changed meanwhile, 87 Redis commands, counted in tests/discord-join-after-disconnect.test.ts.
+ * return from Discord. Its dearest one counted is in tests/discord-join-after-disconnect.test.ts: MAX_DISCORD_PRODUCTS
+ * products, none answered in the last minutes, a buyer whom an import brought over, which each of those reads notes
+ * again, an earlier account to forget, and a server that changes at each look.
  */
-export const DISCORD_JOIN_REQUEST_UNITS = 5;
+export const DISCORD_JOIN_REQUEST_UNITS = 12;
 /** Discord accounts one buyer's address may bring into one store's server. */
 export const MAX_ACCOUNTS_PER_ADDRESS = 1;
 /** How often everyone given roles is checked again, at most. */

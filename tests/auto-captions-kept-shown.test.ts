@@ -249,6 +249,24 @@ async function main(): Promise<void> {
   await syncAutoCaptions(VIDEO, LATE + HOUR);
   is("a refund never confirmed: counted once, and shown as stuck", [await keptMonth(), await money()], [{ delivery: 0, order: 0, refund: 1 }, { owed: [{ id: VIDEO, cents: PRICE, stuck: true }], unconfirmed: [] }]);
 
+  // The mark is written, and its answer is lost, or the work stops right after it.
+  for (const [what, cut] of [
+    ["the mark's answer is lost", (commands: (string | number)[][]) => (String(commands[0][1]).startsWith("-- marktmorgen:captions-swap:v1") ? [...commands.map((c) => redis.run(c)).slice(1), null] : null)],
+    ["the work stops after the mark", (commands: (string | number)[][]) => { if (commands[0][0] === "ZREM") throw new Error("synthetic: stopped here"); return null; }],
+  ] as const) {
+    reset();
+    redis.run(["SET", KEY, JSON.stringify({ langs: ["en"], got: [], at: T, cents: PRICE, pi: PI, path: PATH, owed: { cents: null, key: "nl-k", since: T, looks: REFUND_LOOKS_MAX - 1 } }), "EX", 400 * 86_400]);
+    redis.run(["ZADD", QUEUE, T, VIDEO]);
+    refundStatus = "pending";
+    replyFor = cut;
+    await syncAutoCaptions(VIDEO, LATE).catch(() => "stopped");
+    replyFor = () => null;
+    const between = [redis.run(["ZSCORE", QUEUE, VIDEO]) !== null, String(redis.run(["GET", KEY])).includes('"stuck":true')];
+    await syncAutoCaptions(VIDEO, LATE + HOUR);
+    await syncAutoCaptions(VIDEO, LATE + 2 * HOUR);
+    is(`a refund never confirmed, and ${what}: the next look counts it, once, and lists it`, [between, await keptMonth(), await money(), redis.run(["ZSCORE", QUEUE, VIDEO])], [[true, true], { delivery: 0, order: 0, refund: 1 }, { owed: [{ id: VIDEO, cents: PRICE, stuck: true }], unconfirmed: [] }, null]);
+  }
+
   // Codex P's MEDIUM at f830b9f4d0 (adopted by Claude 3, nuvem E): a ZREM whose reply is lost and not applied left the
   // order queued and counted it again on every retry.
   part("An order kept after a ZREM whose reply is lost (and not applied) is counted once across retries");

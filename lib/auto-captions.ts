@@ -748,8 +748,10 @@ async function unqueue(id: string, left: unknown, now: number): Promise<void> {
  * REFUND_LOOKS_MAX times; then kept, marked stuck, and no longer queued.
  */
 async function collectRefund(id: string, raw: string, pending: Pending, owed: Owed, now: number): Promise<"done" | "waiting"> {
+  // Stopped: no more looks. It is listed and counted here, the count once a case however often it is asked.
+  const stop = [["ZREM", QUEUE, id], ...keepListed(pending), ...countKept("refund", now, id, pending.at)];
   if (owed.stuck) {
-    await redisPipeline([["ZREM", QUEUE, id]]);
+    await redisPipeline(stop);
     return "waiting";
   }
   // A settlement that gives nothing back (every language delivered) only closes.
@@ -760,12 +762,7 @@ async function collectRefund(id: string, raw: string, pending: Pending, owed: Ow
   if (looks >= REFUND_LOOKS_MAX) {
     console.error("a captions refund is still not confirmed after every automatic look", id);
     if (!(await swapRecord(id, raw, JSON.stringify({ ...pending, owed: { ...owed, looks, stuck: true } })))) return "waiting";
-    await redisPipeline([
-      ["ZREM", QUEUE, id],
-      ...keepListed(pending),
-      // Once: a stuck refund is never looked at again (above).
-      ...countKept("refund", now, id, pending.at),
-    ]);
+    await redisPipeline(stop);
     return "waiting";
   }
   // Only over the record that this look read: another look may have closed it, and the video may have been paid for again.

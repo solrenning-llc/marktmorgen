@@ -45,6 +45,12 @@ async function main(): Promise<void> {
   is("counted", await recordHeard(store, "cs_test_heardamount0000000e", "friend"), "counted");
   is("two buyers, still $25", summed(), ["2", "2500"]);
 
+  part("Control: a free order");
+  currency = "usd";
+  total = 0;
+  is("counted", await recordHeard(store, "cs_test_heardamount0000000z", "friend"), "counted");
+  is("three buyers, still $25", summed(), ["3", "2500"]);
+
   let n = 0;
   for (const [label, badTotal, badCurrency] of [
     ["amount_total as text", "2500", "usd"],

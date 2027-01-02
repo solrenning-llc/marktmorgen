@@ -80,7 +80,7 @@ async function main() {
   try { await recoveryReport(store, false, now); } catch { unsafeCacheRefused = true; }
   is("cached monthly counter total outside the exact integer range is refused", unsafeCacheRefused, true);
   is("unsafe cached monthly total starts no provider work or replacement write", [reads, writes], [0, 0]);
-  for (const reply of [[], [undefined], [""], ["0"], ["2"], ["not-a-time"], ["1793839200000x"], ["17938392.5"], [1], [["1"]], ["1", null]] as unknown[][]) {
+  for (const reply of [[], [undefined], [""], ["0"], ["2"], ["not-a-time"], ["1793839200000x"], ["17938392.5"], ["x1"], ["x1793839200000"], [1], [["1"]], ["1", null]] as unknown[][]) {
     reset(); fault = { command: "GET", reply }; await refuses("Unknown mark of the email " + JSON.stringify(reply));
   }
   reset(); await original([["SADD", sentKey(store.stripeAccountId!, "in_confirmed"), "1"]]); await refuses("A mark that is not text");

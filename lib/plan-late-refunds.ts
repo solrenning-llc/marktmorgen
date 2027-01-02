@@ -90,7 +90,7 @@ export function refundsSettled(list: unknown, intent: string, amount: number, cu
   const seen = new Set<string>();
   for (const item of read.data) {
     const row = objectOf(item);
-    if (!row || row.object !== "refund" || typeof row.id !== "string" || !/^re_[A-Za-z0-9]{6,128}$/.test(row.id) ||
+    if (!row || row.object !== "refund" || typeof row.id !== "string" || !/^(re|pyr)_[A-Za-z0-9]{6,128}$/.test(row.id) ||
         seen.has(row.id) || idOf(row.payment_intent) !== intent || !whole(row.amount) || row.amount === 0 || row.currency !== currency) return "unknown";
     seen.add(row.id);
     if (row.status === "pending" || row.status === "requires_action") pending = true;
@@ -221,6 +221,15 @@ export async function refundLatePayments(account: string, subscription: string, 
     const paid: Given = { invoice: row.id, email, amount: charge.amount, currency: charge.currency, paidAt: row.created };
     const give = charge.amount - charge.amount_refunded;
     if (give > 0) {
+      // What it settled as must read before it takes a place in this try: one that does not stays owed and is read again,
+      // and the others are still given back. Not on `short`, as above.
+      try {
+        settledCost(give, charge);
+      } catch (error) {
+        console.error("what a plan's late payment settled as could not be read; left owed", row.id, error);
+        left = true;
+        continue;
+      }
       owed.push({ invoice: row.id, intent, currency: charge.currency, give, charge, paid });
       continue;
     }

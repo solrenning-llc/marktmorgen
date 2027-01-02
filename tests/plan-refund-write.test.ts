@@ -223,6 +223,12 @@ async function main() {
   const own = await paidShop();
   world.refundListReply = listOf([{ ...foreign, id: "re_ownfailed01", charge: { id: own.id, object: "charge" }, payment_intent: `pi_${own.id.slice(3, -2)}x1`, status: "failed" }]);
   is("its own turned-down refund, charge expanded: counted, and the refund is made", (await refundPlanPayment(await own.store(), NOW)).ok, true);
+  part("A row that does not name itself a refund (#6163)");
+  for (const object of ["payment", undefined]) {
+    const no = await paidShop();
+    world.refundListReply = listOf([{ ...foreign, id: "pyr_notarefund1", object, charge: no.id, payment_intent: `pi_${no.id.slice(3, -2)}x1`, status: "failed" }]);
+    is(`its object ${object}: fails closed, nothing posted`, [await refundPlanPayment(await no.store(), NOW), no.refunds().length], [{ ok: false, reason: "failed" }, 0]);
+  }
   world.refundListReply = undefined;
   done();
 }

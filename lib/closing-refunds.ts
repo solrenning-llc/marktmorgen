@@ -46,7 +46,7 @@ import { paidPeriods, savePaidPeriod, takeCalls, workKey } from "@/lib/closing-h
 import { disputeTakes } from "@/lib/retained-revenue";
 
 const INTENT_ID = /^pi_[A-Za-z0-9]{6,64}$/;
-const REFUND_ID = /^re_[A-Za-z0-9]{3,252}$/;
+const REFUND_ID = /^(re|pyr)_[A-Za-z0-9]{3,252}$/;
 const lockKey = (folder: string) => `nl:closing:refund:${folder}`;
 const LOCK_SECONDS = 120;
 type Row = Record<string, unknown>;
@@ -215,7 +215,9 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
   const named = typeof direct === "string" && INTENT_ID.test(direct) ? direct : "";
   count();
   const listed = await onAccount("GET", account, `/invoice_payments?${new URLSearchParams({ invoice, limit: "10" })}`);
-  const rows = objectOf(listed)?.data;
+  // Only a Stripe list (`object: "list"`) is read as one: a reply with the same fields and no `object` is not known to
+  // be this invoice's whole list, and an empty one would settle the member "none" for good (Codex X8-20261120-0318).
+  const rows = objectOf(listed)?.object === "list" ? objectOf(listed)?.data : undefined;
   if (!Array.isArray(rows)) throw new Error("an invoice's payments did not come as a list");
   // A paid row is a payment made, whatever it reads as: one that does not name a readable intent proves no absence.
   // A readable paid intent of this invoice is still found whatever the row order.
@@ -301,10 +303,12 @@ export async function available(account: string): Promise<Map<string, number>> {
  * Read exactly (CX-123 rule 24; audit R24 round 6, finding 1): a balance
  * transaction that is neither null nor an object with a whole positive amount
  * and a currency (missing, an id Stripe did not expand, an amount that does
- * not read), or a charge whose amount or currency does not read, throws, so
- * the member is tried again; the cost is never weighed in another currency.
+ * not read), one that is not this very charge's own (its `source`, #4727), or
+ * a charge whose amount or currency does not read, throws, so the member is
+ * tried again; the cost is never weighed in another currency or on another
+ * payment's figures.
  */
-export function settledCost(give: number, charge: { amount?: unknown; currency?: unknown; balance_transaction?: unknown }): { cur: string; amount: number } {
+export function settledCost(give: number, charge: { id?: unknown; amount?: unknown; currency?: unknown; balance_transaction?: unknown }): { cur: string; amount: number } {
   const paid = charge.amount;
   if (!Number.isSafeInteger(paid) || (paid as number) <= 0) throw new Error("what this payment's charge took could not be read");
   if (!Object.hasOwn(charge, "balance_transaction")) throw new Error("this payment's charge did not say what it settled as");
@@ -317,6 +321,7 @@ export function settledCost(give: number, charge: { amount?: unknown; currency?:
   if (!row || !Number.isSafeInteger(row.amount) || (row.amount as number) <= 0 || typeof row.currency !== "string" || !CURRENCY.test(row.currency)) {
     throw new Error("what this payment's charge settled as could not be read");
   }
+  if (typeof charge.id !== "string" || !charge.id || idOf(row.source) !== charge.id) throw new Error("Stripe answered with another charge's balance transaction");
   return { cur: row.currency, amount: Math.ceil((give * (row.amount as number)) / (paid as number)) };
 }
 
@@ -392,7 +397,8 @@ export async function giveBackUnused(
       count();
       const listed = objectOf(await onAccount("GET", account, `/disputes?${new URLSearchParams({ charge: id, limit: "10" })}`));
       const rows = listed?.data;
-      if (!listed || !Array.isArray(rows) || listed.has_more !== false) throw new Error("a charge's disputes could not be read whole");
+      // Only a Stripe list (`object: "list"`), as the invoice's payments above (Codex X8-20261120-0318).
+      if (!listed || listed.object !== "list" || !Array.isArray(rows) || listed.has_more !== false) throw new Error("a charge's disputes could not be read whole");
       let away = 0;
       for (const item of rows) {
         const row = objectOf(item);

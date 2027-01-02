@@ -8,7 +8,7 @@ import { done, is, part } from "./check";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_late_one_mismatch";
 const subscription = "sub_lateMismatch01";
-type Row = { id: string; paid: number; charged: number; currency: string; chargeCurrency: string };
+type Row = { id: string; paid: number; charged: number; currency: string; chargeCurrency: string; source?: string | null };
 let rows: Row[] = [];
 const posted: { intent: string; amount: number }[] = [];
 const intentOf = (id: string) => `pi_${id.slice(3)}`;
@@ -24,7 +24,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
         id: r.id, object: "invoice", subscription, status: "paid", created: 200, amount_paid: r.paid, paid_out_of_band: false, currency: r.currency,
         charge: {
           id: `ch_${r.id.slice(3)}`, object: "charge", payment_intent: intentOf(r.id), invoice: null, amount: r.charged, amount_refunded: 0, disputed: false,
-          currency: r.chargeCurrency, balance_transaction: { amount: r.charged, currency: r.chargeCurrency }, refunds: { object: "list", data: [], has_more: false },
+          currency: r.chargeCurrency, balance_transaction: { amount: r.charged, currency: r.chargeCurrency, source: r.source === undefined ? `ch_${r.id.slice(3)}` : r.source }, refunds: { object: "list", data: [], has_more: false },
         },
       })),
     });
@@ -47,7 +47,10 @@ async function main(): Promise<void> {
   for (const [label, bad] of [
     ["a paid amount the charge does not prove", { id: "in_lateBad000001", paid: 1000, charged: 5000, currency: "usd", chargeCurrency: "usd" }],
     ["a currency the charge does not prove", { id: "in_lateBad000002", paid: 5000, charged: 5000, currency: "usd", chargeCurrency: "eur" }],
-  ] as const) {
+    // What the payment settled as is read from its own charge's balance transaction alone (#4727, GPT-6.1 Terra on #6163).
+    ["a balance transaction of another charge", { id: "in_lateBad000003", paid: 5000, charged: 5000, currency: "usd", chargeCurrency: "usd", source: "ch_lateOther0001" }],
+    ["a balance transaction of no charge", { id: "in_lateBad000004", paid: 5000, charged: 5000, currency: "usd", chargeCurrency: "usd", source: null }],
+  ] as [string, Row][]) {
     for (const order of ["mismatched first", "mismatched last"]) {
       part(`${label}, ${order}`);
       rows = order === "mismatched first" ? [bad, good] : [good, bad];
@@ -61,6 +64,12 @@ async function main(): Promise<void> {
       is("the mismatched one is not put on the creator's list of refunds to make", outcome?.short, []);
     }
   }
+  part("Payments whose record does not read take no place from one that does");
+  rows = [1, 2, 3, 4].map((n) => ({ ...good, id: `in_lateOdd00000${n}`, source: null }));
+  rows.push(good);
+  posted.length = 0;
+  const outcome = await refundLatePayments("acct_lateMismatch", subscription, 100).catch(() => null);
+  is("four before it: it is given back, and the plan stays owed", [posted, outcome?.state, outcome?.short], [[{ intent: intentOf(good.id), amount: 5000 }], "owed", []]);
   done();
 }
 

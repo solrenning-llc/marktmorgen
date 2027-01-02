@@ -98,7 +98,7 @@ const LIVE = ["active", "trialing", "past_due", "unpaid", "paused"];
 /** The live statuses a letter may say "goes on and renews as usual" of; "unpaid" and "paused" do not. */
 const RENEWS = ["active", "trialing", "past_due"];
 const ENDED = ["canceled", "incomplete_expired"];
-const REFUND_ID = /^re_[A-Za-z0-9]{6,128}$/;
+const REFUND_ID = /^(re|pyr)_[A-Za-z0-9]{6,128}$/;
 const OBJECT_ID = /^[a-z]{2,4}_[A-Za-z0-9]{6,128}$/;
 
 /**
@@ -283,7 +283,8 @@ function refundPage(page: unknown, sid: string): { data: RefundRow[]; ids: strin
       if (!slot || !Object.hasOwn(slot, "value")) return null;
       const row: unknown = slot.value;
       const id = ownValue(row, "id"), metadata = ownValue(row, "metadata");
-      if (typeof id !== "string" || !REFUND_ID.test(id) || ids.has(id)) return null;
+      // Each row names itself a refund too: another object with the same fields proves no money given back.
+      if (ownValue(row, "object") !== "refund" || typeof id !== "string" || !REFUND_ID.test(id) || ids.has(id)) return null;
       ids.add(id);
       // Stripe permits null metadata/charge/status on unrelated refunds. Only ours can settle this plan.
       if (metadata === null) continue;

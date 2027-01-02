@@ -104,6 +104,15 @@ async function main() {
     is(`among the platform's refunds, status ${label}: unknown`, (await findPlanRefund(s.sid, NOW - 60, NOW + 60)).kind, "unknown");
   }
 
+  part("A row that does not name itself a refund: unknown, whatever its id (GPT-6.1 Terra on #6163)");
+  for (const id of ["re_listother1", "pyr_listother1"]) {
+    for (const object of ["payment", undefined]) {
+      const s = await shop();
+      refund(s.charge, s.sid, { id, object });
+      is(`${id}, its object ${object}`, [(await partsOutcome(s.sid, one(s.charge))).kind, (await findPlanRefund(s.sid, NOW - 60, NOW + 60)).kind], ["unknown", "unknown"]);
+    }
+  }
+
   part("A list or a row in another shape: unknown, never an empty list");
   const shapes: [string, (url: URL) => unknown][] = [
     ["no data", () => ({ object: "list", has_more: false })],

@@ -37,7 +37,7 @@ const realNow = Date.now;
 const clock = Math.floor(realNow() / 1000);
 Date.now = () => clock * 1000;
 
-type Charge = { id: string; object: "charge"; payment_intent: string; amount: number; amount_refunded: number; disputed: boolean; dispute?: { id: string; object: "dispute"; status: string; charge: string; amount?: number; currency?: string } | null; currency: string; balance_transaction: { amount: number; currency: string }; invoice: string };
+type Charge = { id: string; object: "charge"; payment_intent: string; amount: number; amount_refunded: number; disputed: boolean; dispute?: { id: string; object: "dispute"; status: string; charge: string; amount?: number; currency?: string } | null; currency: string; balance_transaction: { amount: number; currency: string; source: string }; invoice: string };
 type Invoice = { id: string; object: "invoice"; subscription: string; status: string; created: number; amount_paid: number; paid_out_of_band: boolean; charge: Charge };
 type Refund = { id: string; object: "refund"; payment_intent: string; amount: number; currency: string; status: string; metadata: Record<string, string> };
 
@@ -151,7 +151,7 @@ function plan(payments: number, ago: number, charged: number, over: Record<strin
       amount_paid: 5_000,
       currency: "usd",
       paid_out_of_band: false,
-      charge: { id: `ch_${tag}x${i}`, object: "charge" as const, payment_intent: intent, amount: 5_000, amount_refunded: 0, disputed: false, currency: "usd", balance_transaction: { amount: 5_000, currency: "usd" }, invoice: id },
+      charge: { id: `ch_${tag}x${i}`, object: "charge" as const, payment_intent: intent, amount: 5_000, amount_refunded: 0, disputed: false, currency: "usd", balance_transaction: { amount: 5_000, currency: "usd", source: `ch_${tag}x${i}` }, invoice: id },
     };
   });
   return { session, sub, end: addPeriods(anchor, "month", payments), invoices: invoices[sub] };

@@ -46,7 +46,7 @@ const videos = new Set<string>();
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input));
   // The other file store, which keeps nothing here (its dates: tests/first-store-delete.test.ts).
-  if (url.hostname.endsWith("r2.cloudflarestorage.com")) return new Response("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
+  if (url.hostname.endsWith(".r2.cloudflarestorage.com")) return new Response("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>");
   if (url.hostname !== "video.bunnycdn.com") return new Response("{}", { status: 404 });
   if (init?.method === "DELETE") {
     videos.delete(url.pathname.split("/").at(-1)!);

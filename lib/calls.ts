@@ -104,7 +104,7 @@ import { type BookingWords, bookingWords } from "@/lib/buyer-words/booking";
 import { applyShare, leastPaid, linesTotal, shareBps } from "@/lib/platform-share";
 import { codesMayTakeOff } from "@/lib/discount";
 import { createHash } from "node:crypto";
-import { type HostClaim, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, isClaimId, isHostId, newClaimId, readClaims } from "@/lib/host-claims";
+import { type HostClaim, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, isClaimId, isHostId, moveClaimId, movesOf, newClaimId, readClaims } from "@/lib/host-claims";
 import { chosenTeam, hostChoices, parseTeamSetup, teamBookable } from "@/lib/team-scheduling-rules";
 import {
   type TeamBusy,
@@ -542,6 +542,9 @@ export async function paidCall(store: Store, session: string): Promise<CallRow |
 
 export type PaidCall = Awaited<ReturnType<typeof paidCalls>>[number];
 
+/** The claim that a team booking was sold with: a late confirmation writes it again, at the time before a move. */
+const soldClaim = (paid: PaidCall[], session: string) => paid.find((c) => c.session === session)?.claim ?? "";
+
 /**
  * Everything that makes a seat or a time unavailable, the paid calls behind
  * it, and the times the creator's own calendars say they are busy.
@@ -592,11 +595,13 @@ async function readBusy(
   }
   // The claim on the owner is the diary's when it has one: a booking confirmed after its hold ran out made a new one.
   const ownBySession = new Map(local.filter((b) => b.session && b.own).map((b) => [b.session as string, b.own as string]));
+  // A team booking that moved has another claim at its new time, which its own entry names.
+  const teamBySession = new Map(local.filter((b) => b.field === b.session && b.claim).map((b) => [b.session as string, b.claim as string]));
   const busy: OwnBusy[] = [
     ...local.filter((b) => (!b.session || !fromStripe.has(b.session)) && !(b.session && refunded.has(b.session))),
     ...paid.map((c) => {
       const own = ownBySession.get(c.session) ?? c.own ?? "";
-      return { start: c.start, end: c.end, product: c.product, session: c.session, ...(c.claim ? { hosts: c.hosts, claim: c.claim } : {}), ...(own ? { own } : {}) };
+      return { start: c.start, end: c.end, product: c.product, session: c.session, ...(c.claim ? { hosts: c.hosts, claim: teamBySession.get(c.session) ?? c.claim } : {}), ...(own ? { own } : {}) };
     }),
   ];
   return { busy, paid, blocked: (await calendar).busy, sessions: await sessions };
@@ -709,15 +714,6 @@ function elsewhere(claims: HostClaim[], busy: OwnBusy[], group?: { callsId: stri
   const known = new Set(busy.flatMap((b) => [b.own, b.claim]).filter(Boolean));
   const ours = (c: HostClaim) => (group ? c.claim === ownGroupClaim(group.callsId, group.productId, c.start) : false);
   return claims.filter((c) => !known.has(c.claim) && !ours(c)).map((c) => ({ start: c.start, end: c.end }));
-}
-
-/**
- * The claim a weekly booking's move takes at its new time: one id for this booking and this time, so the same move
- * asked again finds the claim a first try kept and takes it as its own (Codex V's HIGH on #3490). Shaped as
- * newClaimId's ids are.
- */
-function moveClaimId(callsId: string, session: string, start: number): string {
-  return `k${createHash("sha256").update(`move|${callsId}|${session}|${start}`).digest("hex").slice(0, 24)}`;
 }
 
 /** The call whose own shared claims `elsewhere` leaves out: a group call of this store, else none. */
@@ -1629,13 +1625,13 @@ export async function slotsForMove(
   if (kept !== null) product = { ...product, call: { ...product.call, minutes: kept } };
   try {
     const now = Date.now();
-    const { busy, blocked, sessions } = await readBusy(store, now);
+    const { busy, paid, blocked, sessions } = await readBusy(store, now);
     // A team booking moves with the host it has: only their free times are offered. The
     // team as it was saved is used, so a plan that now allows fewer never takes a buyer's move away.
     const own = busy.find((b) => b.session === session && b.hosts && b.claim);
     const team = own ? await teamForMove(store, listed) : null;
     if (team && own && own.hosts && own.claim) {
-      const ctx = await teamContext(store, product, team, [...busy, ...sessions, ...blocked], now, { refresh: true, except: { session, claim: own.claim } });
+      const ctx = await teamContext(store, product, team, [...busy, ...sessions, ...blocked], now, { refresh: true, except: { session, claims: [own.claim, soldClaim(paid, session)] } });
       return { days: teamMoveDays(product.call, ctx, own.hosts, current, now), left: {}, sessions: [] };
     }
     // The owner's time other stores claimed is read by the move itself, inside the order (moveBooking), not on a visit.
@@ -1734,13 +1730,14 @@ export async function moveBooking(input: {
   }
   if (!lock) return { ok: false, reason: "taken" };
   let from: { start: number; end: number; moves: number };
+  // A team booking's claim at its new time, on the hosts that it keeps.
   let teamOwn: { hosts: string[]; claim: string } | null = null;
-  // A team booking whose call is no longer a team event: its hosts' old claim is let go after the move.
-  let letGo: { hosts: string[]; claim: string } | null = null;
+  // A team booking's claims at its other times, let go after the move, whether the call still has a team or not.
+  let letGo: { hosts: string[]; claims: string[] } | null = null;
   // An ordinary weekly booking's claim on the store owner at its new time, and its old one when that is let go after.
   let ownMoved: string | null = null;
   let ownLetGo: string | null = null;
-  /** Whether the new time's claim on the owner was made by this move (so a refused move gives it back). */
+  /** Whether the new time's claim was made by this move (so a refused move gives it back). */
   let ownFresh = false;
   try {
     // The call as saved now, read once the lock is ours (issue #3983): a move that read it before a change is refused.
@@ -1774,10 +1771,11 @@ export async function moveBooking(input: {
     if (start === from.start) return { ok: false, reason: "same" };
 
     let busy: OwnBusy[];
+    let paid: PaidCall[];
     let blocked: Busy[];
     let sessions: Busy[];
     try {
-      ({ busy, blocked, sessions } = await readBusy(store, now));
+      ({ busy, paid, blocked, sessions } = await readBusy(store, now));
     } catch {
       return { ok: false, reason: "error" };
     }
@@ -1786,16 +1784,24 @@ export async function moveBooking(input: {
     // refuses the move, nothing written; a reply in another shape throws and refuses it the same way.
     if (!(await keepLock(lock))) return { ok: false, reason: "error" };
     const own = busy.find((b) => b.session === session && b.hosts && b.claim);
-    if (own && own.hosts && own.claim && !team) letGo = { hosts: own.hosts, claim: own.claim };
+    const known = own?.claim ? [own.claim, soldClaim(paid, session)] : [];
+    if (own && own.hosts && own.claim && !team) {
+      const held = await readClaims(own.hosts).catch(() => null);
+      if (!held) return { ok: false, reason: "error" };
+      letGo = { hosts: own.hosts, claims: [...known, ...own.hosts.flatMap((id) => movesOf(held.get(id) ?? [], callsId, session))] };
+    }
     if (team && own && own.hosts && own.claim) {
-      // The booking keeps its hosts, and their claim moves to the new time in one step.
-      teamOwn = { hosts: own.hosts, claim: own.claim };
+      // The booking keeps its hosts, and the time that they have stays theirs until the move is written (#5990, #5999).
+      const claim = moveClaimId(callsId, session, start);
       try {
         // The hosts are checked at the length paid for (`at`), the length the booking is written at, never the call's
         // length now: a paid hour never runs past a host's working hours or into their next event.
-        const paid: CallListing = { ...product, call: at };
-        const ctx = await teamContext(store, paid, team, [...busy, ...sessions, ...blocked], now, { refresh: false, except: { session, claim: own.claim } });
-        if (!(await moveTeamClaim({ store, product: paid, ctx, hosts: own.hosts, claim: own.claim, start, end, now }))) return { ok: false, reason: "taken" };
+        const bought: CallListing = { ...product, call: at };
+        const ctx = await teamContext(store, bought, team, [...busy, ...sessions, ...blocked], now, { refresh: false, except: { session, claims: known } });
+        if (!(await moveTeamClaim({ store, product: bought, ctx, hosts: own.hosts, claim, start, end, until: now + HOLD_SECONDS * 1000 + CLAIM_MARGIN_MS, now }))) return { ok: false, reason: "taken" };
+        teamOwn = { hosts: own.hosts, claim };
+        ownFresh = recorded?.s !== start;
+        letGo = { hosts: own.hosts, claims: ctx.own.filter((c) => c !== claim) };
       } catch {
         return { ok: false, reason: "error" };
       }
@@ -1812,7 +1818,7 @@ export async function moveBooking(input: {
       // never as another store's time.
       const moveClaim = moveClaimId(callsId, session, start);
       // The claims that earlier tries of a one-seat booking's moves kept (an answer lost). They stay, and never refuse it.
-      const tried = new Set(claims.filter((c) => c.claim === moveClaimId(callsId, session, c.start)).map((c) => c.claim));
+      const tried = new Set(movesOf(claims, callsId, session));
       // The booking's own claim at its old time never refuses it (#6320). Whether it is its own, or the one that a group
       // call's seats share, is told by the claim's time, not the booking's: after a move whose answer was lost, the diary
       // names the claim of the time before it, which the other seats still need (#6102).
@@ -1835,13 +1841,21 @@ export async function moveBooking(input: {
 
     // A durable move must never outlive the destination's protection (Codex L HIGH on #3490). If promotion cannot be
     // proved, stop before publishing the move: the authoritative booking still points to its protected old time.
-    if (ownMoved) await confirmClaim([ownerOf(store)], ownMoved, start, end, `${callsId}:${product.id}`);
+    const taken = teamOwn ?? (ownMoved ? { hosts: [ownerOf(store)], claim: ownMoved } : null);
+    const giveBack = async () => {
+      if (taken && ownFresh) await releaseClaim(taken.hosts, taken.claim).catch(() => {});
+    };
+    if (taken)
+      await confirmClaim(taken.hosts, taken.claim, start, end, `${callsId}:${product.id}`).catch(async (error) => {
+        await giveBack();
+        throw error;
+      });
     try {
       await writeMove(session, { s: start, e: end, n: from.moves + 1 });
     } catch (error) {
       // Surely not written: the new time's own claim goes back (a group claim other seats hold stays), the old one stays.
       if (error instanceof MoveNotWritten) {
-        if (ownMoved && ownFresh) await releaseClaim([ownerOf(store)], ownMoved).catch(() => {});
+        await giveBack();
         throw error;
       }
       // Not known: the move may be written. Its destination is already permanent and its old time stays protected
@@ -1894,7 +1908,8 @@ export async function moveBooking(input: {
   }
 
   const moves = from.moves + 1;
-  if (letGo) await releaseClaim(letGo.hosts, letGo.claim).catch(() => {});
+  // Never the owner's claim at its new time: a try made while the call had a team left the same one on every host.
+  for (const claim of new Set(letGo?.claims)) await releaseClaim((letGo?.hosts ?? []).filter((id) => claim !== ownMoved || id !== ownerOf(store)), claim).catch(() => {});
   if (ownLetGo) await releaseClaim([ownerOf(store)], ownLetGo).catch(() => {});
   // Each on its own (Claude 7, 13 November 2026): a failure dropping the old time's reminders never skips planning the
   // new time's. An old reminder left in the queue is not sent: the reminder job sends only for the booking's start now.
@@ -2255,6 +2270,7 @@ export async function confirmBooking(input: {
     const now = entryOf(session, kept);
     start = now.start;
     end = now.e;
+    if (team) team = { ...team, ...teamOf(now) };
   }
   // Moved before it was done ("moved"): what a booking does besides its two emails, which the move's stand in for.
   if (stage === "sending" || stage === "moved") {

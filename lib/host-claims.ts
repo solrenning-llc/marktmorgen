@@ -16,11 +16,9 @@
  *
  * `until` is 0 for a paid booking and the moment a hold runs out otherwise;
  * a hold that ran out, and anything that ended two days ago, is dropped by
- * the script as it reads. A team booking's claim keeps its id for life, so
- * moving it is the same script with the same id at the new time (it never
- * conflicts with itself). A booking on the owner's own time takes another id
- * at its new time: one of its own when the call has one seat (moveClaimId,
- * lib/calls.ts), let go at the old time once the move is written, or the one
+ * the script as it reads. A booking that moves takes another id at its new
+ * time: one of its own when the call has one seat or a team (moveClaimId),
+ * let go at the old time once the move is written, or the one
  * that every seat of a group call at that time shares (ownGroupClaim), not
  * let go when one seat moves or is refunded: only one just made for a checkout
  * or a move that did not happen, or a hold that ran out. `own` is where a claim may name the others
@@ -143,9 +141,21 @@ export function isClaimId(value: unknown): value is string {
   return typeof value === "string" && CLAIM_ID.test(value);
 }
 
+/**
+ * The claim a weekly booking's move, a team's too, takes at its new time: one id for this booking and this time, so
+ * the same move asked again finds the claim a first try kept and takes it as its own (Codex V's HIGH on #3490).
+ * Shaped as newClaimId's ids are.
+ */
+export function moveClaimId(callsId: string, session: string, start: number): string {
+  return `k${createHash("sha256").update(`move|${callsId}|${session}|${start}`).digest("hex").slice(0, 24)}`;
+}
+
 export const claimsKey = (id: string) => `nl:host:claims:${id}`;
 
 export type HostClaim = { claim: string; start: number; end: number; until: number; ref: string };
+
+/** Which of a host's claims were taken by moves of this booking, at whatever time: its own, written or not. */
+export const movesOf = (claims: HostClaim[], callsId: string, session: string) => claims.filter((c) => c.claim === moveClaimId(callsId, session, c.start)).map((c) => c.claim);
 
 /** One stored claim, or null when it cannot be read. */
 export function parseClaim(claim: string, raw: unknown): HostClaim | null {

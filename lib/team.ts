@@ -379,6 +379,8 @@ export async function roleIn(store: Store, email: string): Promise<Role | null> 
  * that answers in an unknown shape throws; a store whose team answers in an
  * unknown shape, or whose record could not be found, is left out of the list
  * but kept in the index, since storeForId answers null for an unknown reply too.
+ * With `only` "first", the first of them by id and no other: what comes after
+ * it in the index is neither read nor dropped.
  */
 export async function memberStores(email: string, only?: "first"): Promise<{ store: Store; role: TeamRole }[]> {
   if (!isRedisConfigured()) return [];

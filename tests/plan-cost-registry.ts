@@ -2050,8 +2050,8 @@ export function walkRead(commands: number, bytes: number): number {
 // re-sends) and its lock under a value of its own, let go by compare-and-delete (HOST_LOCK_OWNER_COMMANDS):
 // 7 + 2 + 2 = 11 commands (lib/host-calendar.ts).
 export const TEAM_READING = (7 + HOST_READING_FENCE_COMMANDS + HOST_LOCK_OWNER_COMMANDS) * COMMAND + HOST_READING_FENCE_BYTES * DB_BYTE + 1 * MEMORY_SECOND + 0.05 * CPU_SECOND;
-/** What a move of a team call sends for each host besides taking the time: the new time kept for good, with answers lost, and the old one let go (lib/calls.ts moveBooking; #5990). */
-export const TEAM_MOVE_KEEP_COMMANDS_PER_HOST = CONFIRM_HOST_COMMANDS_MOST + 1;
+/** What a move of a team call sends for each host besides taking the time: the new time kept for good, with answers lost, the host's list read, and a claim at another time let go (lib/calls.ts moveBooking, releaseBooking; #5990). Each claim is made by one move, or by the sale, and let go once, so one a move covers them all. */
+export const TEAM_MOVE_KEEP_COMMANDS_PER_HOST = CONFIRM_HOST_COMMANDS_MOST + 2;
 /** The moves a store's buyers can ask for in a window, made or refused: each takes a reading of the times out of its requests first (app/api/store/book/move, payBookTimes; review of #6034). */
 export const TEAM_MOVES_ASKED = (tier: Tier): number => Math.floor((REQUESTS_PER_VISIT * VISITS_INCLUDED[tier] + EXTRA_REQUESTS[tier]) / BOOK_TIMES_BASE_UNITS);
 /** Commands a view of a team call's page costs: each host's claims, and one MGET of every host's calendar state and connection plus the round-robin counts (lib/team-booking.ts). */
@@ -2809,7 +2809,7 @@ export const COST_LINES: CostLine[] = [
       // Every page of every visit after the first a team call's page, each reading each host's claims, state and connection.
       const views = VISITS_INCLUDED[tier] * (PAGES_PER_VISIT - 1) * (limits.hosts * TEAM_COMMANDS_PER_HOST_VIEW + TEAM_COMMANDS_PER_VIEW) * COMMAND;
       // Every move that the store's requests can pay for a team call's, made or refused, each new time kept for its hosts
-      // with answers lost, and one time let go (#5990): what a move of a team call sends besides taking the time.
+      // with answers lost, their list read and one claim let go (#5990): what a move of a team call sends besides taking the time.
       const moves = TEAM_MOVES_ASKED(tier) * limits.hosts * TEAM_MOVE_KEEP_COMMANDS_PER_HOST * COMMAND;
       return readings + views + moves;
     },
@@ -2819,7 +2819,7 @@ export const COST_LINES: CostLine[] = [
       { file: "lib/team-booking.ts", names: ["prefetchHosts", "readClaims", "rrKey", "moveTeamClaim"] },
       { file: "lib/team.ts", names: ["MAX_TEAM"] },
     ],
-    basis: "Each host's calendar read at most once a sync interval all month (eleven commands: nine including EVAL plus the exact config GET before keeping a reading, and HOST_LOCK_OWNER_COMMANDS more for its lock taken under its own value and let go by compare-and-delete; HOST_READING_FENCE_BYTES for the extra config argument, script and envelope; and its wait for the calendar inside the page that asked); oversized raw config is unknown before refresh. Every later page of every visit reads each host's claims (one command each), every host's calendar state and connection in one command, and the team's round-robin counts. A booking moved takes its new time, on every host, in the one script that a hold does, inside its order's own work, and then keeps it for good and lets the old one go: TEAM_MOVE_KEEP_COMMANDS_PER_HOST commands a host at the most, for every move that the store's requests can pay for (TEAM_MOVES_ASKED), since one refused is no order's and can be asked for again.",
+    basis: "Each host's calendar read at most once a sync interval all month (eleven commands: nine including EVAL plus the exact config GET before keeping a reading, and HOST_LOCK_OWNER_COMMANDS more for its lock taken under its own value and let go by compare-and-delete; HOST_READING_FENCE_BYTES for the extra config argument, script and envelope; and its wait for the calendar inside the page that asked); oversized raw config is unknown before refresh. Every later page of every visit reads each host's claims (one command each), every host's calendar state and connection in one command, and the team's round-robin counts. A booking moved takes its new time, on every host, in the one script that a hold does, inside its order's own work, and then keeps it for good, reads the host's list and lets the booking's other times go, each claim once: TEAM_MOVE_KEEP_COMMANDS_PER_HOST commands a host, for every move that the store's requests can pay for (TEAM_MOVES_ASKED), since one refused is no order's and can be asked for again.",
   },
   {
     id: "own-call-host-claims",

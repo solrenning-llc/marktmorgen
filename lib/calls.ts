@@ -104,7 +104,7 @@ import { type BookingWords, bookingWords } from "@/lib/buyer-words/booking";
 import { applyShare, leastPaid, linesTotal, shareBps } from "@/lib/platform-share";
 import { codesMayTakeOff } from "@/lib/discount";
 import { createHash } from "node:crypto";
-import { type HostClaim, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, isClaimId, isHostId, moveClaimId, movesOf, newClaimId, readClaims } from "@/lib/host-claims";
+import { type HostClaim, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, isClaimId, isHostId, moveClaimId, movesOf, newClaimId, readClaims, releaseBooking } from "@/lib/host-claims";
 import { chosenTeam, hostChoices, parseTeamSetup, teamBookable } from "@/lib/team-scheduling-rules";
 import {
   type TeamBusy,
@@ -588,9 +588,9 @@ async function readBusy(
   if (gone.length && store.callsId) {
     await redisPipeline([["HDEL", busyKey(store.callsId), ...gone.map((b) => b.field)]]).catch(() => {});
     // A team booking refunded in full gives its hosts their time back too.
-    for (const b of gone) if (b.hosts && b.claim) await releaseClaim(b.hosts, b.claim).catch(() => {});
-    // An ordinary one-seat booking gives its store owner's time back on every store (a group call's shared claim stays: ownAlone).
     const callsId = store.callsId;
+    for (const b of gone) if (b.hosts && b.claim) await releaseBooking(b.hosts, callsId, b.session ?? "", [b.claim]).catch(() => {});
+    // An ordinary one-seat booking gives its store owner's time back on every store (a group call's shared claim stays: ownAlone).
     for (const b of gone) if (b.own && ownAlone(callsId, b)) await releaseClaim([ownerOf(store)], b.own).catch(() => {});
   }
   // The claim on the owner is the diary's when it has one: a booking confirmed after its hold ran out made a new one.
@@ -1732,8 +1732,6 @@ export async function moveBooking(input: {
   let from: { start: number; end: number; moves: number };
   // A team booking's claim at its new time, on the hosts that it keeps.
   let teamOwn: { hosts: string[]; claim: string } | null = null;
-  // A team booking's claims at its other times, let go after the move, whether the call still has a team or not.
-  let letGo: { hosts: string[]; claims: string[] } | null = null;
   // An ordinary weekly booking's claim on the store owner at its new time, and its old one when that is let go after.
   let ownMoved: string | null = null;
   let ownLetGo: string | null = null;
@@ -1785,11 +1783,6 @@ export async function moveBooking(input: {
     if (!(await keepLock(lock))) return { ok: false, reason: "error" };
     const own = busy.find((b) => b.session === session && b.hosts && b.claim);
     const known = own?.claim ? [own.claim, soldClaim(paid, session)] : [];
-    if (own && own.hosts && own.claim && !team) {
-      const held = await readClaims(own.hosts).catch(() => null);
-      if (!held) return { ok: false, reason: "error" };
-      letGo = { hosts: own.hosts, claims: [...known, ...own.hosts.flatMap((id) => movesOf(held.get(id) ?? [], callsId, session))] };
-    }
     if (team && own && own.hosts && own.claim) {
       // The booking keeps its hosts, and the time that they have stays theirs until the move is written (#5990, #5999).
       const claim = moveClaimId(callsId, session, start);
@@ -1801,7 +1794,6 @@ export async function moveBooking(input: {
         if (!(await moveTeamClaim({ store, product: bought, ctx, hosts: own.hosts, claim, start, end, until: now + HOLD_SECONDS * 1000 + CLAIM_MARGIN_MS, now }))) return { ok: false, reason: "taken" };
         teamOwn = { hosts: own.hosts, claim };
         ownFresh = recorded?.s !== start;
-        letGo = { hosts: own.hosts, claims: ctx.own.filter((c) => c !== claim) };
       } catch {
         return { ok: false, reason: "error" };
       }
@@ -1900,6 +1892,8 @@ export async function moveBooking(input: {
         console.error("moving a moved booking's confirmation mark on failed", error),
       );
     }
+    // A team booking's hosts let its other times go, whether the call still has a team or not.
+    if (own?.hosts && own.claim) await releaseBooking(own.hosts, callsId, session, known, taken).catch((error) => console.error("letting a moved team booking's old time go failed", error));
   } catch (error) {
     console.error("moving a booking failed", error);
     return { ok: false, reason: "error" };
@@ -1908,8 +1902,6 @@ export async function moveBooking(input: {
   }
 
   const moves = from.moves + 1;
-  // Never the owner's claim at its new time: a try made while the call had a team left the same one on every host.
-  for (const claim of new Set(letGo?.claims)) await releaseClaim((letGo?.hosts ?? []).filter((id) => claim !== ownMoved || id !== ownerOf(store)), claim).catch(() => {});
   if (ownLetGo) await releaseClaim([ownerOf(store)], ownLetGo).catch(() => {});
   // Each on its own (Claude 7, 13 November 2026): a failure dropping the old time's reminders never skips planning the
   // new time's. An old reminder left in the queue is not sent: the reminder job sends only for the booking's start now.

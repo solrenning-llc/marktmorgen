@@ -276,6 +276,20 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
   if (!confirmed) throw new UnknownReplyError("a paid booking's host claim");
 }
 
+/**
+ * Lets every claim of a booking go on its hosts: `claims`, those it is known by, and any that a move of its own took,
+ * written or not; all but `keep`, the one it has now, on the hosts that have it. Inside the order that moves it (the
+ * call's lock), or once it is refunded in full: a claim that another move of it is taking would go too.
+ */
+export async function releaseBooking(ids: string[], callsId: string, session: string, claims: string[], keep?: { hosts: string[]; claim: string } | null): Promise<void> {
+  const held = await readClaims(ids);
+  for (const id of ids) {
+    const list = held.get(id) ?? [];
+    const own = new Set([...claims, ...movesOf(list, callsId, session)]);
+    for (const { claim } of list) if (own.has(claim) && !(claim === keep?.claim && keep.hosts.includes(id))) await releaseClaim([id], claim);
+  }
+}
+
 /** Lets a claim go on every host it was taken for: a hold given back, or a booking refunded in full. */
 export async function releaseClaim(ids: string[], claim: string): Promise<void> {
   if (!ids.length || !isClaimId(claim) || !isRedisConfigured()) return;

@@ -204,7 +204,7 @@ async function main(): Promise<void> {
   asked.length = 0;
   await move(session, M, M + 2 * HOUR);
   is("what it asks of the hosts' lists: the time taken in one step, then for each host kept, and the old one let go", asked, ["claim", "keep", "keep", "let go", "let go"]);
-  is("which the cost registry counts, answers lost, for each host", TEAM_MOVE_KEEP_COMMANDS_PER_HOST, CONFIRM_HOST_COMMANDS_MOST + 1);
+  is("which the cost registry counts, answers lost, for each host", TEAM_MOVE_KEEP_COMMANDS_PER_HOST, CONFIRM_HOST_COMMANDS_MOST + 2);
   is("and for every move that the store's requests can pay for, refused or not: the most a window holds, eight each", (["pro", "scale"] as const).map((tier) => TEAM_MOVES_ASKED(tier)), (["pro", "scale"] as const).map((tier) => Math.floor(requestLimitFor({ ...store, tier }) / bookTimesUnits(1))));
   is("moved, and back to the time it was bought at", [await move(session, M, M), await times(M)], [[0, 2], [["0"], ["0"]]]);
 
@@ -340,6 +340,15 @@ async function main(): Promise<void> {
   sales.find((s) => s.id === session)!.refunded = true;
   await slotsForMove(store, call, session, M, HOUR);
   is("by a reading of the store's times", await times(M), [[], []]);
+  for (const [how, run] of [["by the job", () => refund(session)], ["by a reading", () => slotsForMove(store, call, session, M, HOUR)]] as [string, () => Promise<unknown>][]) {
+    session = await fresh(M);
+    fate.move = "never";
+    unread = true;
+    is(`${how}, control: a move that nobody knows to be written`, [await move(session, M, M + 2 * HOUR), await times(M)], ["error", [["0", "2"], ["0", "2"]]]);
+    sales.find((s) => s.id === session)!.refunded = true;
+    await run();
+    is(`${how}: the time of that move goes too`, await times(M), [[], []]);
+  }
   session = await fresh(M);
   await refund(session);
   is("control: one never moved", await times(M), [[], []]);

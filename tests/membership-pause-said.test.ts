@@ -100,6 +100,7 @@ async function main(): Promise<void> {
     ["another kind of pause", (applied) => ({ ...applied, pause_collection: { behavior: "keep_as_draft", resumes_at: addMonths(PERIOD_END, 1) } })],
     ["another subscription", (applied) => ({ ...applied, id: "sub_Other00000001" })],
     ["nothing that reads", () => []],
+    ["nothing", () => null],
   ];
   for (const [what, odd] of oddPauses) {
     const { store, token } = await world(fresh());

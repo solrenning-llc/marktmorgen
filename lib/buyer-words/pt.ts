@@ -212,7 +212,7 @@ export const pt: BuyerWords = {
     },
     "paypal-changed": {
       title: "O que estava a comprar acabou de mudar",
-      body: "O criador alterou-o enquanto estava no PayPal. Nada foi cobrado. Veja-o de novo antes de comprar.",
+      body: "O criador alterou-o enquanto estava no PayPal, por isso esta página não fez a cobrança. Se outro separador já a fez, o recibo está no seu e-mail. Veja o produto de novo antes de comprar.",
     },
     "paypal-confirming": {
       title: "Este pagamento PayPal está sendo confirmado",

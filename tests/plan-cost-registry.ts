@@ -1800,7 +1800,7 @@ export const NUMBERS_SUMMARY_RETRY_COMMANDS = NUMBERS_SUMMARY_RETRY.triesPerPeri
  * A try that is counted, and is not past the three, also reads the product and what it holds if it is a bundle
  * (bundleReadsPerTryAtMost: the product and a bundle's twenty, a GET each, and none for those that the store record
  * holds), so three times an order at most, however many returns come at once. One that finds it changed asks PayPal
- * nothing and sends one command more, in the place of the two (tests/paypal-bundle-changed.test.ts).
+ * nothing, and reads where the order stands in the place of the two that watch it (tests/paypal-bundle-changed.test.ts).
  */
 export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCaptureAsked: 2, commandsPerCaptureAsked: 4, capturesAskedPerOrderAtMost: 3, commandsPerRefusedReturnAtMost: 2, bundleReadsPerTryAtMost: 1 + MAX_BUNDLE_ITEMS } as const;
 /**

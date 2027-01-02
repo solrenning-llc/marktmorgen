@@ -803,7 +803,7 @@ export type Paid = {
 };
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
-  /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). "changed": what its bundle holds did, and nobody asked PayPal for the money (watchFirst). */
+  /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). "changed": what its bundle holds did, and this return did not ask PayPal (watchFirst). */
   | { ok: false; reason: "unknown" | "pending" | "declined" | "mismatch" | "error" | "confirming" | "changed" };
 
 /** Whether PayPal is still being waited on for an order this store opened. */
@@ -1102,7 +1102,7 @@ async function watchLater(order: string, opened: Opened): Promise<void> {
  * every return sends; the record's thirty days are in tests/store-data-registry.ts (nl:ppsell:o:), and the count's
  * (nl:ppsell:try:).
  */
-async function watchFirst(store: Store, order: string, opened: Opened): Promise<"added" | "there" | "gone" | "spent" | "changed" | "held"> {
+async function watchFirst(store: Store, order: string, opened: Opened): Promise<"added" | "there" | "gone" | "spent" | "changed"> {
   const until = keptUntil(opened);
   if (Math.floor(Date.now() / 1000) + CAPTURE_ROOM_SECONDS >= until) return "gone";
   const counted = repliesFor(
@@ -1116,12 +1116,7 @@ async function watchFirst(store: Store, order: string, opened: Opened): Promise<
     throw new UnknownReplyError("counting a PayPal order's capture tries");
   }
   if (counted[0] > CAPTURE_TRIES_PER_ORDER) return "spent";
-  if (await bundleChanged(store, opened)) {
-    // The first try, and still the only one: nobody asked PayPal, and a later try finds the change too. Otherwise another
-    // one may be taking the payment, and nothing is said of the money here.
-    const count = repliesFor(await redisPipeline([["GET", tryKey(order)]]), 1)?.[0];
-    return counted[0] === 1 && count === "1" ? "changed" : "held";
-  }
+  if (await bundleChanged(store, opened)) return "changed";
   const replies = repliesFor(
     await redisPipeline([
       ["ZADD", pendingKey(opened.s), String(Math.floor(Date.now() / 1000)), order],
@@ -1250,8 +1245,12 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     return unread(error, "watch");
   }
   if (watched === "gone") return { ok: false, reason: "unknown" };
-  if (watched === "changed") return { ok: false, reason: "changed" };
-  if (watched === "held") return standing(order, opened).catch((error) => unread(error, "standing"));
+  // PayPal is not asked. An earlier try, or another return at this moment, may have taken the payment: paid or waiting on
+  // PayPal is said as it is, and the notice for the rest says where a receipt would be, never that nothing was charged.
+  if (watched === "changed") {
+    const now = await standing(order, opened).catch((error) => unread(error, "standing"));
+    return !now.ok && now.reason === "unknown" ? { ok: false, reason: "changed" } : now;
+  }
   // Two returns at once can both read a count under the bound; the count this step took decides (the INCR), so PayPal
   // is never asked more than CAPTURE_TRIES_PER_ORDER times an order, as above, and a refused one wrote nothing past its
   // count. A refused return proves no capture is under watch: the one that took the last try may not have written the

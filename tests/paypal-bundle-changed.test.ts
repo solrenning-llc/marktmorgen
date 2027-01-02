@@ -121,8 +121,6 @@ async function main(): Promise<void> {
     return { said: where.searchParams.get("status") ?? where.pathname.split("/").pop(), asked: captures - before, given: raw === null ? "nothing" : (JSON.parse(String(raw)) as { items: string[] | null }).items };
   };
   const refused = { said: "paypal-changed", asked: 0, given: "nothing" };
-  /** A later return to an order nobody asked PayPal about: it does not know that, and says that nothing was handed over. */
-  const unsaid = { said: "paypal-error", asked: 0, given: "nothing" };
   const waiting = async () => (await redis.pipeline([["ZCARD", `nl:ppsell:pending:${statsId}`]]))[0];
 
   part("Control: the bundle as it was offered");
@@ -145,7 +143,7 @@ async function main(): Promise<void> {
     await hold(items === null ? null : [...items]);
     is(what, await back(order), refused);
     is(`${what}: nothing is left waiting on PayPal`, await waiting(), 0);
-    is(`${what}: a second return`, await back(order), unsaid);
+    is(`${what}: a second return`, await back(order), refused);
   }
   await hold([a, b, c]);
   order = await press(pack);
@@ -170,7 +168,7 @@ async function main(): Promise<void> {
   if (!(await setProductBundle(OWNER, alone, [a, b])).ok) throw new Error("not a bundle");
   is("an ordinary product that became a bundle (#6349)", await back(order, alone), refused);
 
-  part("Two returns at the same moment: nobody is told of no charge while another may charge");
+  part("Two returns at the same moment");
   const plain = redis.pipeline.bind(redis);
   /** Comes back, and does `first` right before this return sends its command that begins with `words`. */
   const meanwhile = async (what: string, words: string[], first: () => Promise<void>) => {
@@ -191,26 +189,27 @@ async function main(): Promise<void> {
   order = await press(pack);
   await hold([a, c]);
   let other: unknown;
-  is("this one finds the change, and the other, which read the bundle before it, takes the payment", await meanwhile(order, ["GET", "nl:ppsell:try:"], async () => {
+  is("this one finds the change, and the other, which read the bundle as it was offered, takes the payment", await meanwhile(order, ["ZSCORE", "nl:ppsell:pending:"], async () => {
     await hold([a, b]);
     other = await back(order);
   }), { said: "thanks", asked: 1, given: [a, b] });
   is("the other took the payment", other, { said: "thanks", asked: 1, given: [a, b] });
+  await hold([a, b]);
   order = await press(pack);
-  await hold([a, c]);
-  is("both find the change: the first does not know what the other does", await meanwhile(order, ["GET", "nl:ppsell:try:"], async () => {
+  is("this one read the bundle as it was offered, and takes the payment while the other finds the change", await meanwhile(order, ["ZADD", "nl:ppsell:pending:"], async () => {
+    await hold([a, c]);
     other = await back(order);
-  }), unsaid);
-  is("nor the other", [other, await waiting()], [unsaid, 0]);
-  for (const odd of [null, 1, "x", ""]) {
+  }), { said: "thanks", asked: 1, given: [a, b] });
+  is("the other is told that another tab may have", other, refused);
+  for (const wrong of [["x", null], [null, "x"], [null]]) {
     await hold([a, b]);
     order = await press(pack);
     await hold([a, c]);
     redis.pipeline = (async (commands: (string | number)[][]) => {
       const replies = await plain(commands);
-      return commands.length === 1 && commands[0][0] === "GET" && String(commands[0][1]).startsWith("nl:ppsell:try:") ? [odd] : replies;
+      return commands[0]?.[0] === "ZSCORE" ? wrong : replies;
     }) as typeof redis.pipeline;
-    is(`the count answers ${JSON.stringify(odd)}: nothing is said of the money`, await back(order), unsaid);
+    is(`where it stands answers ${JSON.stringify(wrong)}: PayPal is not asked either`, await back(order), refused);
     redis.pipeline = plain;
   }
 
@@ -239,7 +238,7 @@ async function main(): Promise<void> {
   is("PayPal says no", await back(order), { said: "paypal-declined", asked: 1, given: "nothing" });
   declines = false;
   await hold([a, c]);
-  is("approved again after the bundle changed: PayPal is not asked", await back(order), unsaid);
+  is("approved again after the bundle changed: PayPal is not asked", await back(order), refused);
   await hold([a, b]);
   order = await press(pack);
   lost = true;
@@ -250,6 +249,7 @@ async function main(): Promise<void> {
 
   part("The notice, and the record's weight");
   is("the notice is there in every language", (Object.keys(LANGUAGES) as LanguageCode[]).every((lang) => Boolean(wordsIn(lang).notices["paypal-changed"]?.title)), true);
+  is("and it does not say that nothing was charged, which one return cannot know", wordsIn("en").notices["paypal-changed"]?.body.includes("Nothing was charged"), false);
   const many: string[] = [];
   for (let i = 0; i < MAX_BUNDLE_ITEMS; i += 1) many.push(await product(`Part ${i + 1}`));
   await hold(many);

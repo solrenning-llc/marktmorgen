@@ -14,7 +14,8 @@ import test from "node:test";
 import { HandInChangedError, HandInErasedError, forgetTasksPerson, handIn, submissionOf, waitingWork } from "@/lib/assignment";
 import type { Task } from "@/lib/assignment-rules";
 import { passedQuizzes } from "@/lib/quiz";
-import { suppressCommand } from "@/lib/suppression";
+import { ERASURE_SECONDS } from "@/lib/erasure-rules";
+import { suppressCommand, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { ROOM } from "./data-room";
 
@@ -119,6 +120,25 @@ test("another student of the lesson hands in while one is erased", async () => {
   const done = await hand(REVIEWED, OTHER, "other@example.com");
   assert.equal(done.state, "waiting");
   assert.equal((await submissionOf(COURSE, LESSON, OTHER))?.text, "My work.");
+});
+
+test("a student deleted long ago who came back hands in like any other (#6016)", async () => {
+  for (const [ago, written] of [[ERASURE_SECONDS + 60, true], [ERASURE_SECONDS - 60, false]] as const) {
+    redis.clear();
+    await redis.pipeline([suppressCommand(LIST, EMAIL, Math.floor(Date.now() / 1000) - ago)]);
+    if (written) assert.equal((await hand(REVIEWED)).state, "waiting", `deleted ${ago / 60} minutes ago`);
+    else await assert.rejects(hand(REVIEWED), HandInErasedError, `deleted ${ago / 60} minutes ago`);
+    assert.equal((await submissionOf(COURSE, LESSON, WHO))?.text, written ? "My work." : undefined);
+  }
+});
+
+test("a print that does not read writes nothing", async () => {
+  for (const print of ["", "soon", "-5", "1e3"]) {
+    redis.clear();
+    redis.run(["HSET", suppressedKey(LIST), suppressionPrint(LIST, EMAIL), print]);
+    await assert.rejects(hand(REVIEWED), HandInErasedError, print);
+    await nothingKept(REVIEWED);
+  }
 });
 
 test("a reply of another shape to the write is unknown, never written or refused", async () => {

@@ -26,6 +26,7 @@ import { withLock } from "@/lib/redis-lock";
 import { signedOf } from "@/lib/redis-count";
 import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { type DataStore, giveData, needData } from "@/lib/store-data";
+import { ERASURE_SECONDS } from "@/lib/erasure-rules";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { ENTRY_BYTES, dataBytes } from "@/lib/store-data-rules";
 import { markLesson } from "@/lib/learn";
@@ -444,14 +445,19 @@ export class HandInClosedError extends Error {
  * The work written only over the one it was read as, and only while the student's erasure has not begun (KEYS: the
  * work, the lesson's files, the course's waiting list, its list of all work, the store's list of the deleted; ARGV: the
  * work as read or "" for none, the new work, the file's path or "", its bytes, "1" when a person reads it, when, the
- * lists' member, the student's print on that list). 1 when written; 0 when the work changed since; -1 when the print
- * is there: nothing written in either. So the file it replaced is answered, deleted and given back by one hand-in only,
+ * lists' member, the student's print on that list, for how many seconds a deletion may still be running). 1 when
+ * written; 0 when the work changed since; -1 when they were deleted that recently, or -2 when the print is not whole
+ * seconds: nothing written in any. An older deletion stops nobody (#6016): the print stays for good. So the file it replaced is answered, deleted and given back by one hand-in only,
  * and a hand-in never writes an erased student's work back (#4271). The erasure puts the print first, before any
  * eraser runs (lib/person-erasure.ts): a write that lands before the print is deleted by forgetTasksPerson after it,
  * and one that lands after it is refused here, whenever the hand-in read and whatever it read.
  */
-export const HAND_IN_WRITE_IF = `-- marktmorgen:hand-in-write-if:v2
-if redis.call('HEXISTS', KEYS[5], ARGV[8]) == 1 then return -1 end
+export const HAND_IN_WRITE_IF = `-- marktmorgen:hand-in-write-if:v3
+local gone = redis.call('HGET', KEYS[5], ARGV[8])
+if gone then
+  if not string.match(gone, '^%d+$') then return -2 end
+  if tonumber(gone) >= tonumber(redis.call('TIME')[1]) - tonumber(ARGV[9]) then return -1 end
+end
 local now = redis.call('GET', KEYS[1]) or ''
 if now ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[1], ARGV[2])
@@ -530,12 +536,13 @@ export async function handIn(input: {
         at,
         member,
         suppressionPrint(input.erasure.listId, input.erasure.email),
+        ERASURE_SECONDS,
       ],
     ]),
     1,
   )?.[0];
   if (wrote === 0) throw new HandInChangedError();
-  if (wrote === -1) {
+  if (wrote === -1 || wrote === -2) {
     // Nothing written: what this hand-in took from the room comes back.
     if (grown > 0) await giveData(input.data, [{ slot: TASKS_SLOT(courseId), bytes: grown }]);
     throw new HandInErasedError();

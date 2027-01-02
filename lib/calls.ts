@@ -104,7 +104,7 @@ import { type BookingWords, bookingWords } from "@/lib/buyer-words/booking";
 import { applyShare, leastPaid, linesTotal, shareBps } from "@/lib/platform-share";
 import { codesMayTakeOff } from "@/lib/discount";
 import { createHash } from "node:crypto";
-import { type HostClaim, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, isClaimId, isHostId, moveClaimId, movesOf, newClaimId, readClaims } from "@/lib/host-claims";
+import { type HostClaim, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, isClaimId, isHostId, newClaimId, readClaims } from "@/lib/host-claims";
 import { chosenTeam, hostChoices, parseTeamSetup, teamBookable } from "@/lib/team-scheduling-rules";
 import {
   type TeamBusy,
@@ -711,6 +711,15 @@ function elsewhere(claims: HostClaim[], busy: OwnBusy[], group?: { callsId: stri
   return claims.filter((c) => !known.has(c.claim) && !ours(c)).map((c) => ({ start: c.start, end: c.end }));
 }
 
+/**
+ * The claim a weekly booking's move takes at its new time: one id for this booking and this time, so the same move
+ * asked again finds the claim a first try kept and takes it as its own (Codex V's HIGH on #3490). Shaped as
+ * newClaimId's ids are.
+ */
+function moveClaimId(callsId: string, session: string, start: number): string {
+  return `k${createHash("sha256").update(`move|${callsId}|${session}|${start}`).digest("hex").slice(0, 24)}`;
+}
+
 /** The call whose own shared claims `elsewhere` leaves out: a group call of this store, else none. */
 function groupOf(store: Store, product: { id: string; call: CallSetup }): { callsId: string; productId: string } | null {
   return store.callsId && product.call.seats > 1 ? { callsId: store.callsId, productId: product.id } : null;
@@ -719,7 +728,8 @@ function groupOf(store: Store, product: { id: string; call: CallSetup }): { call
 /**
  * Takes the store owner's time for an ordinary weekly booking, or says why
  * not, under the store's lock. `keep` is the claim that a one-seat booking's
- * move takes at its new time, and `own` those it has at its other times. A group call's shared claim already kept for good is left as it is
+ * move takes at its new time, and `own` the one it has at its old time, which
+ * never refuses it. A group call's shared claim already kept for good is left as it is
  * (a hold never shortens a paid seat's); one still held is held on for this
  * seat as well. `fresh` says the claim did not exist before, so a checkout
  * that never opens may let it go.
@@ -1727,9 +1737,9 @@ export async function moveBooking(input: {
   let teamOwn: { hosts: string[]; claim: string } | null = null;
   // A team booking whose call is no longer a team event: its hosts' old claim is let go after the move.
   let letGo: { hosts: string[]; claim: string } | null = null;
-  // An ordinary weekly booking's claim on the store owner at its new time, and those at its other times, let go after.
+  // An ordinary weekly booking's claim on the store owner at its new time, and its old one when that is let go after.
   let ownMoved: string | null = null;
-  let ownLetGo: string[] = [];
+  let ownLetGo: string | null = null;
   /** Whether the new time's claim on the owner was made by this move (so a refused move gives it back). */
   let ownFresh = false;
   try {
@@ -1801,37 +1811,34 @@ export async function moveBooking(input: {
       // not known kept that claim for good (Codex V's HIGH on #3490), and the same move asked again takes it as its own,
       // never as another store's time.
       const moveClaim = moveClaimId(callsId, session, start);
-      // What this booking has on the owner, at whatever time, never refuses it: the claim it is known by, unless it is
-      // the one that a group call's seats share, and any that a move of its own took, written or not.
+      // The booking's own claim at its old time never refuses it (#6320). Whether it is its own, or the one that a group
+      // call's seats share, is told by the claim's time, not the booking's: after a move whose answer was lost, the diary
+      // names the claim of the time before it, which the other seats still need (#6102).
       const mine = busy.find((b) => b.session === session && b.own);
-      // Whether other seats share it is told by the claim's own time, not the booking's: a move whose answer was lost
-      // leaves the diary with the claim of the time before it, which the group's other seats still need (#6102).
-      const ownAt = claims.find((c) => c.claim === mine?.own)?.start ?? mine?.start ?? 0;
-      const known = [...new Set([...(mine && ownAlone(callsId, { ...mine, start: ownAt }) ? [mine.own as string] : []), ...movesOf(claims, callsId, session)])];
-      const others = against(product, busy.filter((b) => b.session !== session), sessions, [...blocked, ...elsewhere(claims.filter((c) => !known.includes(c.claim)), busy, groupOf(store, product))], ownerOf(store));
+      const kept = claims.find((c) => c.claim === mine?.own);
+      const alone = mine && kept && ownAlone(callsId, { ...mine, start: kept.start }) ? kept.claim : null;
+      const others = against(product, busy.filter((b) => b.session !== session), sessions, [...blocked, ...elsewhere(claims.filter((c) => c.claim !== moveClaim), busy, groupOf(store, product))], ownerOf(store));
       if (!isBookable(at, now, others, start, product.id)) return { ok: false, reason: "taken" };
       if (at.kind === "weekly") {
         // The new time is claimed as a hold is, under a claim of its own (a group seat joins the claim of its new time),
         // kept for good before the move can be written, and the old one let go only after it is written. A move proved
         // not written gives its fresh destination claim back; an unknown move keeps both times protected (#3490).
-        const taken = await claimOwner(store, { id: product.id, call: at }, start, end, now + HOLD_SECONDS * 1000 + CLAIM_MARGIN_MS, claims, now, moveClaim, known);
+        const taken = await claimOwner(store, { id: product.id, call: at }, start, end, now + HOLD_SECONDS * 1000 + CLAIM_MARGIN_MS, claims, now, moveClaim, alone ? [alone] : undefined);
         if (!taken.ok) return { ok: false, reason: taken.reason };
         ownMoved = taken.claim;
         ownFresh = taken.fresh;
-        ownLetGo = known.filter((claim) => claim !== taken.claim);
+        if (alone && alone !== taken.claim) ownLetGo = alone;
       }
     }
 
     // A durable move must never outlive the destination's protection (Codex L HIGH on #3490). If promotion cannot be
     // proved, stop before publishing the move: the authoritative booking still points to its protected old time.
-    let asked = false;
+    if (ownMoved) await confirmClaim([ownerOf(store)], ownMoved, start, end, `${callsId}:${product.id}`);
     try {
-      if (ownMoved) await confirmClaim([ownerOf(store)], ownMoved, start, end, `${callsId}:${product.id}`);
-      asked = true;
       await writeMove(session, { s: start, e: end, n: from.moves + 1 });
     } catch (error) {
       // Surely not written: the new time's own claim goes back (a group claim other seats hold stays), the old one stays.
-      if (!asked || error instanceof MoveNotWritten) {
+      if (error instanceof MoveNotWritten) {
         if (ownMoved && ownFresh) await releaseClaim([ownerOf(store)], ownMoved).catch(() => {});
         throw error;
       }
@@ -1869,8 +1876,6 @@ export async function moveBooking(input: {
       ["HSET", busyKey(callsId), session, JSON.stringify(entry)],
       ["SET", confirmedKey(session), "moved", "NX", "EX", CONFIRMED_SECONDS],
     ]);
-    // Before the lock is dropped: a move of the same booking right after this one may take one of these times again.
-    if (ownLetGo.length) await releaseClaim([ownerOf(store)], ...ownLetGo).catch(() => {});
     // A confirmation already begun: one that stopped before its emails is left owed without them, and one whose
     // emails were (partly) sent is done, the move's emails standing in for the rest. Done stays done. The move is
     // written by now, so a mark that cannot be moved on is logged, not a failed move.
@@ -1888,6 +1893,7 @@ export async function moveBooking(input: {
 
   const moves = from.moves + 1;
   if (letGo) await releaseClaim(letGo.hosts, letGo.claim).catch(() => {});
+  if (ownLetGo) await releaseClaim([ownerOf(store)], ownLetGo).catch(() => {});
   // Each on its own (Claude 7, 13 November 2026): a failure dropping the old time's reminders never skips planning the
   // new time's. An old reminder left in the queue is not sent: the reminder job sends only for the booking's start now.
   await unplanReminders(callsId, store.handle, session, from.start).catch((error) => console.error("dropping a moved booking's old reminders failed", error));

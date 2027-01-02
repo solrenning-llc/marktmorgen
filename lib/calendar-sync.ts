@@ -753,6 +753,12 @@ export type BookedCall = {
 };
 
 /**
+ * The second before which a deletion is surely older than this call, or 0 for none. A deletion's second is Redis's and
+ * a checkout's is Stripe's, so a minute is left between the two clocks.
+ */
+const sureOpened = (call: BookedCall) => Math.max(0, (call.opened ?? 0) - 60);
+
+/**
  * The booked calls with every buyer who deleted their details from the store
  * (their print in nl:erased, lib/suppression.ts) left unnamed: Stripe keeps
  * the booking, so the feed would name them again (review of #2111). A call
@@ -763,7 +769,7 @@ export async function withoutErasedBookers(store: Pick<Store, "listId">, calls: 
   const emails = [...new Set(calls.map((c) => c.email).filter((e): e is string => Boolean(e)))];
   if (!emails.length) return calls;
   const gone = await deletedTimes(store.listId, emails);
-  const since = (c: BookedCall, print: string | number) => /^\d{1,15}$/.test(String(print)) && Number(print) < (c.opened ?? 0);
+  const since = (c: BookedCall, print: string | number) => /^\d{1,15}$/.test(String(print)) && Number(print) < sureOpened(c);
   return gone.size ? calls.map((c) => (c.email && gone.has(c.email) && !since(c, gone.get(c.email)!) ? { ...c, email: null, name: null, erased: true } : c)) : calls;
 }
 
@@ -953,11 +959,12 @@ async function giveCounted(key: string, seconds: number): Promise<void> {
  * The copy written only while the store's calendar settings exist (KEYS[1];
  * else 0) and nobody it names was deleted from the store (their prints,
  * ARGV[3..], in KEYS[3], nl:erased; one found: the copy goes, 2), in one step
- * (after the prints, as many seconds: a print older than its own is of a deletion before the call named, #6018)
  * with the write: SET with its expiry (KEYS[2]; 1). A person's erasure writes
  * their print and then deletes the copy, so a file made before it and kept
  * after it would name them again (review of #2111). lib/redis-memory.ts runs
- * it the same way. Billed 1 + EXISTS + HMGET + SET or DEL (lib/read-ceilings.ts).
+ * it the same way. After the prints come as many seconds (sureOpened): a
+ * print older than its own is of a deletion before the call was booked, and
+ * does not count as found (#6018). Billed 1 + EXISTS + HMGET + SET or DEL (lib/read-ceilings.ts).
  */
 export const KEEP_COPY = `-- marktmorgen:calendar-copy:v3
 if redis.call("EXISTS", KEYS[1]) == 0 then return 0 end
@@ -983,14 +990,14 @@ export type MadeFeed = {
   ics: string;
   listId: string | null;
   named: string[];
-  /** When the first named call of each of them was opened (seconds): a deletion before it does not leave them out. */
+  /** The second of the first named call of each of them (sureOpened): a deletion before it does not leave them out. */
   opened?: Map<string, number>;
 };
 
 /** Who a feed of these calls may name, for the check where its copy is kept. */
 export function namedIn(calls: BookedCall[]): Pick<MadeFeed, "named" | "opened"> {
   const opened = new Map<string, number>();
-  for (const c of calls) if (c.email) opened.set(c.email, Math.min(c.opened ?? 0, opened.get(c.email) ?? Infinity));
+  for (const c of calls) if (c.email) opened.set(c.email, Math.min(sureOpened(c), opened.get(c.email) ?? Infinity));
   return { named: [...opened.keys()], opened };
 }
 

@@ -53,11 +53,11 @@ async function main(): Promise<void> {
 
   part("Deleted, and booked again later");
   await deleted(DELETED);
-  is("the later call names its buyer, and the copy is kept", await feed([ana(DELETED + 1), ben]), [200, [ANA, BEN], 1]);
-  is("the call from before the deletion stays unnamed beside it", await feed([ana(DELETED - DAY), ana(DELETED + 1)]), [200, [NOBODY, ANA], 1]);
+  is("the later call names its buyer, and the copy is kept", await feed([ana(DELETED + 61), ben]), [200, [ANA, BEN], 1]);
+  is("the call from before the deletion stays unnamed beside it", await feed([ana(DELETED - DAY), ana(DELETED + 61)]), [200, [NOBODY, ANA], 1]);
 
   part("Nobody is named on a doubt");
-  is("booked in the second of the deletion", await feed([ana(DELETED)]), [200, [NOBODY], 1]);
+  for (const after of [0, 1, 60]) is(`booked ${after} seconds after the deletion, by two clocks`, await feed([ana(DELETED + after)]), [200, [NOBODY], 1]);
   is("booked before it", await feed([ana(DELETED - 1)]), [200, [NOBODY], 1]);
   is("no second of the booking", await feed([ana(undefined)]), [200, [NOBODY], 1]);
   for (const at of ["soon", "", "1.5"]) {
@@ -65,11 +65,17 @@ async function main(): Promise<void> {
     is(`a deletion whose second does not read: ${JSON.stringify(at)}`, await feed([ana(NOW)]), [200, [NOBODY], 1]);
   }
 
+  part("Each person's own deletion");
+  await deleted(NOW - DAY / 2);
+  is("one deleted after the other's booking, and before their own", await feed([ben, ana(NOW)]), [200, [BEN, ANA], 1]);
+
   part("Deleted again while the file is made");
   await deleted(DELETED);
-  is("nothing is answered and no copy kept", await feed([ana(DELETED + 1), ben], () => deleted(NOW)), [503, [], 0]);
+  is("nothing is answered and no copy kept", await feed([ana(DELETED + 61), ben], () => deleted(NOW)), [503, [], 0]);
   await deleted(DELETED);
-  is("nor with one call from before and one after it", await feed([ana(DELETED + 1), ana(NOW + 5)], () => deleted(NOW)), [503, [], 0]);
+  is("nor for a deletion in the last second that could be older", await feed([ana(NOW - DAY)], () => deleted(NOW - DAY - 60)), [503, [], 0]);
+  await deleted(DELETED);
+  is("nor with one call from before and one after it", await feed([ana(DELETED + 61), ana(NOW + 5)], () => deleted(NOW)), [503, [], 0]);
   await real([["DEL", suppressedKey(listId)]]);
   is("nor for a first deletion", await feed([ana(NOW - DAY), ben], () => deleted(NOW)), [503, [], 0]);
   done();

@@ -2607,7 +2607,7 @@ export class MemoryRedis {
           return 1;
         }
         // lib/calendar-sync.ts, KEEP_COPY: the feed's copy written only while the store's calendar settings exist, and
-        // only when nobody it names was deleted from the store (their prints in KEYS[3]); one was: the copy goes, 2.
+        // only when nobody it names was deleted from the store since they booked (their prints in KEYS[3]); one was: the copy goes, 2.
         if (key.startsWith("-- marktmorgen:calendar-copy:v3\n") && args[0] === "3" && args.length >= 6) {
           const [, settings, copy, erased, value, seconds, ...rest] = args;
           const prints = rest.slice(0, rest.length / 2);

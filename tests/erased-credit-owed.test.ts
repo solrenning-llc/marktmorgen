@@ -68,7 +68,7 @@ async function main(): Promise<void> {
   affiliateReadBroken(stats);
   const result = await handOverPayPal(store, paid).catch(() => "threw");
   heal();
-  is("the order is handed over as for a deleted buyer, nothing of them written", result, true);
+  is("the order is handed over as for a deleted buyer", result, true);
   is("the credit that failed is kept owed, not dropped with the order", await owed(), true);
   await sweepPayPal(store, Date.now() + 10_000);
   is("once the read heals, the sweep credits the affiliate's referral for the sale paid", typeof (await hget(`nl:aff:${stats}:sales`, `paypal:${order}`)), "string");

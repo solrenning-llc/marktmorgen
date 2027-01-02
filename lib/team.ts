@@ -932,11 +932,16 @@ export async function spendInvite(token: string): Promise<JoinResult> {
     await saveTeam(store.sid, {
       members: already ? team.members : [...team.members, member],
       invites: team.invites.filter((i) => i.id !== invite.id),
+    }).catch(async (error) => {
+      // It may have been saved and its answer lost: the team says (#6283).
+      if (!(await readTeam(store.sid)).members.some((m) => m.email === email)) throw error;
     });
     return { ok: true, member };
   });
   if (!joined.ok) return joined;
-  await redisPipeline([["SADD", indexKey(email), store.sid]]);
+  // Without this their studio does not show the store, and the link is spent: tried once more when it is not confirmed.
+  const list = () => redisPipeline([["SADD", indexKey(email), store.sid]]);
+  await list().catch(list);
   return { ok: true, store, member: joined.member };
 }
 

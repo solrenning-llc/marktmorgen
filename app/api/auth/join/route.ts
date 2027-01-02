@@ -110,7 +110,7 @@ export async function POST(request: NextRequest) {
     sessionId = await openSession(member.email);
   } catch {
     console.error("logging in after an invitation failed");
-    return away("/signin?status=invite-error");
+    return away("/signin?status=invite-joined");
   }
 
   const response = away(studioPath(store, "team=joined"));

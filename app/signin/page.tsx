@@ -124,7 +124,7 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
   },
   "invite-error": {
     title: "Joining did not finish",
-    body: "Nothing was changed. Open the invitation again in a moment.",
+    body: "We could not confirm that you joined. Log in below to see if the store is in your studio. If it is not, open the invitation again. If it no longer works, ask the store's owner for a new one.",
   },
   reauth: {
     title: "Log in again to add a passkey",
@@ -140,7 +140,7 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
   },
   "invite-joined": {
     title: "You joined the team",
-    body: "Your address already has an account here, so the invitation did not log you in. Log in below with a link sent to that address, or with a passkey, and the store is in your studio.",
+    body: "The invitation did not log you in. Log in below with a link sent to the address that it was for, or with a passkey, and the store is in your studio.",
   },
   "google-expired": {
     title: "That login with Google did not finish",

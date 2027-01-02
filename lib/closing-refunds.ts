@@ -203,8 +203,11 @@ const DISPUTE_STATUSES: ReadonlySet<unknown> = new Set(["warning_needs_response"
  * counted failed and tried again, never refunded on another payment and never settled as owed nothing. So is a row whose
  * status is not one this code knows (missing, null, not a string, or a value Stripe does not document: Codex G's residual
  * finding on #3120): only "paid" decides paid, and only KNOWN_UNPAID decides not paid.
+ *
+ * `shares` is what each payment paid toward this invoice (#4451; `amount_paid`,
+ * https://docs.stripe.com/api/invoice-payment/object), where the list says it: one payment can pay two invoices.
  */
-async function intentsOf(account: string, invoice: string, count: () => void): Promise<{ intents: string[]; whole: boolean }> {
+async function intentsOf(account: string, invoice: string, count: () => void): Promise<{ intents: string[]; whole: boolean; shares: Map<string, number | null> }> {
   count();
   const read = await onAccount("GET", account, `/invoices/${encodeURIComponent(invoice)}`);
   if (!isOwnReply(read, invoice)) throw new Error("Stripe answered for another invoice");
@@ -224,6 +227,7 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
   let unknownStatus = false;
   // Every paid payment of the invoice (#4411): one paid in two charges is given back over both, so all are needed.
   const paid: string[] = [];
+  const shares = new Map<string, number | null>();
   for (const item of rows) {
     const row = objectOf(item);
     if (!row || idOf(row.invoice) !== invoice) throw new Error("a payment listed is not this invoice's");
@@ -234,6 +238,11 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
     const id = idOf(objectOf(row.payment)?.payment_intent);
     if (typeof id === "string" && INTENT_ID.test(id)) {
       if (!paid.includes(id)) paid.push(id);
+      // One row of it that does not say its part, and the whole payment counts, never the parts that are said alone.
+      const part = (row.amount_paid ?? null) as number | null;
+      if (part !== null && (!Number.isSafeInteger(part) || part < 0)) throw new Error("what a payment paid toward this invoice did not read");
+      const before = shares.has(id) ? shares.get(id)! : 0;
+      shares.set(id, part === null || before === null ? null : before + part);
       continue;
     }
     unread = true;
@@ -252,7 +261,7 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
   if (paid.length && (unread || unknownStatus || objectOf(listed)?.has_more !== false)) throw new Error("a paid payment of this invoice, or a page of its payments, did not read; nothing is given back until it does");
   if (paid.length) {
     if (named && !paid.includes(named)) throw new Error("the payment the invoice names is not among the paid payments it lists");
-    return { intents: paid, whole };
+    return { intents: paid, whole, shares };
   }
   if (unread) throw new Error("an invoice's paid payment did not read as a payment intent");
   if (unknownStatus) throw new Error("an invoice's payment has a status that does not read as paid or not paid");
@@ -260,11 +269,11 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
   if (!whole) throw new Error("an invoice's payments could not be read whole");
   // An exact, empty list beside the payment the invoice names: an invoice from before it listed its payments, paid by
   // that one payment (Codex X5's fallback on #4428). A list holding rows none of which is paid stays "none paid".
-  if (named && rows.length === 0) return { intents: [named], whole: true };
+  if (named && rows.length === 0) return { intents: [named], whole: true, shares };
   // Rows listed, none of them paid, beside a payment the invoice names as its own: the two do not agree, so nothing is
   // taken as either.
   if (named) throw new Error("the invoice names a payment that its list of payments does not hold as paid");
-  return { intents: [], whole };
+  return { intents: [], whole, shares };
 }
 
 /** Stripe's currency codes: three lowercase letters (https://docs.stripe.com/currencies). */
@@ -408,7 +417,7 @@ export async function giveBackUnused(
 
     /**
      * One member's unused part given back over every paid charge of an invoice paid in more than one (#4411), in the
-     * order Stripe lists them, each within what its charge can still give back.
+     * order Stripe lists them unless one also paid another invoice (below), each within what its charge can still give.
      *
      * Every charge, its refunds and its disputes are read again before each refund (Codex G on #4428): a refund made
      * elsewhere on any of them between two of ours is taken off what is owed, never added to it on old figures. What
@@ -418,11 +427,16 @@ export async function giveBackUnused(
      * idempotency key, moved on by every failure Stripe's list confirms on that charge under this invoice (Codex X8,
      * #4480; Claude 1 on #4428), so a retry is never Stripe replaying an earlier answer. Any answer that does not read
      * throws, and the member is tried again.
+     *
+     * A charge that also paid another invoice (#4451) is asked for no more than its part of this one while the charges'
+     * parts can give all that is owed, looked at anew before each refund. When they cannot, each may give what it still
+     * holds, as before.
      */
     const giveSplit = async (
       row: UnusedRow,
       intents: string[],
       whole: boolean,
+      shares: Map<string, number | null>,
       ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
     ) => {
       type Read = { intent: string; charge: Record<string, unknown>; refunded: number; away: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
@@ -455,9 +469,15 @@ export async function giveBackUnused(
         const gone = charges.reduce((sum, c) => sum + c.refunded + c.away, 0);
         left = Math.min(stillToGive(row.unused, gone), Math.max(0, (row.paid.tot ?? row.paid.amt) - gone));
         // One refund of ours per charge under this invoice, and none on a disputed charge (Stripe refuses it).
-        const next = left > 0 && round < intents.length ? charges.find((c) => !c.prior && c.charge.disputed !== true && (c.charge.amount as number) - c.refunded > 0) : undefined;
+        const held = (c: Read) => (c.prior || c.charge.disputed === true ? 0 : (c.charge.amount as number) - c.refunded);
+        const partOf = (c: Read) => Math.max(0, Math.min(held(c), (shares.get(c.intent) ?? Infinity) - c.refunded));
+        // Only where the one it falls to holds more than its part: the first whose part is enough gives it all, or each its own.
+        const first = charges.find((c) => held(c) > 0);
+        const past = first !== undefined && held(first) > partOf(first) && charges.reduce((sum, c) => sum + partOf(c), 0) >= left;
+        const gives = past ? partOf : held;
+        const next = left > 0 && round < intents.length ? (past ? charges.find((c) => partOf(c) >= left) ?? charges.find((c) => partOf(c) > 0) : first) : undefined;
         if (!next) break;
-        const give = Math.min(left, (next.charge.amount as number) - next.refunded);
+        const give = Math.min(left, gives(next));
         const cost = settledCost(give, next.charge);
         if ((funds.get(cost.cur) ?? 0) < cost.amount) {
           await ops.short(left);
@@ -506,7 +526,7 @@ export async function giveBackUnused(
         if (state === "pending") pending = true;
         // Nothing more to give, or no other charge to give it through: settled on what was just made, without reading
         // everything once more.
-        if (give >= left || !charges.some((c) => c !== next && !c.prior && c.charge.disputed !== true && (c.charge.amount as number) - c.refunded > 0)) {
+        if (give >= left || !charges.some((c) => c !== next && gives(c) > 0)) {
           given += give;
           left -= give;
           break;
@@ -615,7 +635,7 @@ export async function giveBackUnused(
         continue;
       }
       try {
-        const { intents, whole } = proven ? { intents: [proven], whole: true } : await intentsOf(account, row.paid.inv, count);
+        const { intents, whole, shares } = proven ? { intents: [proven], whole: true, shares: new Map<string, number | null>() } : await intentsOf(account, row.paid.inv, count);
         if (!intents.length) {
           await settle("none");
           out.none += 1;
@@ -631,7 +651,7 @@ export async function giveBackUnused(
             await notMade();
             continue;
           }
-          await giveSplit(row, intents, whole, { settle, short, count, final: options.final === true });
+          await giveSplit(row, intents, whole, shares, { settle, short, count, final: options.final === true });
           continue;
         }
         const intent = intents[0];

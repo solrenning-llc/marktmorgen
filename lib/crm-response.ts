@@ -28,7 +28,7 @@ function currentDeal(raw: unknown): CrmCurrentDeal | null {
  * from it never helps (independent review of #2287, LOW 1).
  */
 export function crmRefusalMessage(error: string): string {
-  if (error === "stale") return "This page was opened too long ago to save from. Copy your entry, then reload the page and try again.";
+  if (error === "stale") return "This page cannot save that: it was opened too long ago, or this person could not be read in full. Copy your entry, then reload the page and try again.";
   if (error === "value") return "This field cannot keep that value. Your entry is still here; correct it and try again.";
   if (error === "unknown") return "This person or this field is no longer in your store, so nothing was saved. Reload the page to see your contacts as they are now.";
   if (error === "studio_used") return "Your studio has no requests left this month, so nothing was saved. Your entry is still here.";

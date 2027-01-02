@@ -72,6 +72,8 @@ type Line = {
   parent?: { subscription_item_details?: { subscription?: unknown; proration?: unknown } | null } | null;
 };
 export type Invoice = {
+  status?: unknown;
+  billing_reason?: unknown;
   created?: unknown;
   subscription?: unknown;
   customer?: unknown;
@@ -129,15 +131,22 @@ const obj = <T,>(v: T, what: string): NonNullable<T> | undefined => {
 /** A line's subscription item details under its `parent`, read exactly as `obj` reads them. */
 const details = (line: Line) => obj(obj(line.parent, "an invoice line's parent")?.subscription_item_details, "an invoice line's subscription details");
 
+/** Every status an invoice can have (docs.stripe.com/api/invoices/object, "status"). */
+const INVOICE_STATUSES = new Set(["draft", "open", "paid", "uncollectible", "void"]);
+
 /**
  * What each membership was charged at, and from when, from its invoices.
  * Either shape Stripe has given a line: the older one with the price on it,
- * and the newer one with the subscription under `parent`.
+ * and the newer one with the subscription under `parent`. One that nobody paid
+ * counts too, for it says the price the membership was at, except one made by
+ * hand and the void bill of a change, which was not made (#4695).
  */
 export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<string, Entry[]> {
   const out = new Map<string, Entry[]>();
   for (const invoice of invoices) {
     if (!invoice || typeof invoice !== "object") throw new UnreadInvoiceError("an invoice");
+    const known = typeof invoice.status === "string" && INVOICE_STATUSES.has(invoice.status);
+    if (known && invoice.status !== "paid" && (invoice.billing_reason === "manual" || (invoice.billing_reason === "subscription_update" && invoice.status === "void"))) continue;
     const fromInvoice = ref(invoice.subscription, "an invoice's subscription") || ref(obj(obj(invoice.parent, "an invoice's parent")?.subscription_details, "an invoice's subscription details")?.subscription, "an invoice's subscription");
     const lines = invoice.lines === undefined || invoice.lines === null ? [] : invoice.lines.data;
     if (!Array.isArray(lines)) throw new UnreadInvoiceError("an invoice's lines");
@@ -161,6 +170,8 @@ export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<str
       const id = ref(line.subscription, "an invoice line's subscription") || ref(details(line)?.subscription, "an invoice line's subscription") || fromInvoice;
       const sub = subs.get(id);
       if (!sub) continue;
+      // A status Stripe does not document is unknown, never taken for paid or unpaid.
+      if (!known) throw new UnreadInvoiceError("an invoice's status");
       const amount = num(line.amount, "an invoice line's amount");
       if (amount === null) throw new UnreadInvoiceError("an invoice line with no amount");
       if (amount < 0) continue;

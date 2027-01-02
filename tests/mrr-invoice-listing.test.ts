@@ -33,7 +33,7 @@ const sub = {
   items: { data: [{ quantity: 1, price: { unit_amount: 3000, recurring: { interval: "month", interval_count: 1 } } }] },
 };
 const invoice = (n: number) => ({
-  id: `in_listing${String(n).padStart(6, "0")}`, created: S - (n + 1) * DAY,
+  id: `in_listing${String(n).padStart(6, "0")}`, status: "paid", created: S - (n + 1) * DAY,
   lines: { data: [{ subscription: "sub_listing1", amount: 3000, quantity: 1, period: { start: S - (n + 1) * DAY }, price: { unit_amount: 3000, recurring: { interval: "month", interval_count: 1 } } }] },
 });
 globalThis.fetch = (async (input: string | URL | Request) => {

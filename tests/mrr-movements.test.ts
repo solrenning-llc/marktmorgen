@@ -53,16 +53,45 @@ const subs = [
 const old = (start: number, unit: number, proration = false) => ({ subscription: "sub_ana", amount: proration ? 1500 : unit, quantity: 1, proration, period: { start }, price: { unit_amount: unit, recurring: { interval: "month", interval_count: 1 } } });
 const newer = (start: number, unit: number) => ({ amount: unit, quantity: 1, period: { start }, pricing: { unit_amount_decimal: String(unit) }, parent: { subscription_item_details: { subscription: "sub_ana", proration: false } } });
 const invoices: Invoice[] = [
-  { created: at(2026, 6, 5), lines: { data: [old(at(2026, 6, 5), 2000)] } },
-  { created: at(2026, 7, 5), lines: { data: [old(at(2026, 7, 5), 2000)] } },
-  { created: at(2026, 8, 5), lines: { data: [newer(at(2026, 8, 5), 2000)] } },
-  { created: at(2026, 8, 20), lines: { data: [{ ...old(at(2026, 8, 20), 2000, true), amount: -800 }, old(at(2026, 8, 20), 4000, true)] } },
-  { created: at(2026, 9, 5), lines: { data: [newer(at(2026, 9, 5), 4000)] } },
+  { status: "paid", created: at(2026, 6, 5), lines: { data: [old(at(2026, 6, 5), 2000)] } },
+  { status: "paid", created: at(2026, 7, 5), lines: { data: [old(at(2026, 7, 5), 2000)] } },
+  { status: "paid", created: at(2026, 8, 5), lines: { data: [newer(at(2026, 8, 5), 2000)] } },
+  { status: "paid", created: at(2026, 8, 20), lines: { data: [{ ...old(at(2026, 8, 20), 2000, true), amount: -800 }, old(at(2026, 8, 20), 4000, true)] } },
+  { status: "paid", created: at(2026, 9, 5), lines: { data: [newer(at(2026, 9, 5), 4000)] } },
 ];
 
 part("What each membership was charged at");
 const prices = pricesFrom(invoices, new Map(subs.map((s) => [s.id, s])));
 is("each line read, either shape, a credit left out", prices.get("sub_ana")?.map((e) => e.value), [2000, 2000, 2000, 4000, 4000]);
+
+part("An invoice made by hand that nobody paid, and the void bill of a change, prove no price (#4695)");
+const both = new Map(subs.map((s) => [s.id, s]));
+const whole = movementsFrom(subs, prices, "usd", NOW);
+// $60 for Ana's $20 membership in July.
+const sixty = (status: string, billing_reason: string, more: Record<string, unknown> = {}): Invoice => ({ status, billing_reason, created: at(2026, 7, 20), customer: "cus_ana", lines: { data: [old(at(2026, 7, 20), 6000)], ...more } });
+const july = (list: Invoice[]) => movementsFrom(subs, pricesFrom([...invoices, ...list], both), "usd", NOW).months.find((m) => m.month === "2026-07")?.expansion;
+for (const [status, reason] of [["draft", "manual"], ["open", "manual"], ["uncollectible", "manual"], ["void", "manual"], ["void", "subscription_update"]]) {
+  is(`${status}, ${reason}: every month as without it`, movementsFrom(subs, pricesFrom([...invoices, sixty(status, reason)], both), "usd", NOW), whole);
+  is(`${status}, ${reason}, and it says that it has more lines: passed over too`, pricesFrom([...invoices, sixty(status, reason, { has_more: true })], both).get("sub_ana"), prices.get("sub_ana"));
+}
+is("paid, by hand or for a change: July shows it", [july([sixty("paid", "manual")]), july([sixty("paid", "subscription_update")])], [4000, 4000]);
+
+part("Any other bill says the price, paid or not");
+{
+  const bill = (status: string, m: number, unit: number, billing_reason = "subscription_cycle", more: unknown[] = []): Invoice => ({ status, billing_reason, created: at(2026, m, 5), customer: "cus_ana", lines: { data: [old(at(2026, m, 5), unit), ...more] } } as Invoice);
+  const moved = (list: Invoice[]) => movementsFrom(subs, pricesFrom(list, both), "usd", NOW).months.filter((m) => m.expansion).map((m) => [m.month, m.expansion]);
+  // Ana's price goes from $20 to $40, and nobody has paid the bills since.
+  is("a rise at the renewal of July is drawn in July", moved([bill("paid", 6, 2000), bill("open", 7, 4000), bill("open", 8, 4000)]), [["2026-07", 2000]]);
+  for (const status of ["open", "void", "uncollectible", "draft"]) {
+    is(`one made in the middle of August and billed with the renewal of September, ${status}: in August`, moved([bill("paid", 6, 2000), bill(status, 9, 4000, "subscription_cycle", [old(at(2026, 8, 20), 4000, true)])]), [["2026-08", 2000]]);
+  }
+  for (const status of ["open", "uncollectible", "draft"]) {
+    is(`one billed at once, ${status}: in its own month`, moved([bill("paid", 6, 2000), bill(status, 7, 4000, "subscription_update")]), [["2026-07", 2000]]);
+  }
+  is("a first bill nobody paid says the price of the start", moved([bill("open", 6, 2000, "subscription_create"), bill("paid", 9, 4000)]), [["2026-09", 2000]]);
+  // Ana is paused at $20 with her bills void, and comes back in September at $40.
+  is("a pause is drawn at the price of its void bills", moved([bill("void", 6, 2000), bill("void", 7, 2000), bill("void", 8, 2000), bill("paid", 9, 4000)]), [["2026-09", 2000]]);
+}
 
 part("Month by month");
 const moves = movementsFrom(subs, prices, "usd", NOW);

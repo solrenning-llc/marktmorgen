@@ -554,7 +554,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         a: [
           "Yes, on any paid product. In your studio, check \u201cComing soon, with a waitlist\u201d under the product: its card and its page then take an email address instead of a payment, and no checkout opens. Each address is confirmed from its own inbox before it counts, and the box to hear more from you starts empty.",
           "When it is ready, press \u201cPut it on sale and tell the waitlist.\u201d It goes on sale that moment, and everyone who confirmed gets one email with its link, its price and a note from you if you write one, with the postal address US law asks for at the bottom. That is the only email a waitlist sends; afterward its addresses are deleted, and whoever checked the box is on your list.",
-          "You see how many are waiting and how many confirmed. The emails go out in batches every five minutes and do not count toward your monthly email allowance.",
+          "You see how many are waiting and how many confirmed. The emails go out in batches every five minutes. They do not count toward the emails you can send to your list. They count toward the emails that your store itself can send in a month. If those run out, the launch stops, and whoever did not get the email stays on the waitlist, so you can start it again.",
         ],
       },
       {

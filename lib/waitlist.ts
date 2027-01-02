@@ -22,6 +22,7 @@ import { UnknownReply, exactReplies, plainList } from "@/lib/redis-exact";
 import { dataBytes } from "@/lib/store-data-rules";
 import { EMAIL_PATTERN, MAX_EMAIL_LENGTH, normaliseEmail } from "@/lib/auth";
 import { NIMBUS_FROM, sendBatch, sendEmail } from "@/lib/email";
+import { allowancesUsedStrict } from "@/lib/store-allowance";
 import { withinLimit } from "@/lib/request-guard";
 import { fromLine, mailDay, releaseDay, render, reserveDay } from "@/lib/mail";
 import { upsertContact } from "@/lib/contacts";
@@ -774,7 +775,13 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
         const again = await load(job.handle).catch(() => null);
         if (!again || again.statsId !== sid || again.suspended) break;
       }
-      const [slice] = await redisPipeline([["LRANGE", sendKey(sid, pid), job.cursor, job.cursor + LAUNCH_BATCH - 1]]);
+      // A batch is never more than the store has emails left this month: one they did not cover was refused whole, and
+      // its people passed over for good (#3934). With none left the launch stops, and the others stay on the waitlist;
+      // the people of a batch are read all the same, since those who left it need no email.
+      const before = (await allowancesUsedStrict(store, ["email"]))?.[0];
+      const left = before ? Math.max(0, before.figure - before.used) : LAUNCH_BATCH;
+      const size = Math.min(LAUNCH_BATCH, left || LAUNCH_BATCH);
+      const [slice] = await redisPipeline([["LRANGE", sendKey(sid, pid), job.cursor, job.cursor + size - 1]]);
       const emails = Array.isArray(slice) ? (slice as string[]) : [];
       if (!emails.length) break;
       const [rows] = await redisPipeline([["HMGET", listKey(sid, pid), ...emails]]);
@@ -801,6 +808,10 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
         console.error("sending a waitlist launch: its places were read in an unknown shape, so the batch waits", new UnknownReplyError("a launch batch's waitlist places"));
         break;
       }
+      if (!left && chunk.length) {
+        await stopLaunch(store, sid, pid, member, job, "emails");
+        break;
+      }
       const day = mailDay();
       if (!(await reserveDay(chunk.length, day))) break;
       const messages = chunk.map(([email, entry]) => {
@@ -823,11 +834,19 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
         await releaseDay(chunk.length, day);
         break;
       }
-      if (outcome === "refused") await releaseDay(chunk.length, day);
-      else {
-        job.sent += chunk.length;
-        sent += chunk.length;
+      if (outcome === "refused") {
+        await releaseDay(chunk.length, day);
+        // When the month does not show the batch taken from it, its count did not answer: the next run tries again, for
+        // the launch's first day. When it does, the batch reached the sender, or the count was made and its answer lost.
+        // Which one is not known, and asking again would spend as many once more: the launch stops.
+        const after = (await allowancesUsedStrict(store, ["email"]))?.[0];
+        const taken = before && after && after.used - before.used >= chunk.length;
+        if (!taken && now() - job.started < 86_400) break;
+        await stopLaunch(store, sid, pid, member, job, after && after.used >= after.figure ? "emails" : "refused");
+        break;
       }
+      job.sent += chunk.length;
+      sent += chunk.length;
       job.cursor += emails.length;
       // The send list is renewed with the record, so it never lapses while the record lives.
       await redisPipeline([
@@ -988,6 +1007,11 @@ async function holdLaunch(room: DataStore, sid: string, pid: string, member: str
       return;
     }
   }
+  await stopLaunch(room, sid, pid, member, job, "");
+}
+
+/** Ends a launch before everyone was emailed, and keeps whoever was not on the waitlist (holdLaunch says how). `why` is what the studio says. */
+async function stopLaunch(room: DataStore, sid: string, pid: string, member: string, job: LaunchJob, why: LaunchJob["why"]): Promise<void> {
   const handled = job.cursor > 0 ? stringList(repliesFor(await redisPipeline([["LRANGE", sendKey(sid, pid), 0, job.cursor - 1]]), 1)?.[0]) : [];
   // An exact list of the cursor's length, or an exact empty one when the list is gone; anything else waits.
   if (!handled || (handled.length !== job.cursor && handled.length !== 0)) {
@@ -999,7 +1023,7 @@ async function holdLaunch(room: DataStore, sid: string, pid: string, member: str
   // the store's room once, and its link to leave, which the launch email carried, stays counted until it lapses, as
   // takeList does. A reply that does not read gives nothing back, the room erring fuller.
   const replies = await redisPipeline([
-    ["SET", jobKey(sid, pid), JSON.stringify({ ...job, finished: at, stopped: at }), "EX", 90 * 86_400],
+    ["SET", jobKey(sid, pid), JSON.stringify({ ...job, finished: at, stopped: at, why }), "EX", 90 * 86_400],
     ...handled.map((email) => ["EVAL", HASH_TAKE_FIELD, 1, listKey(sid, pid), email]),
     ["DEL", sendKey(sid, pid)],
     ["SREM", JOBS, member],

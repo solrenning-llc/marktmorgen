@@ -266,7 +266,7 @@ export function WaitlistPanel({
           ) : null}
           <p className="text-sm text-ink-soft">
             {view.confirmed
-              ? `It goes on sale at once, and ${view.confirmed === 1 ? "the confirmed address gets" : `each of the ${view.confirmed.toLocaleString("en-US")} confirmed addresses gets`} one email with its link and price. Then the waitlist's addresses are deleted; whoever also asked to hear from you is on your list already.`
+              ? `It goes on sale at once, and ${view.confirmed === 1 ? "the confirmed address gets" : `each of the ${view.confirmed.toLocaleString("en-US")} confirmed addresses gets`} one email with its link and price. Then the waitlist's addresses are deleted; whoever also asked to hear from you is on your list already. If the emails cannot all go out, whoever did not get one stays on the waitlist.`
               : "Nobody has confirmed yet, so no email goes out: it just goes on sale."}
           </p>
           {canLaunch && view.confirmed ? (
@@ -365,7 +365,7 @@ export function WaitlistPanel({
       {launch ? (
         <p className="mt-3 text-sm text-ink-soft" role="status">
           {launch.stopped
-            ? `The waitlist email stopped because your store stayed switched off: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out. Whoever did not get it is still on the waitlist. To email them, mark it coming soon again, then put it on sale.`
+            ? `The waitlist email stopped because ${launch.why === "emails" ? "your store has no emails left" : launch.why === "refused" ? "its emails could not be sent" : "your store stayed switched off"}: ${launch.sent.toLocaleString("en-US")} of ${launch.total.toLocaleString("en-US")} went out. Whoever did not get it is still on the waitlist. To email them, ${launch.why === "emails" ? "wait until your store has emails again, then " : ""}mark it coming soon again, then put it on sale.`
             : launch.finished
               ? launch.total === 0
                 ? "Launched. Nobody on the waitlist had confirmed, so no email went out."

@@ -124,7 +124,8 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
   }
   // After their record, which a message needs to be written, in private or in the room (lib/community-dm.ts
   // DM_SEND_IF_MEMBERS, #4672; lib/community-chat.ts CHAT_SAY_IF_MEMBER, #4670): one on its way while this ran is there
-  // by now, and goes here, or is never written. Found by the member's key, not by the record, so a retry reaches it too.
+  // by now, and goes here, or is not written, unless they come back first (#6368). Found by the member's key, not by the
+  // record, so a retry reaches it too.
   await step(() => forgetDmPerson(id, who, room));
   await step(() => forgetChatPerson(id, who));
   if (failures.length) throw failures[0];

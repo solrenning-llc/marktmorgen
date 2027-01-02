@@ -29,6 +29,16 @@ if redis.call("HGET", KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
 redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])
 return 1`;
 
+/**
+ * HASH_SWAP_IF, with ARGV[4] taken off the sorted set KEYS[2] in the same step: neither is touched unless the field
+ * still holds the value it was read with (lib/move-members.ts noteKept: an invitation kept, and its reminder).
+ */
+export const HASH_SWAP_ZREM_IF = `-- marktmorgen:hash-swap-zrem-if:v1
+if redis.call("HGET", KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+redis.call("HSET", KEYS[1], ARGV[1], ARGV[3])
+redis.call("ZREM", KEYS[2], ARGV[4])
+return 1`;
+
 /** KEYS[1] a hash, ARGV[1] a field, ARGV[2] the value it was read with: deleted only when it still holds that value; 1 when deleted. */
 export const HASH_DEL_IF = `-- marktmorgen:hash-del-if:v1
 if redis.call("HGET", KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end

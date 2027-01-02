@@ -174,12 +174,13 @@ export type SendResult =
 /**
  * A private message's five writes, made only while the record of every member in it is there, in one step (#4672): a
  * person's deletion takes their record and then their conversations (lib/community-erasure.ts), so a message written
- * before the record went is found and deleted, and none is written after it. KEYS: the members, the conversation, the
- * sender's inbox, the list of the recipient's that it goes to (inbox or requests), and the read marks. ARGV: the
- * message, how many a conversation keeps (below zero), when, the pair, "NX" for a request, which keeps the place it has,
- * the sender, then the members to look for, the sender's first. Answers 0 once written, or
- * which of the members looked for is not there, from 1, with nothing written. Billed as the EVAL and the calls inside:
- * eight commands at the most.
+ * before the record went is found and deleted, and none is written after it while they have no record. Somebody who comes
+ * back in between has one again, and a message on its way since before is then written (#6368). KEYS: the members, the
+ * conversation, the sender's inbox, the list of the recipient's that it goes to (inbox or requests), and the read marks.
+ * ARGV: the message, how many a conversation keeps (below zero), when, the pair, "NX" for a request, which keeps the
+ * place it has, the sender, then the members to look for, the sender's first. Answers 0 once written, or which of the
+ * members looked for is not there, from 1, with nothing written. Billed as the EVAL and the calls inside: eight commands
+ * at the most.
  */
 export const DM_SEND_IF_MEMBERS = `-- marktmorgen:dm-send-if-members:v1
 for i = 7, #ARGV do

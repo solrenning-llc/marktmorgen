@@ -502,6 +502,16 @@ export class MemoryRedis {
           }
           return this.run(["SET", keys[2], argv[1]]);
         }
+        // lib/community-chat.ts CHAT_SAY_IF_MEMBER: a member's room message, written only while their record is there.
+        if (key.startsWith("-- marktmorgen:chat-say-if-member:v1\n") && args[0] === "2" && args.length === 7) {
+          const [, members, room, who, number, message, past] = args;
+          this.scriptCalls += 1;
+          if (this.run(["HEXISTS", members, who]) === 0) return -1;
+          this.scriptCalls += 1;
+          const added = this.run(["ZADD", room, number, message]);
+          this.scriptCalls += 1;
+          return [added, this.run(["ZREMRANGEBYRANK", room, 0, past])];
+        }
         // lib/stats-notes.ts ADD_NOTE_IF_LIVE: a chart note and its list's expiry, only while the store is live and not
         // being erased (Codex L-20261119-1516, #5010 row 128); each inner call counted as Upstash bills it.
         if (key.startsWith("-- marktmorgen:stats-note-add-live:v1\n") && args[0] === "3" && args.length === 10) {
@@ -580,6 +590,21 @@ export class MemoryRedis {
           }
           call(["SET", target, value]);
           return 1;
+        }
+        // lib/community-dm.ts DM_SEND_IF_MEMBERS: a private message's five writes, only while the members in it have a record.
+        if (key.startsWith("-- marktmorgen:dm-send-if-members:v1\n") && args[0] === "5" && args.length >= 12) {
+          const [, members, chat, sent, got, read, message, keep, at, pair, mode, from, ...looked] = args;
+          const call = (command: (string | number)[]) => {
+            this.scriptCalls += 1;
+            return this.run(command);
+          };
+          for (const [i, who] of looked.entries()) if (call(["HEXISTS", members, who]) === 0) return i + 1;
+          call(["RPUSH", chat, message]);
+          call(["LTRIM", chat, keep, -1]);
+          call(["ZADD", sent, at, pair]);
+          call(mode === "NX" ? ["ZADD", got, "NX", at, pair] : ["ZADD", got, at, pair]);
+          call(["HSET", read, from, at]);
+          return 0;
         }
         // lib/closed-store-data.ts CLOSING_UNHELD: what the walk deletes of what an id a live store may hold names,
         // only while no live store holds it, read in the same step.
@@ -1283,29 +1308,6 @@ export class MemoryRedis {
           this.run(["ZREM", left, account]);
           this.run(["DEL", pass]);
           return 1;
-        }
-        // lib/community-dm.ts DM_SEND_IF_MEMBERS: a private message's five writes, made only while the members in it have a record.
-        if (key.startsWith("-- marktmorgen:dm-send-if-members:v1\n") && args[0] === "5" && args.length >= 12) {
-          const [, members, chat, sent, got, read, message, keep, at, pair, mode, from, ...looked] = args;
-          for (const [i, who] of looked.entries()) {
-            this.scriptCalls += 1;
-            if (this.run(["HEXISTS", members, who]) === 0) return i + 1;
-          }
-          this.scriptCalls += 5;
-          this.run(["RPUSH", chat, message]);
-          this.run(["LTRIM", chat, keep, -1]);
-          this.run(["ZADD", sent, at, pair]);
-          this.run(mode === "NX" ? ["ZADD", got, "NX", at, pair] : ["ZADD", got, at, pair]);
-          this.run(["HSET", read, from, at]);
-          return 0;
-        }
-        // lib/community-chat.ts CHAT_SAY_IF_MEMBER: a member's room message, written only while their record is there.
-        if (key.startsWith("-- marktmorgen:chat-say-if-member:v1\n") && args[0] === "2" && args.length === 7) {
-          const [, members, room, who, number, message, past] = args;
-          this.scriptCalls += 1;
-          if (this.run(["HEXISTS", members, who]) === 0) return -1;
-          this.scriptCalls += 2;
-          return [this.run(["ZADD", room, number, message]), this.run(["ZREMRANGEBYRANK", room, 0, past])];
         }
         // lib/community-push.ts STILL_IN: one mark per member key, "y" in, "r" taken out, "n" no record, "?" any other shape.
         if (key.startsWith("-- marktmorgen:community-still-in:v1\n") && args[0] === "1" && args.length >= 3) {
@@ -3505,7 +3507,7 @@ export class MemoryRedis {
           if (this.run(["GET", handle]) !== home || this.run(["GET", id]) !== home || this.run(["GET", target]) !== value) return 0;
           return this.run(["DEL", target]);
         }
-        if (key.startsWith("-- marktmorgen:host-claim:v2\n")) return this.hostClaim(args);
+        if (key.startsWith("-- marktmorgen:host-claim:v3\n")) return this.hostClaim(args);
         // lib/api-keys.ts RECORD_SWAP: each record written only over exactly the text read; nothing for one gone.
         if (key.startsWith("-- marktmorgen:api-key-record-swap:v1\n") && args[0] === "1" && (args.length - 2) % 3 === 0) {
           const [, list, ...triples] = args;
@@ -4349,6 +4351,14 @@ export class MemoryRedis {
         if (key.startsWith("-- marktmorgen:store-data:v1\n") && args[0] === "1") return this.storeData(args.slice(1));
         if (key.startsWith("-- marktmorgen:store-for-hit:v1\n") && args[0] === "1" && args.length === 5) return this.storeForHit(args.slice(1));
         if (key.startsWith("-- marktmorgen:order-write:v1\n")) return this.orderWrite(args);
+        // lib/order-data.ts ORDER_WRITE_IF_HELD: ORDER_WRITE, only while the last key still holds the last argument.
+        if (key.startsWith("-- marktmorgen:order-write-if-held:v1\n")) {
+          const count = Number(args[0]);
+          if (!Number.isSafeInteger(count) || count < 2) return [-1];
+          this.scriptCalls += 1;
+          if (this.run(["GET", args[count]]) !== args[args.length - 1]) return [-3];
+          return this.orderWrite([String(count - 1), ...args.slice(1, count), ...args.slice(1 + count, -1)]);
+        }
         if (key.startsWith("-- marktmorgen:order-write-if-new:v1\n")) return this.orderWriteIfNew(args);
         // lib/order-data.ts ORDER_WRITE_IF_STORE_LIVE: the ordinary measured write, only while the store id still
         // exists and the closing walk has not installed its erasure field. The final two keys and final argument are
@@ -5859,8 +5869,8 @@ export class MemoryRedis {
     const [now, s, e] = argv.slice(0, 3).map(Number);
     const claim = argv[3];
     const hold = Number(argv[4]);
-    const ref = argv[5];
-    if (!Number.isFinite(now) || !Number.isFinite(s) || !Number.isFinite(e) || e <= s || !Number.isFinite(hold) || claim === "" || argv.length !== 6 + 4 * keys.length || keys.length === 0) return [-3, 0];
+    const [ref, own] = [argv[5], (argv[6] ?? "").split(",").filter(Boolean)];
+    if (!Number.isFinite(now) || !Number.isFinite(s) || !Number.isFinite(e) || e <= s || !Number.isFinite(hold) || claim === "" || argv.length !== 7 + 4 * keys.length || keys.length === 0) return [-3, 0];
     for (let i = 0; i < keys.length; i += 1) {
       this.live(keys[i]);
       const held = this.data.get(keys[i]);
@@ -5869,7 +5879,7 @@ export class MemoryRedis {
     const drops: string[][] = [];
     const paid: boolean[] = [];
     for (let i = 0; i < keys.length; i += 1) {
-      const [gap, d0, d1, cap] = argv.slice(6 + i * 4, 10 + i * 4).map(Number);
+      const [gap, d0, d1, cap] = argv.slice(7 + i * 4, 11 + i * 4).map(Number);
       if (![gap, d0, d1, cap].every(Number.isFinite) || gap < 0) return [-3, i + 1];
       const held = this.data.get(keys[i]);
       const stale: string[] = [];
@@ -5881,7 +5891,7 @@ export class MemoryRedis {
         if ((u > 0 && u < now) || b < now - 172_800_000) stale.push(field);
         else if (field === claim) {
           if (u === 0) paid[i] = true;
-        } else {
+        } else if (!own.includes(field)) {
           if (s < b + gap && e + gap > a) return [-1, i + 1];
           if (a >= d0 && a < d1) today += 1;
         }

@@ -8,7 +8,7 @@
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/community/chat/route";
 import { type Member, freshConfig, memberKey, readConfig, saveConfig } from "@/lib/community";
-import { MAX_CHAT_KEPT, room } from "@/lib/community-chat";
+import { CHAT_SAY_IF_MEMBER, MAX_CHAT_KEPT, room } from "@/lib/community-chat";
 import { mintPass, passCookieName } from "@/lib/learn";
 import { erasePerson } from "@/lib/person-erasure";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail } from "@/lib/store";
@@ -137,6 +137,15 @@ async function main(): Promise<void> {
   is("one more is said", await say(bo, "the newest"), [200, "said"]);
   is("as many as it keeps", (await pipeline([["ZCARD", `nl:cm:${id}:ch`]]))[0], MAX_CHAT_KEPT);
   is("the newest among them", (await said()).at(-1), "the newest");
+
+  part("The stand-in counts each call of the script as it makes it");
+  const calls = async (rooms: string, who: string) => {
+    const before = redis.scriptCalls;
+    await pipeline([["EVAL", CHAT_SAY_IF_MEMBER, 2, `nl:cm:${id}:m`, rooms, who, 1, "{}", -2]]).catch(() => undefined);
+    return redis.scriptCalls - before;
+  };
+  await pipeline([["SET", "nl:not-a-room", "text"]]);
+  is("nobody's record, a room that is no list of messages, and a room", [await calls("nl:not-a-room", "nobody"), await calls("nl:not-a-room", bo.key), await calls(`nl:cm:${id}:ch`, bo.key)], [1, 2, 3]);
 
   done();
 }

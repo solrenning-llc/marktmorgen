@@ -1,0 +1,6 @@
+{
+  "next/headers": "security/next-headers.ts",
+  "next/server": "next-server-after-world.ts",
+  "@/lib/store-checkout": "i18n-thanks-bundle-heading-world.ts",
+  "@/lib/upsell": "thanks-link-names-world.ts"
+}

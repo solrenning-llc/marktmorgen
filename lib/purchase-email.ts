@@ -862,6 +862,8 @@ export type TakenOffer = {
   currency: string | null;
   /** When what was added is a bundle: the products it hands over. */
   items?: Listing[];
+  /** Deleted from the store since they took it, or not known: nothing is sent now (#4762). */
+  deleted?: boolean;
   /** The offer's own payment metadata, where its yes to start access at once is kept (lib/digital-consent.ts). */
   metadata?: Record<string, string> | null;
 };
@@ -911,6 +913,7 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   const mark = confirmationKey(offer.reference);
   const [seen] = await redisPipeline([["GET", mark]]);
   if (seen) return "already";
+  if (offer.deleted) return "failed";
   let key: SaleKey | null = null;
   if (activeKeys(offer.product)) {
     try {

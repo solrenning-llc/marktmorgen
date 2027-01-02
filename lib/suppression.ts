@@ -51,6 +51,14 @@ export const ERASED_PRINT = `-- marktmorgen:erased-print:v1
 local now = redis.call('TIME')
 return redis.call('HSET', KEYS[1], ARGV[1], now[1])`;
 
+/** Whether this address was deleted from this store at `since`, in seconds, or later. Throws when that does not read. */
+export async function erasedSince(listId: string, email: string, since: number): Promise<boolean> {
+  const mark = repliesFor(await redisPipeline([["HGET", suppressedKey(listId), suppressionPrint(listId, email)]]), 1)?.[0];
+  if (mark === null) return false;
+  if (typeof mark !== "string" || !/^[0-9]{1,12}$/.test(mark)) throw new UnknownReplyError("when a person was deleted from a store");
+  return Number(mark) >= since;
+}
+
 /**
  * Notes that this address was deleted from this store, when Redis's clock says (ERASED_PRINT). A test may give the
  * second itself, which is then written as given.

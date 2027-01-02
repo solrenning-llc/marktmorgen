@@ -378,16 +378,15 @@ async function main(): Promise<void> {
   redis.run(["SET", owedKey, JSON.stringify({ langs: ["en", "es"], got: [], at: 1_000, cents: CHARGED, pi: "pi_Captions000001", path: PATH, owed: { cents: null, key: "k-credit", since: 1, looks: 0 } }), "EX", 3600]);
   refunds.push({ id: "re_Failed000001", object: "refund", amount: 4000, currency: "usd", payment_intent: "pi_Captions000001", status: "failed" });
   refundAnswer = "succeeded";
-  is("the card paid 4000 of 12000: 4000 asked back, and the rest still owed", [await syncAutoCaptions(VIDEO, lateNow), stripe.find((s) => s.path === "POST /refunds")?.body.get("amount"), succeededCents(), toBalance.length], ["waiting", "4000", 4000, 0]);
-  is("the next look: 8000 to the balance, nothing more to the card, done", [await syncAutoCaptions(VIDEO, lateNow), toBalance.map((t) => t.amount), succeededCents(), redis.run(["GET", owedKey])], ["done", [-8000], 4000, null]);
+  is("the card paid 4000 of 12000: 4000 asked back, and 8000 to the balance in the same look, done", [await syncAutoCaptions(VIDEO, lateNow), stripe.find((s) => s.path === "POST /refunds")?.body.get("amount"), succeededCents(), toBalance.map((t) => t.amount), redis.run(["GET", owedKey])], ["done", "4000", 4000, [-8000], null]);
   toBalance.length = 0;
   // A partial refund owed above what the card paid, nothing listed: what the card paid, under a key of its own.
   await asOwed([]);
   cardPaid = 4000;
   redis.run(["SET", owedKey, JSON.stringify({ langs: ["en", "es"], got: ["en"], at: 1_000, cents: CHARGED, pi: "pi_Captions000001", path: PATH, owed: { cents: 6000, key: "k-capped", since: 1, looks: 0 } }), "EX", 3600]);
   replays.set("k-capped", { id: "", object: "refund", amount: 0, currency: "usd", payment_intent: "", status: "error" });
-  is("capped at 4000 with a new key, never the first key's saved answer", [await syncAutoCaptions(VIDEO, lateNow), stripe.find((s) => s.path === "POST /refunds")?.body.get("amount"), succeededCents()], ["waiting", "4000", 4000]);
-  is("and then 2000 to the balance", [await syncAutoCaptions(VIDEO, lateNow), toBalance.map((t) => t.amount), succeededCents()], ["done", [-2000], 4000]);
+  is("capped at 4000 with a new key, never the first key's saved answer", [await syncAutoCaptions(VIDEO, lateNow), stripe.find((s) => s.path === "POST /refunds")?.body.get("amount"), succeededCents()], ["done", "4000", 4000]);
+  is("and 2000 to the balance", toBalance.map((t) => t.amount), [-2000]);
   cardPaid = CHARGED;
 
   // 9. A refund owed for a video since deleted is still shown for the store.

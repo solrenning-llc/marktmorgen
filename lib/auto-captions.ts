@@ -759,8 +759,8 @@ async function collectRefund(id: string, raw: string, pending: Pending, owed: Ow
   const looks = owed.looks + 1;
   if (looks >= REFUND_LOOKS_MAX) {
     console.error("a captions refund is still not confirmed after every automatic look", id);
+    if (!(await swapRecord(id, raw, JSON.stringify({ ...pending, owed: { ...owed, looks, stuck: true } })))) return "waiting";
     await redisPipeline([
-      ["SET", pendingKey(id), JSON.stringify({ ...pending, owed: { ...owed, looks, stuck: true } }), "EX", REFUND_KEEP_SECONDS],
       ["ZREM", QUEUE, id],
       ...keepListed(pending),
       // Once: a stuck refund is never looked at again (above).
@@ -768,8 +768,9 @@ async function collectRefund(id: string, raw: string, pending: Pending, owed: Ow
     ]);
     return "waiting";
   }
+  // Only over the record that this look read: another look may have closed it, and the video may have been paid for again.
+  if (!(await swapRecord(id, raw, JSON.stringify({ ...pending, owed: { ...owed, looks } })))) return "waiting";
   await redisPipeline([
-    ["SET", pendingKey(id), JSON.stringify({ ...pending, owed: { ...owed, looks } }), "EX", REFUND_KEEP_SECONDS],
     ...keepListed(pending),
     ["ZADD", QUEUE, now + Math.min(REFUND_LOOK_MAX_MS, LOOK_AGAIN_MS * 2 ** Math.min(looks, 10)), id],
   ]);
@@ -813,18 +814,18 @@ async function cardRefundSettled(id: string, pending: Pending, owed: Owed): Prom
   const listed = await refundsOnIntent(pending.pi);
   if (!listed) return false;
   const target = Math.min(cents, listed.paid);
-  if (listed.returned >= target) {
-    if (target === cents) return true;
-    const part = await partFromBalance(pending, listed.paid);
-    if (!part) console.error("a captions refund is more than the card paid, and the rest is not known to have been paid from the credit balance", id);
-    return part !== null && (part.cents === 0 || creditBack(part.credit, cents - target, part.cents, owed.key));
+  if (listed.returned < target) {
+    if (listed.inFlight !== 0) return false;
+    // The first key while Stripe lists nothing and the amount is the one it was made for: had a refund been made under it,
+    // it would be listed.
+    const fresh = listed.failed === 0 && listed.returned === 0 && target === owed.cents;
+    const left = target - listed.returned;
+    if (!(await refundCharge(pending.pi, left, fresh ? owed.key : `${owed.key}:${listed.failed}:${listed.returned}`))) return false;
   }
-  if (listed.inFlight !== 0) return false;
-  // The first key while Stripe lists nothing and the amount is the one it was made for: had a refund been made under it,
-  // it would be listed.
-  const fresh = listed.failed === 0 && listed.returned === 0 && target === owed.cents;
-  const left = target - listed.returned;
-  return (await refundCharge(pending.pi, left, fresh ? owed.key : `${owed.key}:${listed.failed}:${listed.returned}`)) && target === cents;
+  if (target === cents) return true;
+  const part = await partFromBalance(pending, listed.paid);
+  if (!part) console.error("a captions refund is more than the card paid, and the rest is not known to have been paid from the credit balance", id);
+  return part !== null && (part.cents === 0 || creditBack(part.credit, cents - target, part.cents, owed.key));
 }
 
 /**

@@ -53,6 +53,8 @@ let customerBalance = 0;
 let balanceTxns: BalanceTxn[] = [];
 /** A credit to the balance is made and its answer lost. */
 let creditAnswerLost = false;
+/** Runs once, with a refund made and its answer still on the way. */
+let onRefund: (() => Promise<void>) | null = null;
 /** A discount on the customer, taken off every invoice's price. */
 let discount = 0;
 /** One invoice cannot be read; or it, or a payment, says something else than what happened. */
@@ -197,6 +199,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     if (asked <= 0 || asked > left) return answer({ error: { type: "invalid_request_error", code: "amount_too_large", message: "too much" } }, 400);
     const made: Refund = { id: `re_Captions${String(refunds.length + 1).padStart(6, "0")}`, object: "refund", amount: asked, currency: "usd", payment_intent: intent, status: "succeeded" };
     refunds.push(made);
+    const then = onRefund;
+    onRefund = null;
+    await then?.();
     return answer({ ...made });
   }
   return json({});
@@ -584,7 +589,7 @@ async function main(): Promise<void> {
   await ask(T);
   creditAnswerLost = true;
   advance(49 * 3_600_000);
-  await looks(T + 49 * 3_600_000, 3);
+  await looks(T + 49 * 3_600_000, 2);
   is("the answer that the balance has it is lost: still owed", [back(), credited(), gone()], [7_000, 5_000, false]);
   creditAnswerLost = false;
   replays.clear();
@@ -646,6 +651,33 @@ async function main(): Promise<void> {
   invoices[0].amount_due = 17_000;
   await looks(T + 3_600_000);
   is("a record that names no amount: the price goes back, not all that the card paid", [back(), gone()], [12_000, true]);
+
+  for (const looks of [0, 39]) {
+    reset();
+    customerBalance = -5_000;
+    await ask(T);
+    const kept = JSON.parse(String(redis.run(["GET", KEY]))) as Record<string, unknown>;
+    redis.run(["SET", KEY, JSON.stringify({ ...kept, owed: { cents: PRICE, key: "nl-captions:split:refund", since: T, looks } })]);
+    await syncAutoCaptions(VIDEO, T + 3_600_000);
+    is(`look ${looks + 1} of 40: both parts go back in the one look, and nothing is left for a person`, [back(), credited(), gone()], [7_000, 5_000, true]);
+  }
+  for (const looks of [0, 39]) {
+    reset();
+    customerBalance = -5_000;
+    await ask(T);
+    const kept = JSON.parse(String(redis.run(["GET", KEY]))) as Record<string, unknown>;
+    redis.run(["SET", KEY, JSON.stringify({ ...kept, owed: { cents: PRICE, key: "nl-captions:split:refund", since: T, looks } })]);
+    let bought: unknown = null;
+    onRefund = async () => {
+      // Another look sees the card's refund, gives the rest back and closes; the captions are paid for again.
+      await syncAutoCaptions(VIDEO, T + 3_600_000);
+      await ask(T + 3_600_000);
+      bought = redis.run(["GET", KEY]);
+      invoiceDown = true;
+    };
+    await syncAutoCaptions(VIDEO, T + 3_600_000);
+    is(`a look that took long (${looks + 1} of 40) leaves the new purchase as it is`, [bought !== null, redis.run(["GET", KEY]) === bought, credits().length], [true, true, 1]);
+  }
 
   for (const [what, set] of [
     ["the invoice does not read", () => { invoiceDown = true; }],

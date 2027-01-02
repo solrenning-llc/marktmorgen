@@ -6,6 +6,7 @@ import { ensureStatsId } from "@/lib/store";
 import { studioPath } from "@/lib/studio-route";
 import { addPersonNote, addressForToken, findToken, forgetFindToken, readAddress, removePersonNote } from "@/lib/buyer-profile";
 import { erasePerson } from "@/lib/person-erasure";
+import { erasedNotice } from "@/lib/erased-notice";
 import { UnknownReplyError } from "@/lib/redis-reply";
 
 /** How many addresses one store may look up in an hour: each look reads Stripe. */
@@ -54,8 +55,8 @@ export async function POST(request: NextRequest) {
           console.error("deleting a buyer page's search token after an erasure was not confirmed", error);
           return Response.json({ ok: false, error: "incomplete", failed: ["lib/buyer-profile.ts"] }, { status: 503 });
         }
-        const left = result.notes.includes("discord-roles") ? "&discord=1" : "";
-        return Response.json({ ok: true, records: result.records, notes: result.notes, href: studioPath(guarded.store, `erased=1${left}`, "people") }, noStore);
+        const said = erasedNotice(guarded.store, result.notes.includes("discord-roles"));
+        return Response.json({ ok: true, records: result.records, notes: result.notes, href: studioPath(guarded.store, `erased=${said}`, "people") }, noStore);
       }
       if (result.reason === "incomplete") return Response.json({ ok: false, error: "incomplete", failed: result.failed }, { status: 503 });
       if (result.reason === "limit") return Response.json({ ok: false, error: "limited", message: result.message }, { status: 429 });

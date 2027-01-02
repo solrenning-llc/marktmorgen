@@ -95,12 +95,12 @@ async function main(): Promise<void> {
     ["an amount of zero", both.replace("6.00", "0.00")],
     ["another currency", both.replace("USD", "EUR")],
     ["another mark", both.replace(/(payment [0-9a-f]{8})[0-9a-f]{4}/, "$1ffff")],
-    ["another note", both.replace("Rye, Bakery", "Oat, Bakery").replace(/, payment [0-9a-f]{20}/, "")],
+    ["no mark, as a file from before this change", both.replace(/, payment [0-9a-f]{20}/g, "")],
     ["another address", both.replace("ben@example.com", "ben@example.net")],
     ["the codes of two lines changed over", both.replace('"ana"', '"x"').replace('"ben"', '"ana"').replace('"x"', '"ben"')],
     ["another store's, whose affiliates have the same codes", batchFile("paypal", owedLines(await readBook(store)), { ...store, statsId: "f".repeat(32) }, "2026-11-12").body],
-    ["another store's from before lines had a mark", batchFile("paypal", owedLines(await readBook(store)), { ...store, name: "Oat" }, "2026-11-12").body.replace(/, payment [0-9a-f]{20}/g, "")],
     ["one longer than this program's would be", both.repeat(2_501)],
+    ["a worksheet with no line left", `${(await made("worksheet")).split("\r\n")[0]}\r\n`],
     ["another list", "email,name\r\na@example.com,A\r\n"],
   ] as const) is(how, [await confirm(file), await book()], ["file", [[0, 600], [0, 600]]]);
 
@@ -143,13 +143,6 @@ async function main(): Promise<void> {
   is("the first is written", await confirm(one), [1, 600]);
   await earns(ANA, 2_000);
   is("the second too, once as much is owed again", [await confirm(two), await book()], [[1, 600], [[1_200, 0], [0, 0]]]);
-
-  part("A file from before lines had a mark");
-  await reset();
-  await earns(ANA, 2_000);
-  const unmarked = (await made("worksheet")).replace(/, payment [0-9a-f]{20}/g, "");
-  is("is written down once", [await confirm(unmarked), await confirm(unmarked), await book()], [[1, 600], "file_already", [[600, 0], [0, 0]]]);
-  is("and no line of it pays nothing", await confirm(unmarked.replace("6.00", "0.00")), "file");
 
   part("Pressed twice at once, and the first payment fills the store's room: the second press says that it is written down");
   await reset();

@@ -194,11 +194,11 @@ type PaidLine = { aff: string; cents: number; id: string };
 
 /**
  * The lines of a file batchFile made for this store, either shape, as the creator chose it after paying (#4479): all of
- * them, or those left in it when the provider did not pay every one. Null when any is not one of this store's: another
- * store's, one in a currency that the store has left, or one whose amount, address or code was changed (a spreadsheet
- * that wrote "1,001" for 1001 yen). A payout's id is its line's mark, so the same line written down again writes
- * nothing (addPayoutOnce). A file from before lines had a mark is known by its note alone, and its id by its values:
- * two such files with the same amount for the same affiliate are the same debt.
+ * them, or those left in it when the provider did not pay every one. Null when it has none, or any is not one of this
+ * store's: another store's, one in a currency that the store has left, one whose amount, address or code was changed (a
+ * spreadsheet that wrote "1,001" for 1001 yen), or one from before lines had a mark, which nothing tells from a payment
+ * that is written down already. A payout's id is its line's mark, so the same line written down again writes nothing
+ * (addPayoutOnce).
  */
 export function readPaidFile(text: string, book: Book, store: Store): PaidLine[] | null {
   const { header, rows } = parseCsv(text, MAX_BATCH_ROWS + 1);
@@ -213,12 +213,12 @@ export function readPaidFile(text: string, book: Book, store: Store): PaidLine[]
     const aff = ids.get(code);
     if (!aff || currency !== store.currency.toUpperCase() || !amountOf.test(amount)) return null;
     const cents = Math.round(Number(amount.replace(",", ".")) * 10 ** digits);
-    const [, file, mark] = /, payment ([0-9a-f]{8})([0-9a-f]{12})$/.exec(note) ?? [];
-    const id = lineMark(store, [file ?? "", code, to, cents]);
-    if (!cents || (file ? mark !== id : note !== payoutNote(store))) return null;
+    const [, file = "", mark] = /, payment ([0-9a-f]{8})([0-9a-f]{12})$/.exec(note) ?? [];
+    const id = lineMark(store, [file, code, to, cents]);
+    if (mark !== id) return null;
     out.set(id, { aff, cents, id });
   }
-  return [...out.values()];
+  return out.size ? [...out.values()] : null;
 }
 
 /**

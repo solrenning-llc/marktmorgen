@@ -76,7 +76,7 @@ async function main(): Promise<void> {
 
   part("whether they were deleted does not read");
   for (const mark of ["", "soon", "-5", "1e3"]) is(`a mark of ${JSON.stringify(mark)}: no email and no link`, await run(now, mark), [0, 0]);
-  for (const answer of [[], [null, null], [{}], [[]]]) is(`an answer of ${JSON.stringify(answer)}: no email and no link`, await run(now, null, answer), [0, 0]);
+  for (const answer of [[], [null, null], [{}], [[]], [["1000"]], [1000]]) is(`an answer of ${JSON.stringify(answer)}: no email and no link`, await run(now, null, answer), [0, 0]);
   done();
 }
 main().catch((error) => {

@@ -458,7 +458,7 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
     if (store.listId) {
       const gone = repliesFor(await redisPipeline([suppressedAtCommand(store.listId, email)]), 1);
       const began = typeof sub.start_date === "number" ? sub.start_date : 0;
-      if (!gone || (gone[0] !== null && !(/^\d+$/.test(String(gone[0])) && Number(gone[0]) < began))) continue;
+      if (!gone || (gone[0] !== null && !(typeof gone[0] === "string" && /^\d+$/.test(gone[0]) && Number(gone[0]) < began))) continue;
     }
     const key = cardKey(account, subId, card.id);
     const value = claimValue();

@@ -1,11 +1,37 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLeaveGuard } from "@/components/leave-guard";
 import { crmAnswer, crmRefusalMessage } from "@/lib/crm-response";
 import { NewTab } from "@/components/new-tab";
 import { toast } from "@/components/toast";
-import { type CrmField, crmPhone, crmUrl, MAX_FIELD_VALUE, severalPicked, whatsappLink } from "@/lib/crm-rules";
+import { type CrmField, crmUrl, MAX_FIELD_VALUE, severalPicked, whatsappLink } from "@/lib/crm-rules";
+
+/**
+ * What a field's box holds when the person changed it since the page was sent; null when they did not. A saved value that
+ * the box cannot show, such as words in what is a date now, is not a change: it is compared with what the box makes of it.
+ */
+function heldEarly(box: Element | null | undefined, options: string[]): string | null {
+  if (box instanceof HTMLInputElement) {
+    const untouched = box.cloneNode() as HTMLInputElement;
+    untouched.value = box.defaultValue;
+    return box.value === untouched.value ? null : box.value;
+  }
+  if (box instanceof HTMLSelectElement) return box.selectedIndex === Math.max(0, [...box.options].findIndex((one) => one.defaultSelected)) ? null : box.value;
+  const ticks = [...(box?.querySelectorAll("input") ?? [])];
+  return ticks.some((one) => one.checked !== one.defaultChecked) ? options.filter((_, i) => ticks[i]?.checked).join("\n") : null;
+}
+
+/**
+ * What a box shows of a value the store kept: the value, or what was typed when the box cannot show it. Emptied, it would
+ * be sent as nothing when it is left. A list of choices shows only its own, and the next pick is sent with what it shows.
+ */
+function shownIn(box: Element | null | undefined, kept: string, typed: string): string {
+  if (!(box instanceof HTMLInputElement)) return typed;
+  const tried = box.cloneNode() as HTMLInputElement;
+  tried.value = kept;
+  return tried.value === kept ? kept : typed;
+}
 
 /**
  * The store's own fields for one person (lib/crm-rules.ts), each saved as
@@ -19,6 +45,20 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
   const [values, setValues] = useState(initial);
   const [saved, setSaved] = useState(initial);
 
+  // What was typed or picked before the page was ready is in the boxes, and React hears no change for it: taken in as
+  // soon as the page is, so no box is drawn back to the value of before and all of it is said as not saved.
+  const boxes = useRef<HTMLFieldSetElement>(null);
+  useEffect(() => {
+    const early: Record<string, string> = {};
+    for (const field of fields) {
+      const held = heldEarly(boxes.current?.querySelector(`#pf-${field.id}`), field.options);
+      if (held !== null) early[field.id] = held;
+    }
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (Object.keys(early).length) setValues((v) => ({ ...v, ...early }));
+    // Once, when the page is ready: from then on each change is heard.
+  }, []);
+
   const writing = useRef(false);
   const uncertain = useRef(false);
   const [pending, setPending] = useState(false);
@@ -28,10 +68,10 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
   useLeaveGuard(pending || writeUnconfirmed || changed.length > 0);
 
   async function save(field: CrmField, typed: string) {
+    // What the box holds, though React may not have heard it change: kept there whatever happens next.
+    setValues((v) => ({ ...v, [field.id]: typed }));
     if (writing.current || uncertain.current) return;
-    // A phone number or a web address is sent and kept in the form the store keeps it, so the link below matches it.
-    const value = !typed.trim() ? typed : field.type === "phone" ? crmPhone(typed) ?? typed : field.type === "url" ? crmUrl(typed) ?? typed : typed;
-    if ((saved[field.id] ?? "") === value) return;
+    if ((saved[field.id] ?? "") === typed) return;
     writing.current = true;
     setPending(true);
     setMessage("");
@@ -39,12 +79,14 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
       const response = await fetch("/api/store/crm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "value", person, field: field.id, value, mark }),
+        body: JSON.stringify({ action: "value", person, field: field.id, value: typed, mark }),
       });
       const answer = crmAnswer(response.ok, await response.json().catch(() => null));
       if (answer.ok) {
-        setSaved((s) => ({ ...s, [field.id]: value }));
-        setValues((v) => (v[field.id] === typed ? { ...v, [field.id]: value } : v));
+        // Shown in the form that the store kept it in, which the server says: the field may have changed since this page.
+        const kept = shownIn(boxes.current?.querySelector(`#pf-${field.id}`), answer.value ?? typed, typed);
+        setSaved((s) => ({ ...s, [field.id]: kept }));
+        setValues((v) => (v[field.id] === typed ? { ...v, [field.id]: kept } : v));
         toast(`${field.name} saved.`);
         return;
       }
@@ -69,7 +111,7 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
     <div className="mt-4">
       {message ? <p className="notice notice-warn mb-4" role="status">{message}</p> : null}
       <p role="status" className="mb-2 text-sm">{pending ? "Saving contact field…" : changed.length ? `${changed.length} contact field${changed.length === 1 ? " has" : "s have"} unsaved changes.` : "Contact fields match the last confirmed values."}</p>
-      <fieldset disabled={pending} aria-busy={pending} className="grid min-w-0 gap-4 sm:grid-cols-2">
+      <fieldset ref={boxes} disabled={pending} aria-busy={pending} className="grid min-w-0 gap-4 sm:grid-cols-2">
         <legend className="sr-only">Contact fields</legend>
         {fields.map((field) => {
           const id = `pf-${field.id}`;
@@ -78,7 +120,7 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
           return (
             field.type === "several" ? (
               // Several of a few choices (639 [GL7](2)): one box each, saved as it is ticked.
-              <fieldset key={field.id} className="block min-w-0">
+              <fieldset key={field.id} id={id} className="block min-w-0">
                 <legend className="field-label">{field.name}</legend>
                 <div className="mt-2 grid gap-1">
                   {field.options.map((option) => {

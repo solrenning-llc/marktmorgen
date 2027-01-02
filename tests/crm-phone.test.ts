@@ -58,7 +58,8 @@ is("a saved number offers the WhatsApp link", saved.includes('href="https://wa.m
 is("the link names what it does and the number", saved.includes("Open a WhatsApp chat with +" + "5585998765432"), true);
 is("it opens in a new tab and says so", /target="_blank"/.test(saved) && /rel="noopener noreferrer"/.test(saved) && saved.includes("new-tab-note"), true);
 const source = readFileSync("components/person-fields.tsx", "utf8");
+const route = readFileSync("app/api/store/crm/route.ts", "utf8");
 is("nothing is sent: the page only links, no fetch to WhatsApp", /fetch\([^)]*wa\.me/.test(source) || /api\.whatsapp|graph\.facebook/.test(source), false);
-is("the number is saved in the kept form", source.includes("crmPhone(typed)"), true);
+is("the page shows the number in the form it was kept in, as the server says it", [route.includes("value: fieldValue(field, body.value)"), source.includes("answer.value ?? typed, typed);")], [true, true]);
 
 done();

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { decodeCsvBytes } from "@/lib/csv";
 import { AffiliateCommissionHistory, INVOICES_CEILING_TEXT, INVOICES_UNLINKED_TEXT } from "@/components/affiliate-commission-history";
 import { AffiliateUnconfirmed, type WaitingLine } from "@/components/affiliate-unconfirmed";
 import type { AffiliateCommissionLine as LineView } from "@/lib/affiliate-commission-view";
@@ -81,7 +82,7 @@ const MESSAGES: Record<string, string> = {
   bonus: `A bonus needs a number of sales from 1 to ${MAX_BONUS_SALES} and an amount from 1 to 10,000, each number of sales once.`,
   amount: "Type the amount you paid, like 25 or 25.50.",
   date: "Pick the day you paid it.",
-  file: "That file could not be read as one of this store's payout files, so nothing was written down. Choose it again, as you downloaded it here. If that is the one you chose, write each payment down by hand with “Mark as paid”.",
+  file: "That file could not be read as one of this store's payout files in its currency now, so nothing was written down. Choose it again, as you downloaded it here. If you changed it since, write each payment down by hand with “Mark as paid”.",
   file_already: "Every payment in that file is written down already. Nothing was written again.",
   file_differs: "Nothing was written down: for at least one affiliate, that file pays more than they are owed now, or a PayPal payment to them is on its way. Look at what is owed and at the payouts on this page. For those you did pay, write each payment down by hand with “Mark as paid”.",
   refunds:
@@ -445,7 +446,7 @@ export function AffiliateStudio({
                     setBusy("batch");
                     setError(null);
                     const chosen = new FormData(e.currentTarget).get("file");
-                    const done = await postBatch({ date: batchDate, reference: batchReference, file: chosen instanceof File ? await chosen.text().catch(() => "") : "" });
+                    const done = await postBatch({ date: batchDate, reference: batchReference, file: chosen instanceof File ? await chosen.arrayBuffer().then((b) => decodeCsvBytes(new Uint8Array(b)), () => "") : "" });
                     setBusy(null);
                     if ("error" in done) {
                       setError({ where: "batch", text: done.error });

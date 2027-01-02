@@ -88,6 +88,7 @@ async function main(): Promise<void> {
     ["no time in the note", both.replace(/, \d{4}[^"]*UTC/, "")],
     ["no mark, as a file from before this change", both.replace(/UTC [0-9a-f]{12}/g, "UTC")],
     ["another address", both.replace("ben@example.com", "ben@example.net")],
+    ["the codes of two lines changed over", both.replace('"ana"', '"x"').replace('"ben"', '"ana"').replace('"x"', '"ben"')],
     ["a line taken out", `${ben}\r\n`],
     ["another store's, whose affiliates have the same codes", batchFile("paypal", owedLines(await readBook(store)), { ...store, statsId: "f".repeat(32) }, "2026-11-12").body],
     ["one affiliate twice", `${ana}\r\n${ana}\r\n`],
@@ -126,7 +127,7 @@ async function main(): Promise<void> {
   is("the same amounts on another day are another payment", [at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:00Z"), at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:01Z")], [true, false]);
   is("and so are those of the other file made in the same second", at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:00Z", "worksheet"), false);
   is("yen as a spreadsheet groups them are not read as one", readPaidFile(batchFile("worksheet", owedLines(all), { ...store, currency: "jpy" }, "2026-11-12").body.replace(/"601500"/, '"601,500"'), all, { ...store, currency: "jpy" }), null);
-  is("nor is a file with somebody who is not in the program any more", readPaidFile(batchFile("worksheet", owedLines(all), store, "2026-11-12").body, { ...all, rows: [] }, store), null);
+  is("nor is a file with somebody whom the book does not hold", readPaidFile(batchFile("worksheet", owedLines(all), store, "2026-11-12").body, { ...all, rows: [] }, store), null);
   is("a file from before the store changed its currency is not read in the new one", readPaidFile(batchFile("worksheet", owedLines(all), store, "2026-11-12").body, all, { ...store, currency: "eur" }), null);
   is("the note fits where it did", batchFile("worksheet", owedLines(all), { ...store, name: "N".repeat(200) }, "2026-11-12").body.split('","')[13]?.length, 120);
   for (const currency of ["usd", "eur", "jpy"] as const) {
@@ -151,7 +152,7 @@ async function main(): Promise<void> {
   part("The studio's form sends the file (components/affiliate-studio.tsx)");
   const studio = readFileSync("components/affiliate-studio.tsx", "utf8");
   is("its chooser is the field that is read", [/name="file" type="file"/.test(studio), studio.includes('new FormData(e.currentTarget).get("file")')], [true, true]);
-  is("one that cannot be read any more is sent empty, and refused with words", studio.includes('file: chosen instanceof File ? await chosen.text().catch(() => "") : ""'), true);
+  is("one that cannot be read any more is sent empty, and refused with words", studio.includes('file: chosen instanceof File ? await chosen.arrayBuffer().then((b) => decodeCsvBytes(new Uint8Array(b)), () => "") : ""'), true);
   done();
 }
 

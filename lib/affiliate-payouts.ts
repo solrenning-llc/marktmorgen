@@ -196,7 +196,7 @@ function rowsOf(text: string, currency: string) {
 
 /** A file's mark: twelve hex characters that only this store's file with these lines, made at this time, has. */
 function fileMark(store: Store, made: string, rows: ReturnType<typeof rowsOf>): string {
-  const lines = rows.map((row) => [row.affiliate, row.to, row.cents, row.code, row.worksheet].join("|")).sort();
+  const lines = rows.map((row) => [row.affiliate, row.to, row.cents, row.worksheet].join("|")).sort();
   return createHash("sha256").update(["payout-file", store.statsId, made, ...lines].join("\n")).digest("hex").slice(0, 12);
 }
 
@@ -206,8 +206,8 @@ type PaidLine = { aff: string; cents: number; id: string };
 /**
  * The lines of a file batchFile made for this store, either shape, as the creator chose it after paying (#4479); null
  * for any other: another store's, one with an amount, an address or a line changed (a spreadsheet that wrote "1,001"
- * for 1001 yen), one in a currency that the store has left, or one with an affiliate who is not in the program any more. A payout's id is the file's mark and the affiliate,
- * so the same file written down again writes nothing (addPayoutOnce).
+ * for 1001 yen), one in a currency that the store has left, or one with an affiliate the book does not hold. A
+ * payout's id is the file's mark and the affiliate, so the same file written down again writes nothing (addPayoutOnce).
  */
 export function readPaidFile(text: string, book: Book, store: Store): PaidLine[] | null {
   const rows = rowsOf(text, store.currency);

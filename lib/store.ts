@@ -374,6 +374,11 @@ export type Store = {
    */
   extra: boolean;
   createdAt: string;
+  /**
+   * The addresses that it moved away from (moveAccount), the last one last: the folder its files stay in there (`at`,
+   * storeFolder's hash, never the address) and from when to when (ms) it put them there.
+   */
+  stays?: Stay[];
   /** First explicit draft publication observed after activation tracking began; absent for older stores. */
   firstOfferPublishedAt?: string;
   /** True only for stores registered after activation tracking was installed. */
@@ -1030,6 +1035,27 @@ export async function imageFolder(email: string): Promise<string> {
   return (await sha256Hex(`nimbus-images:${email.toLowerCase()}`)).slice(0, 24);
 }
 
+/** One stay of a store at an address that it left since. */
+type Stay = { at: string; from: number; to: number };
+/** The stays a store's record keeps: what it left in an older folder is found there no more, should it come back. */
+const MOST_STAYS = 20;
+
+/**
+ * Since when (ms) a store is at its address: its opening, or its last move. From the start of that second, since a
+ * file's own date may say no more. NaN when its last stay does not read: then nothing is told to be there since.
+ */
+function heldSince(store: Pick<Store, "createdAt" | "stays">): number {
+  return Math.floor(Math.max(Date.parse(store.createdAt) || 0, store.stays?.length ? store.stays.at(-1)!.to : 0) / 1000) * 1000;
+}
+
+/**
+ * Whether what was put in the folder of a store's address at a time (ms) is its own: it has been there since before
+ * then, or it was there at that time, before it left and came back. A stay that does not say when counts for none.
+ */
+export function ownsFrom(store: Pick<Store, "createdAt" | "stays">, folder: string, at: number): boolean {
+  return at >= heldSince(store) || (store.stays ?? []).some((stay) => stay.at === folder && Number.isFinite(stay.from) && at >= stay.from && at <= stay.to);
+}
+
 /** A record's held links, and the entries it could not read, kept as they are (lib/takedown-hold.ts). */
 function heldOf(value: Record<string, unknown>): Pick<Store, "heldLinks" | "heldUnread"> {
   const all = [...(Array.isArray(value.heldLinks) ? value.heldLinks : []), ...(Array.isArray(value.heldUnread) ? value.heldUnread : [])];
@@ -1229,6 +1255,8 @@ function parseStore(raw: unknown): Store | null {
       // Stores written before this existed were never disconnected after it.
       paypalStoppedAt: Number.isSafeInteger(value.paypalStoppedAt) && (value.paypalStoppedAt as number) > 0 ? (value.paypalStoppedAt as number) : 0,
       paypalPast: parsePayPalSeller(value.paypalPast),
+      // Last, where a move writes it: what a broken move left is compared as text (settleDoubledStore).
+      ...(Array.isArray(value.stays) ? { stays: value.stays as Stay[] } : {}),
     };
   } catch {
     return null;
@@ -2029,12 +2057,12 @@ function recordJson(store: Store): string {
 }
 
 /**
- * A store record's fingerprint without its address: what a move writes at its
+ * A store record's fingerprint without its address and its stays at others: what a move writes at its
  * new address, so that a copy left behind by a broken move can be known for
  * one nobody edited since (settleDoubledStore).
  */
 export async function copyPrint(store: Store): Promise<string> {
-  return sha256Hex(`nimbus-move-copy:${recordJson({ ...store, email: "" })}`);
+  return sha256Hex(`nimbus-move-copy:${recordJson({ ...store, email: "", stays: undefined })}`);
 }
 
 function byteLength(text: string): number {
@@ -3127,7 +3155,7 @@ async function putBack(one: MovedStore, landed: boolean): Promise<boolean> {
  * copyPrint noted with the move's record, and its whole stored record exactly
  * what its reader gives back, at its own address), however the store itself changed
  * since (its daily jobs and Stripe's answers write to it by its id); without
- * that print, only when the two records are the same but for the address.
+ * that print, only when the two records are the same but for the address and the stay that the move added.
  * A copy somebody edited is never deleted: null is answered and the record
  * stays for a person (scripts/move-repair.mjs). Answers the address that
  * keeps it, or null when that cannot be told.
@@ -3144,7 +3172,7 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
       const home = typeof points === "string" ? points.toLowerCase() : "";
       if ((home !== from && home !== to) || byId !== home) return null;
       // The copy left behind: deleted only while it is still what the move wrote (review of #2140), or, with no
-      // print noted, while both records are the same but for the address.
+      // print noted, while both records are the same but for the address and the stay that the move added.
       const left = home === from ? b : a;
       const leftAt = home === from ? to : from;
       // With a print, the whole stored record is compared too, not only its print, which is taken without the
@@ -3154,7 +3182,7 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
       if (!record) throw new UnknownReplyError("a doubled store's losing copy");
       const untouched = record[0] === recordJson(left) && (copy
         ? (await copyPrint(left)) === copy
-        : recordJson({ ...a, email: "" }) === recordJson({ ...b, email: "" }));
+        : recordJson({ ...a, email: "", stays: undefined }) === recordJson({ ...b, email: "", stays: undefined }));
       if (!untouched) return null;
       const read = repliesFor(await redisPipeline([["SMEMBERS", await accountKey(from)]]), 1);
       // Rule 30: the same exact read as accountStores; an unknown member stops the repair before any write.
@@ -3229,7 +3257,7 @@ export async function moveAccount(
     // made to one of them in the same instant is neither lost nor undone.
     const refs = (await accountStores(from)).filter((other) => other.extra).map(storeRef);
     return withStores(refs, async (others) => {
-      const next: Store = { ...store, email: to };
+      const next: Store = { ...store, email: to, stays: [...(store.stays ?? []), { at: await storeFolder(from), from: heldSince(store), to: Date.now() }].slice(-MOST_STAYS) };
       const moved = others.map(({ store: other, held: lock }) => ({ before: other, next: { ...other, email: to }, lock }));
       // The same checks as every other write (guardRecord), before anything is
       // written: each record keeps its catalog and every product in it.

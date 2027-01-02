@@ -69,7 +69,7 @@ import { type FencedChange, type Held as LockHeld, LockBusyError, applyIfHeld, h
 import { CLOSING, type Closing, closingFamilyOf } from "@/lib/data-families";
 import { CLAIM_PAGES, CLAIMS_LEFT_DAYS, DEL_BATCH, FOLLOW_BATCH, RENEWALS_AT_ONCE, closesStore } from "@/lib/plan-closing-rules";
 import { standingOf } from "@/lib/plan-standing";
-import { idsIn } from "@/lib/data-recount";
+import { idsIn, idsOfRecord } from "@/lib/data-recount";
 import { readAllListings } from "@/lib/catalog";
 import { readCourses } from "@/lib/course";
 import { readFlows } from "@/lib/flows";
@@ -212,10 +212,10 @@ export async function marksOf(store: Store): Promise<{ marks: string[]; files: {
   return { marks: [...found].sort(), files: filesIn([listings, courses]) };
 }
 
-/** The ids the store record itself names: its own (store, stats, list, calls, catalog, community, files' folder, photo) and every id-like word in it. */
+/** The ids the store record itself names: its own (store, stats, list, calls, catalog, community, files' folder, photo) and every id-like word in it (idsOfRecord). */
 async function recordIds(store: Store): Promise<string[]> {
   const own = [store.sid, store.statsId, store.listId, store.callsId, store.catalog?.id, store.community?.id, await storeFolder(storeRef(store)), store.photoId];
-  return [...own.filter((id): id is string => typeof id === "string" && id.length >= 6), ...idsIn(JSON.stringify(store))];
+  return [...own.filter((id): id is string => typeof id === "string" && id.length >= 6), ...idsOfRecord(store)];
 }
 
 /** Whether another store of the same owner sells through the same Stripe account: then its account's records are not this store's to delete. */

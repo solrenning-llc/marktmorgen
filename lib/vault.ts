@@ -701,7 +701,7 @@ export async function writeVault(pathname: string, bytes: Uint8Array, contentTyp
   return answer.status === 200;
 }
 
-/** One page of what is kept under a prefix: each file's path and size, and where to go on from. */
+/** One page of what is kept under a prefix: each file's path, size and when it was written (ms, NaN when the page does not say), and where to go on from. */
 /** Listing evidence is data: a repeated field or one with unsupported attributes or namespace
  * that this adapter cannot interpret is unavailable, never an absent zero.
  * This is not a general XML validator or a bound on network/body bytes. */
@@ -712,7 +712,7 @@ function listingField(xml: string, name: "IsTruncated" | "KeyCount" | "MaxKeys")
   return openings.length === 1 && fields.length === 1 ? fields[0][1] : null;
 }
 
-export async function listVault(prefix: string, cursor?: string): Promise<{ files: { pathname: string; bytes: number }[]; cursor: string | null } | null> {
+export async function listVault(prefix: string, cursor?: string): Promise<{ files: { pathname: string; bytes: number; at: number }[]; cursor: string | null } | null> {
   const config = vaultConfig();
   if (!config) return null;
   const url = new URL(`${config.endpoint}/${config.bucket}`);
@@ -724,7 +724,7 @@ export async function listVault(prefix: string, cursor?: string): Promise<{ file
   if (answer.status !== 200) return null;
   const truncated = listingField(answer.text, "IsTruncated");
   if (!answer.text.includes("<ListBucketResult") || !answer.text.includes("</ListBucketResult>") || (truncated !== "true" && truncated !== "false")) return null;
-  const files: { pathname: string; bytes: number }[] = [];
+  const files: { pathname: string; bytes: number; at: number }[] = [];
   const entries = answer.text.match(/<Contents>[\s\S]*?<\/Contents>/g) ?? [];
   if (entries.length > 1000 || (answer.text.match(/<(?:[A-Za-z_][A-Za-z0-9_.-]*:)?Contents[^A-Za-z0-9_.:-]/g) ?? []).length !== entries.length) return null;
   for (const name of ["KeyCount", "MaxKeys"] as const) {
@@ -740,7 +740,7 @@ export async function listVault(prefix: string, cursor?: string): Promise<{ file
     const size = tag(entry, "Size");
     const bytes = size && /^\d+$/.test(size) ? Number(size) : NaN;
     if (!pathname || !pathname.startsWith(prefix) || !Number.isSafeInteger(bytes) || bytes < 0) return null;
-    files.push({ pathname, bytes });
+    files.push({ pathname, bytes, at: Date.parse(tag(entry, "LastModified") ?? "") });
   }
   const more = truncated === "true" ? tag(answer.text, "NextContinuationToken") : null;
   if (truncated === "true" && !more) return null;

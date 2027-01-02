@@ -1360,6 +1360,8 @@ export async function openCourseLink(token: string): Promise<LinkGrant | null> {
 // ------------------------------------------------------------ drip emails
 
 const DRIP_SET = "nl:courses:drip";
+/** How many days after a module opened its email may still go: a daily run looks at it that many times. */
+const DRIP_DAYS = 3;
 const dripMailKey = (courseId: string, email: string, moduleId: string) =>
   `nl:course:${courseId}:dripmail:${emailKey(email)}:${moduleId}`;
 /**
@@ -1421,18 +1423,30 @@ export async function registerDrip(store: Store, product: Listing, course: Cours
  * Tells each student when a module opens for them. Once per student and
  * unit, and only for modules that opened in the last three days, so a
  * course that gains a drip module does not email about months gone by.
+ *
+ * Nobody new is written to after `until`. Each day starts a third of the list further on, so a course at its end is
+ * among the first on one of those three days (#4584).
  */
 export async function sendDripEmails(
   load: (handle: string) => Promise<Store | null>,
   loadCourse: (id: string) => Promise<Course | null>,
   origin: string,
   nowSeconds = Math.floor(Date.now() / 1000),
+  until = Number.POSITIVE_INFINITY,
 ): Promise<{ sent: number; courses: number }> {
   const counts = { sent: 0, courses: 0 };
   if (!isRedisConfigured()) return counts;
   const [raw] = await redisPipeline([["SMEMBERS", DRIP_SET]]);
-  const members = Array.isArray(raw) ? (raw as string[]) : [];
+  const listed = Array.isArray(raw) ? (raw as string[]).sort() : [];
+  const first = Math.floor((listed.length * (Math.floor(nowSeconds / 86_400) % DRIP_DAYS)) / DRIP_DAYS);
+  const members = [...listed.slice(first), ...listed.slice(0, first)];
+  const late = () => {
+    if (Date.now() < until) return false;
+    console.warn("the drip emails' time is over; the rest waits for the next run");
+    return true;
+  };
   for (const member of members) {
+    if (late()) break;
     const [courseId, handle, productId] = member.split("|");
     const store = await load(handle);
     const product = store ? await readListing(store, productId) : null;
@@ -1451,7 +1465,7 @@ export async function sendDripEmails(
     }
     counts.courses += 1;
     const { students } = read;
-    const within = (at: number) => at <= nowSeconds && at >= nowSeconds - 3 * 86_400;
+    const within = (at: number) => at <= nowSeconds && at >= nowSeconds - DRIP_DAYS * 86_400;
     // The students who paid for it again after their row's day (noteBoughtAgain): one SMEMBERS, read exactly; unknown
     // looks at nobody this run, and the next run asks again.
     const againRead = repliesFor(await redisPipeline([["SMEMBERS", againKey(course.id)]]), 1)?.[0];
@@ -1485,6 +1499,7 @@ export async function sendDripEmails(
     };
     for (const student of students) {
       if (student.blocked) continue;
+      if (late()) return counts;
       // What the course page opens this course from (courseLedger), read once for a student with a module to announce.
       let start: DripStart | null = null;
       let since = student.since;

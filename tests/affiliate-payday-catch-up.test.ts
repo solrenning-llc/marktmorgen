@@ -166,7 +166,7 @@ async function main(): Promise<void> {
     // The month could not be confirmed kept: nothing is pressed, the hold runs out, and the next day's run pays.
     const store = await autoPayStore();
     redis.pipeline = (async (commands: (string | number)[][]) => {
-      if (commands.some((c) => (c[0] === "EXPIRE" || (c[0] === "SET" && c[2] === "kept")) && String(c[1]).startsWith("nl:aff:payday:"))) throw new Error("no answer");
+      if (commands.some((c) => (c[0] === "EXPIRE" && String(c[1]).startsWith("nl:aff:payday:")) || (c[0] === "EVAL" && String(c[5]).startsWith("nl:aff:payday:") && c.includes("kept")))) throw new Error("no answer");
       return pipeline2(commands);
     }) as typeof redis.pipeline;
     const unkept = await run();

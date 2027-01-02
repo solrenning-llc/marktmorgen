@@ -2,8 +2,9 @@
  * Once-only emails read their Redis answers exactly (CX-123 rule 24).
  *
  * 1. The affiliate payday email (lib/affiliate-payday.ts): the store's month
- *    is claimed with SET NX before it goes. A claim answered in any other shape
- *    than "OK" or nil is never read as ours: the store is not written to on it.
+ *    is claimed in one script before it goes, while the store is live. A claim
+ *    answered in any other shape than its script's own is never read as ours:
+ *    the store is not written to on it.
  * 2. The usage watch's over-allowance notice (app/api/cron/usage/route.ts):
  *    the list of stores already told is read before anybody is written to. A
  *    list that is not nil or a JSON list of names is never read as "nobody
@@ -72,7 +73,7 @@ const MALFORMED: [string, () => unknown[]][] = [
   ["no reply at all", () => []],
   ["undefined", () => [undefined]],
   ["QUEUED", () => ["QUEUED"]],
-  ["a number", () => [1]],
+  ["a number", () => [7]],
   ["two replies", () => ["OK", "OK"]],
 ];
 
@@ -100,16 +101,17 @@ async function payday(): Promise<void> {
   ]);
   const month = `${PAYNOW.getUTCFullYear()}-${String(PAYNOW.getUTCMonth() + 1).padStart(2, "0")}`;
   const claim = `nl:aff:payday:${statsId}:${month}`;
-  const isClaim = (c: (string | number)[]) => c[0] === "SET" && c[1] === claim;
+  // The claim is taken only while the store is live, in one script (lib/store-live-cache.ts claimWhileStoreLive).
+  const isClaim = (c: (string | number)[]) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:store-claim-live:") && c[5] === claim;
   // What a run did for the store: the emails it counts as sent, and whether it went past the claim, that is took
-  // it (its SET NX answered "OK"). The PayPal link is read before the claim since Claude 5's MEDIUM on 91815567,
+  // it (its script answered 1). The PayPal link is read before the claim since Claude 5's MEDIUM on 91815567,
   // so a read of it no longer tells.
   const run = async () => {
     let took = false;
     const watch = redis.pipeline;
     redis.pipeline = (async (commands: (string | number)[][]) => {
       const replies = await watch(commands);
-      if (commands.length === 1 && isClaim(commands[0]) && Array.isArray(replies) && replies.length === 1 && replies[0] === "OK") took = true;
+      if (commands.length === 1 && isClaim(commands[0]) && Array.isArray(replies) && replies.length === 1 && replies[0] === 1) took = true;
       return replies;
     }) as typeof redis.pipeline;
     try {
@@ -137,7 +139,7 @@ async function payday(): Promise<void> {
 
   part("Payday: confirmed absence still sends");
   await pipeline([["DEL", claim]]);
-  is("no claim yet, SET NX answers OK: the email goes", await run(), { sent: 1, pastTheClaim: true });
+  is("no claim yet, taken now: the email goes", await run(), { sent: 1, pastTheClaim: true });
 }
 
 async function told(): Promise<void> {

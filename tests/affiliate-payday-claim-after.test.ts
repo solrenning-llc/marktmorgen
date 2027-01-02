@@ -66,7 +66,7 @@ async function main(): Promise<void> {
       throw new Error("the function stopped here (test)");
     }
     const replies = await pipeline(commands);
-    if (commands.some((c) => c[0] === "SET" && c[1] === `nl:aff:payday:${statsId}:2026-11` && c.includes("NX"))) claimed = true;
+    if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:store-claim-live:") && c[5] === `nl:aff:payday:${statsId}:2026-11`)) claimed = true;
     return replies;
   }) as typeof redis.pipeline;
   const stopped = await run();

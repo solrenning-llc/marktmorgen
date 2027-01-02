@@ -20,7 +20,7 @@
  * taken and does nothing.
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { claimMark } from "@/lib/claim-mark";
+import { claimWhileStoreLive, setWhileStoreLive } from "@/lib/store-live-cache";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { NIMBUS_FROM, isSenderConfigured, sendEmailOutcome } from "@/lib/email";
 import { SITE_URL } from "@/lib/site-url";
@@ -64,12 +64,15 @@ function monthOf(now: Date): string {
 /**
  * Claims this store's payday for this month. True the first time, false
  * every time after, which is what makes the job safe to run twice. Read
- * exactly (lib/claim-mark.ts, CX-123 rule 24): a claim answered in another
+ * exactly (CX-123 rule 24): a claim answered in another
  * shape and not read back as ours is never ours, and throws, so the store is
- * counted as failed and nobody is written to or paid on it.
+ * counted as failed and nobody is written to or paid on it. Taken only while
+ * the store is live, in one step (lib/store-live-cache.ts): one erased while
+ * its book was read gets no key of its back, and nobody is written to or paid
+ * for it (#5168).
  */
-async function claimMonth(statsId: string, month: string): Promise<boolean> {
-  const got = await claimMark(`nl:aff:payday:${statsId}:${month}`, HOLD_SECONDS);
+async function claimMonth(store: Store & { statsId: string }, month: string): Promise<boolean> {
+  const got = await claimWhileStoreLive(store, `nl:aff:payday:${store.statsId}:${month}`, HOLD_SECONDS);
   if (got === "unknown") throw new UnknownReplyError("a store's payday claim");
   return got === "ours";
 }
@@ -77,11 +80,11 @@ async function claimMonth(statsId: string, month: string): Promise<boolean> {
 /**
  * Makes the month's claim the month's own, once its email went or may have, or before a press (payday). The EXPIRE
  * is tried twice; when neither is confirmed, the mark is written again for the month (SET ... EX), so a hold that ran
- * out meanwhile is put back too. True once Redis confirms one of them. A failure of all three is said: then, and only
+ * out meanwhile is put back too, while the store is live. True once Redis confirms one of them. A failure of all three is said: then, and only
  * then, the hold runs out and a later run that month may write again (Claude 4 on #4667).
  */
-async function keepMonth(statsId: string, month: string): Promise<boolean> {
-  const key = `nl:aff:payday:${statsId}:${month}`;
+async function keepMonth(store: Store & { statsId: string }, month: string): Promise<boolean> {
+  const key = `nl:aff:payday:${store.statsId}:${month}`;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       if (repliesFor(await redisPipeline([["EXPIRE", key, CLAIM_SECONDS]]), 1)?.[0] === 1) return true;
@@ -90,7 +93,7 @@ async function keepMonth(statsId: string, month: string): Promise<boolean> {
     }
   }
   try {
-    if (repliesFor(await redisPipeline([["SET", key, "kept", "EX", CLAIM_SECONDS]]), 1)?.[0] === "OK") return true;
+    if ((await setWhileStoreLive(store, key, "kept", CLAIM_SECONDS)) === "kept") return true;
   } catch {
     // Said below.
   }
@@ -104,7 +107,7 @@ async function keepMonth(statsId: string, month: string): Promise<boolean> {
  */
 async function sendAndKeep(store: Store & { statsId: string }, month: string, message: Parameters<typeof sendEmailOutcome>[0]): Promise<boolean> {
   const outcome = await sendEmailOutcome(message);
-  if (outcome !== "refused") await keepMonth(store.statsId, month);
+  if (outcome !== "refused") await keepMonth(store, month);
   return outcome === "sent";
 }
 
@@ -348,7 +351,8 @@ async function payday(store: Store, month: string, dayOfMonth: number): Promise<
   }
   // Claimed last, so that whichever run gets here first is the only one that
   // sends. A second run reads the same book and stops here.
-  if (!(await claimMonth(store.statsId, month))) return false;
+  const live = { ...store, statsId: store.statsId };
+  if (!(await claimMonth(live, month))) return false;
   // Paying by itself, from the creator's own PayPal (lib/paypal-payouts.ts):
   // the email then says what was sent, or why it could not be.
   // Paid by itself only on a book read whole: refunds and disputes, and every membership and plan payment (audit A1),
@@ -360,7 +364,7 @@ async function payday(store: Store, month: string, dayOfMonth: number): Promise<
     // a run stopped mid-press never lets a later run this month press again. Not confirmed kept, nothing is pressed;
     // the hold runs out and a later run tries again. Whoever a press did not pay stays owed: in the next payday's
     // batch and on the studio's own press, never dropped.
-    if (!(await keepMonth(store.statsId, month))) throw new UnknownReplyError("a store's payday month, kept before its auto-pay");
+    if (!(await keepMonth(live, month))) throw new UnknownReplyError("a store's payday month, kept before its auto-pay");
     const paid = await payWithPayPal(store);
     const { subject, text } = autoPayEmail(paid, book.currency, paypalLeftOut(book, away));
     const outcome = await sendEmailOutcome({ meter: { by: "store", store: store, kind: "email" }, from: NIMBUS_FROM, to: store.email, subject, text, idempotencyKey: `aff-payday-${store.statsId}-${month}` });
@@ -387,7 +391,7 @@ async function payday(store: Store, month: string, dayOfMonth: number): Promise<
     leadsCents: book.lines.filter((l) => l.how === "lead" && l.status !== "approved" && l.currency === book.currency).reduce((sum, l) => sum + l.commission, 0),
     linkUnread,
   });
-  return sendAndKeep({ ...store, statsId: store.statsId }, month, { meter: { by: "store", store: store, kind: "email" },
+  return sendAndKeep(live, month, { meter: { by: "store", store: store, kind: "email" },
     from: NIMBUS_FROM,
     to: store.email,
     subject,

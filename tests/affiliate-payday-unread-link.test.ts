@@ -69,7 +69,7 @@ type Commands = (string | number)[][];
 const linkRead = (c: Commands) => c.length === 1 && c[0][0] === "GET" && c[0][1] === `nl:pp:${STATS}`;
 const at13 = (day: number) => new Date(Date.UTC(2026, 10, day, 13, 0, 0));
 const claimKey = `nl:aff:payday:${STATS}:2026-11`;
-// The month's claim holds a value only its run writes (lib/claim-mark.ts, claimMark, since main's exact payday claim):
+// The month's claim holds a value only its run writes (lib/store-live-cache.ts, claimWhileStoreLive):
 // "taken" is any text there, not one fixed value.
 const claimed = async () => typeof (await real([["GET", claimKey]]))[0] === "string";
 const UNREAD = "could not read your PayPal connection";

@@ -56,12 +56,17 @@ async function main(): Promise<void> {
   is("an order that keeps no figure names none", await named({ trial_days: "7", every: "year" }, trial), []);
 
   part("The subscription sent with the order");
-  const at = (...amounts: unknown[]) => ({ id: "sub_kilnmember01", items: { data: amounts.map((unit_amount) => ({ price: { unit_amount } })) } });
+  const monthly = { interval: "month", interval_count: 1 };
+  const as = (unit_amount: unknown, recurring: unknown = monthly) => ({ id: "sub_kilnmember01", items: { data: [{ price: { unit_amount, recurring } }] } });
   const bought = { trial_days: "7", first_cents: "2000" };
-  is("still as it was bought: $20", await named(bought, trial, at(2000)), ["$20"]);
-  is("switched in its free trial: the $200 it has now, not the $20 it was bought at", await named(bought, trial, at(20000)), ["$200"]);
-  for (const price of [undefined, null, 0, -2000, 2000.5, "2000"]) is(`a price of ${JSON.stringify(price)}: none is named`, await named(bought, trial, at(price)), []);
-  is("no price at all: none is named", [await named(bought, trial, at()), await named(bought, trial, { id: "sub_kilnmember01" })], [[], []]);
+  is("still as it was bought: $20", await named(bought, trial, as(2000)), ["$20"]);
+  is("switched in its free trial: the $200 it has now, not the $20 it was bought at", await named(bought, trial, as(20000)), ["$200"]);
+  for (const price of [undefined, null, 0, -2000, 2000.5, "2000"]) is(`a price of ${JSON.stringify(price)}: none is named`, await named(bought, trial, as(price)), []);
+  is("no price at all: none is named", [await named(bought, trial, { id: "sub_kilnmember01", items: { data: [] } }), await named(bought, trial, { id: "sub_kilnmember01" })], [[], []]);
+
+  const yearly = { interval: "year", interval_count: 1 };
+  is("paid yearly, as its order says: $200", await named({ ...bought, every: "year" }, trial, as(20000, yearly)), ["$200"]);
+  for (const [what, every] of [["a year", yearly], ["three months", { interval: "month", interval_count: 3 }], ["nothing that reads", null]] as const) is(`charged every month by its order and now every ${what}: none is named`, await named(bought, trial, as(20000, every)), []);
 
   part("Moved from another platform");
   const moved = { firstChargeAt: now + 20 * 86_400 };

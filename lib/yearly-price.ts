@@ -73,12 +73,14 @@ export const FIRST_CENTS_KEY = "first_cents";
  * The price of the first charge after a membership's free trial, or on the day a moved one renews: the one that its
  * subscription has, where Stripe sent it with the order, since the member may have switched in the trial; otherwise the
  * one its checkout was made with, kept on the order. Never the one the product has now (#4644, #4723). Null when it does
- * not read: the amount is then left unsaid.
+ * not read, or the subscription is not charged as often as the words beside it say (`every`): it is then left unsaid.
  */
-export function firstChargeCents(metadata: unknown, subscription: unknown): number | null {
+export function firstChargeCents(metadata: unknown, subscription?: unknown, every?: { interval: string; count: number } | null): number | null {
   if (subscription && typeof subscription === "object") {
-    const price = (subscription as { items?: { data?: { price?: { unit_amount?: unknown } | null }[] } }).items?.data?.[0]?.price?.unit_amount;
-    return typeof price === "number" && Number.isSafeInteger(price) && price > 0 ? price : null;
+    const price = (subscription as { items?: { data?: { price?: { unit_amount?: unknown; recurring?: { interval?: unknown; interval_count?: unknown } | null } | null }[] } }).items?.data?.[0]?.price;
+    const cents = price?.unit_amount as number;
+    const asSaid = price?.recurring?.interval === every?.interval && price?.recurring?.interval_count === every?.count;
+    return asSaid && Number.isSafeInteger(cents) && cents > 0 ? cents : null;
   }
   const kept = (metadata as Record<string, unknown> | null | undefined)?.[FIRST_CENTS_KEY];
   return typeof kept === "string" && /^[1-9][0-9]{0,11}$/.test(kept) ? Number(kept) : null;

@@ -12,6 +12,7 @@ import {
   type CommunityImage,
   addComment,
   createPost,
+  PostNotWritten,
   deleteComment,
   deletePost,
   editComment,
@@ -59,6 +60,13 @@ import { memberLinksFromForm } from "@/lib/member-links";
 
 /** The most a form here may weigh: a full post with its picture's details. */
 const MAX_FORM_BYTES = 40_000;
+
+/**
+ * A picture whose way back to its member was not confirmed. Not asked again: had the first asking landed, the member
+ * may have posted the picture since, and a second one would take it from that post. It is kept, and the log says so.
+ */
+const notGivenBack = (error: unknown): void =>
+  console.error("could not confirm that a community picture went back to its member; it and its place may be kept", error);
 
 const OWNER_ONLY = new Set(["hide", "unhide", "hide-comment", "unhide-comment", "pin", "unpin", "start", "unstart", "mute", "unmute"]);
 /** Acts that are not counted: taking away what was counted when it was made. */
@@ -246,17 +254,19 @@ export async function POST(request: NextRequest) {
         const w = side(field("img_w", 6));
         const h = side(field("img_h", 6));
         // Only a picture of this community's own folder is ever taken (Claude 6 on #3414): one taken and then refused
-        // by the check below as "path" would keep a mark nothing removes.
+        // by the check below as "path" would keep a mark nothing removes. When the taking itself does not answer, the
+        // picture stays as it is: its mark reads the same as one that a post of theirs already shows, so giving it back
+        // on a guess could take it from that post. The member then sends another picture.
         if (!ownsCommunityImage(path, id) || !(await takeCommunityUpload(path, key))) return back(fromPage, "image");
         let checked: Awaited<ReturnType<typeof checkCommunityImage>>;
         try {
           checked = await checkCommunityImage(path, id, blobImages);
         } catch (error) {
           // Still this member's, for when they send the form again (never anybody else's: lib/community-files.ts).
-          await untakeCommunityUpload(path, key).catch(() => {});
+          await untakeCommunityUpload(path, key).catch(notGivenBack);
           throw error;
         }
-        if (checked === "missing") await untakeCommunityUpload(path, key).catch(() => {});
+        if (checked === "missing") await untakeCommunityUpload(path, key).catch(notGivenBack);
         if (checked !== "ok" || !w || !h) {
           // A picture refused here was deleted by the check, or is deleted now: its place goes back.
           if (checked !== "missing" && checked !== "path") await dropCommunityImage(path);
@@ -274,6 +284,8 @@ export async function POST(request: NextRequest) {
           waiting = await holdPost(id, { space: chosen.id, author: key, title, text, img, kind: "post", poll }, store);
         } catch (error) {
           if (error instanceof DataRoomError && img) await dropCommunityImage(img.path);
+          // Certainly not held (it failed before its own write): the picture is the member's again, as for a post.
+          else if (error instanceof PostNotWritten && img) await untakeCommunityUpload(img.path, key).catch(notGivenBack);
           throw error;
         }
         if (!waiting.ok) {
@@ -282,14 +294,18 @@ export async function POST(request: NextRequest) {
         }
         return back(fromPage, "held", `held-${waiting.held.id}`);
       }
-      // Not given back if this fails: the post may have been written anyway,
-      // and a picture must never end up in two posts.
+      // Given back only when certainly not written (PostNotWritten, DataRoomError); a failure of the write itself keeps
+      // it: the post may exist, and a picture must never end up in two posts.
       let made: Awaited<ReturnType<typeof createPost>>;
       try {
         made = await createPost(id, { space: chosen.id, author: key, title, text, img, kind: announce ? "announcement" : "post", poll }, store);
       } catch (error) {
         // No room in the store's data room: nothing was written, and the picture goes back.
         if (error instanceof DataRoomError && img) await dropCommunityImage(img.path);
+        // Certainly not written (it failed before the post's own write): the picture is the member's again, listed for
+        // the sweep, which deletes it and gives its place back a day later unless they post it again (issue #3974).
+        // A failure of the write itself still keeps it: the post may exist.
+        else if (error instanceof PostNotWritten && img) await untakeCommunityUpload(img.path, key).catch(notGivenBack);
         throw error;
       }
       if (!made.ok) {

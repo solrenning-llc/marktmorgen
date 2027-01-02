@@ -40,7 +40,7 @@ export function StudioFocusClear() {
       if (!(control instanceof Element)) return;
       // Every sticky <header> and section bar, never only the first <header> in the document (Claude 5 on #3757).
       const bars = Array.from(document.querySelectorAll("header, [data-studio-nav]")).filter((bar) => getComputedStyle(bar).position === "sticky");
-      const inBars = bars.some((bar) => bar.contains(control));
+      const inBars = bars.some((bar) => bar.contains(control)) || control.closest("[data-studio-menu]") !== null; // The menu is never under them.
       const inDialog = control.closest('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]') !== null;
       if (pressing || inBars || inDialog || bars.length === 0) return;
       const by = focusScrollBy({

@@ -7,11 +7,13 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createElement } from "react";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
+import { StudioFocusClear } from "@/components/studio-focus-clear";
 import { StudioMenu } from "@/components/studio-menu";
 import { BAR_PLACES, NO_MENU, STUDIO_MENU, menuFor, placeOf } from "@/lib/studio-menu";
 import { studioPath } from "@/lib/studio-route";
 import { type Role, can } from "@/lib/team-roles";
 import { done, is, part } from "./check";
+import { mount } from "./client-hooks";
 
 const linksOf = (role: Role) => menuFor((permission) => can(role, permission), (segment) => studioPath({ sid: "s1" }, "", segment));
 
@@ -84,5 +86,34 @@ const rule = (selector: string, property: string) => {
 };
 is("its words keep 7:1 at rest, under the pointer and on the place the person is in", [contrast(rule("[data-studio-menu]", "color"), rule("[data-studio-menu]", "background")), ...[".sm-link:hover", ".sm-link[aria-current]"].map((of) => contrast(rule(of, "color"), rule(of, "background")))].every((ratio) => ratio >= 7), true);
 
-is("the two longest buttons of the studio take a second line beside the menu, with letters spaced out (1.4.12)", ["components/funnel-starter-gallery.tsx", "components/email-studio.tsx"].map((file) => readFileSync(file, "utf8").split("max-w-full whitespace-normal py-2 leading-snug").length - 1), [1, 1]);
+const site = readFileSync("app/globals.css", "utf8");
+is("the two longest buttons of the studio take a second line beside the menu, with letters spaced out (1.4.12)", ["components/funnel-starter-gallery.tsx", "components/email-studio.tsx"].map((file) => readFileSync(file, "utf8").split("btn-sm btn-wrap").length - 1), [1, 1]);
+is("by a rule of the same weight that comes after the one that keeps a button on one line", [site.lastIndexOf("white-space: nowrap", site.indexOf("\n.btn-wrap {")) > site.indexOf("\n.btn {"), /\n\.btn-wrap \{[^}]*white-space: normal;/.test(site)], [true, true]);
+
+part("The focus going down the menu moves no page");
+{
+  // The header and the section bar stuck at the top, down to 124 px, and a control at 66 px: in the menu beside the
+  // page, which they never cover, or in the page, which they do.
+  class Box {
+    constructor(readonly top: number, readonly bottom: number, readonly menu = false) {}
+    getBoundingClientRect = () => ({ top: this.top, bottom: this.bottom, width: 90, height: this.bottom - this.top });
+    contains = (other: unknown) => other === this;
+    closest = (selector: string) => (this.menu && selector === "[data-studio-menu]" ? this : null);
+  }
+  const on = new Map<string, (event: unknown) => void>();
+  const moves: number[] = [];
+  const was = { Element: globalThis.Element, document: globalThis.document, window: globalThis.window, getComputedStyle: globalThis.getComputedStyle };
+  Object.assign(globalThis, {
+    Element: Box,
+    document: { addEventListener: (type: string, run: (event: unknown) => void) => on.set(type, run), removeEventListener() {}, querySelectorAll: () => [new Box(0, 64), new Box(64, 124)] },
+    window: { scrollBy: ({ top }: { top: number }) => moves.push(top) },
+    getComputedStyle: (bar: Box) => ({ position: "sticky", top: `${bar.top}px` }),
+  });
+  mount(StudioFocusClear, {});
+  on.get("focusin")?.({ target: new Box(66, 110, true) });
+  is("in the menu, nothing moves", moves, []);
+  on.get("focusin")?.({ target: new Box(66, 110) });
+  is("in the page, it still comes clear of the bars", moves, [-70]);
+  Object.assign(globalThis, was);
+}
 done();

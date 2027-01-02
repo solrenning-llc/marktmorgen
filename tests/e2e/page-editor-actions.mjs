@@ -237,6 +237,21 @@ try {
   for (let i = 0; i < 4; i++) await settled();
   is("the row's Remove sends the focus to the column's Add, and it stays there", await page.evaluate(() => document.activeElement?.id?.endsWith("-c0-add") ?? false), true);
 
+  // On a wide screen the page is drawn beside its blocks and follows what is typed; one pixel narrower it is not.
+  await page.evaluate(() => window.harness.mount([window.harness.block("hero"), { ...window.harness.block("text"), body: "A synthetic line." }]));
+  const beside = page.getByRole("complementary", { name: "The page as visitors see it" });
+  await beside.waitFor();
+  await page.locator("button[aria-expanded]", { hasText: "Hero" }).first().click();
+  await page.getByLabel("Headline", { exact: true }).fill("Sharper knives, faster dinners");
+  await settled();
+  is("beside the blocks, the page is redrawn as the words are typed", (await beside.locator("h1").innerText()).trim(), "Sharper knives, faster dinners");
+  await beside.locator("[data-block]").nth(1).click();
+  await settled();
+  is("a press on a part of it opens that block", await page.locator('[aria-controls^="panel-"]').evaluateAll((all) => all.map((button) => button.getAttribute("aria-expanded"))), ["false", "true"]);
+  await page.setViewportSize({ width: 1519, height: 900 });
+  await beside.waitFor({ state: "detached" }).catch(() => {});
+  is("one pixel narrower, it is not drawn beside them", await beside.count(), 0);
+
   is("no error on the page", errors, []);
 } finally {
   await browser.close();

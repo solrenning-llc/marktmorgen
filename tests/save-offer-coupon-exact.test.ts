@@ -86,7 +86,7 @@ test("the three settings say that the discount was not confirmed, and keep what 
   redis.clear();
   const OWNER = "coupon-exact@example.com";
   await claimHandle(OWNER, "couponexact", "Coupon Exact", "");
-  await setStripeAccount(OWNER, "acct_1TestCouponExact", true);
+  await setStripeAccount(OWNER, "acct_couponexact1", true);
   await setSubscription(OWNER, { customerId: "cus_CouponExact1", subscriptionId: "sub_CouponExact1", active: true, period: paidPeriod() });
   const product = await addProduct(OWNER, "The Kit", "", "20", null);
   if (!product.ok) throw new Error("no product");

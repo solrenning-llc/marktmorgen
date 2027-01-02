@@ -239,6 +239,9 @@ export const ERASERS: Eraser[] = [
   { module: "lib/contacts.ts", after: ["lib/mail-clicks.ts"], run: (s) => forgetContactPerson(s.listId, s.email, s.store) },
 ];
 
+/** Which stores know an address: how the person is found when they ask for a link (lib/erasure-request.ts). */
+const KNOWN_BY = "lib/buyer-library.ts";
+
 export type ErasureResult =
   | { ok: true; parts: ErasedPart[]; records: number; notes: ErasureNote[] }
   | { ok: false; reason: "email" | "unavailable" | "limit"; message?: string }
@@ -404,6 +407,9 @@ export async function erasePerson(
   const notes = new Set<ErasureNote>();
   for (const eraser of ERASERS) {
     if (eraser.only && eraser.only !== by.kind) continue;
+    // Kept while something before it is left, so that the person is found when they ask for a link again (#4601). Kept on
+    // purpose, so it is not one of the parts that could not finish.
+    if (eraser.module === KNOWN_BY && failed.length) continue;
     if (eraser.after?.some((module) => failed.includes(module))) {
       failed.push(eraser.module);
       continue;

@@ -52,8 +52,6 @@ export async function POST(request: NextRequest) {
       if (done !== "none") return away(origin, studio(done === "kept" ? "billing=resumed" : "billing=ended"));
     }
     const state = await setCancelAtPeriodEnd(store.subscriptionId, intent === "cancel");
-    // Leaving outright: a break that was set has nothing left to start again.
-    if (intent === "cancel") await dropPause(store).catch((error) => console.error("dropping a break failed", error));
     // The first payment after the trial failed: the plan is over here, but the
     // subscription is still past_due with its invoice open, and setting it to
     // stop at the period's end does not stop Stripe retrying that invoice. A
@@ -68,6 +66,9 @@ export async function POST(request: NextRequest) {
         return away(origin, studio("billing=cancel-error"));
       }
     }
+    // Leaving outright: a break that was set has nothing left to start again.
+    // Not confirmed gone (a throw), the creator is told to try again, never that the plan is canceled (#4659).
+    if (intent === "cancel") await dropPause(store);
     if (state.state !== "active") {
       // Stripe has ended it; a store record not written (null) still holds the
       // plan, so the creator is not told it ended. A throw lands in the catch.
@@ -82,6 +83,15 @@ export async function POST(request: NextRequest) {
     if (error instanceof BillingError && (error.status === 400 || error.status === 404)) {
       const now = await readSubscription(store.subscriptionId);
       if (now.state === "inactive") {
+        // Over already, maybe since a try that left its break behind: the break goes here too.
+        if (intent === "cancel") {
+          try {
+            await dropPause(store);
+          } catch (failure) {
+            console.error("dropping the break of an ended plan failed", failure);
+            return away(origin, studio("billing=cancel-error"));
+          }
+        }
         const written = await setSubscription(ref, { active: false }).catch((failure) => {
           console.error("recording the ended subscription failed", failure);
           return null;

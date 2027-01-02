@@ -7,7 +7,8 @@
  * fetch (21 November 2026, the merge-queue run of #3774: the new document took 1.1 s and the old guard threw at 1 s).
  *
  * The test runs the browser initializer itself, cut from the e2e file, in node:vm with a synthetic fetch, events and
- * timers: no browser, network or real page. The harness side (what says "stayed") is checked in the source.
+ * timers: no browser, network or real page. What "no page threw" counts (watch()) is cut from the file too: WebKit's
+ * console line on a cut-off _rsc fetch of the app's own is no exception of the page (#6141). The harness side (what says "stayed") is checked in the source.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -156,4 +157,33 @@ test("other failures still throw at once, without waiting for the leave to be de
   page.fire("beforeunload");
   await assert.rejects(page.window.fetch("/studio"), (error) => error === failed);
   await assert.rejects(page.window.fetch("https://example.org/?_rsc=synthetic"), (error) => error === failed);
+});
+
+/** What "no page threw" is given by watch(), cut from the harness, when a page of this engine reports these errors. */
+function counted(engine: string, ...reported: unknown[]): string[] {
+  const from = source.indexOf("  const rscNotice = "), to = source.indexOf("\n", source.indexOf("  const watch = (page) =>", from));
+  assert.ok(from >= 0 && to > from, "watch() was located");
+  const errors: string[] = [], quiet = { log: () => undefined, error: () => undefined };
+  const watch = runInNewContext(`${source.slice(from, to)}; watch`, { URL, engine, APP: 3189, LOCAL: "http://localhost:3189", errors, console: quiet }) as (page: unknown) => void;
+  let told: (error: unknown) => void = () => assert.fail("watch() listens to the page's errors");
+  watch({ url: () => "http://localhost:3189/studio", on: (name: string, handler: typeof told) => { if (name === "pageerror") told = handler; } });
+  for (const error of reported) told(error);
+  return errors;
+}
+const line = (address: string) => `Fetch API cannot load http: /localhost:3189${address} due to access control checks.`;
+
+test("WebKit's console line on a cut-off _rsc reading of the app's own is not counted, on WebKit alone (#6141)", () => {
+  const lines = [line("/?_rsc=1a2b"), line("/studio?store=synthetic&_rsc=1a2b")];
+  assert.deepEqual(counted("webkit", ...lines, new Error("page")), ["Error: page"]);
+  for (const engine of ["chromium", "firefox"]) assert.deepEqual(counted(engine, ...lines), lines);
+});
+
+test("everything else a WebKit page reports is counted: what it throws, another request, another address, another sentence", () => {
+  const others = [new TypeError("Load failed"), line("/api/store?store=synthetic"), line("/studio?next=%3F_rsc%3D1"), line("/?_rsc=1").replace("3189", "3190"),
+    line("/?_rsc=1").replace("/localhost:3189", "/example.org"), `${line("/?_rsc=1")} And more.`, `Error: ${line("/?_rsc=1")}`, "Fetch API cannot load http: /localhost:3189/?_rsc=1 due to another reason."];
+  assert.deepEqual(counted("webkit", ...others), others.map(String));
+});
+
+test("the page that signs in by itself is watched like the others", () => {
+  assert.match(source, /const signin=await guest\.newPage\(\);\n\s*watch\(signin\);/);
 });

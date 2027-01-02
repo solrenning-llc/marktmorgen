@@ -1042,6 +1042,8 @@ const KEPT_AFTER_LATE_ANSWER_SECONDS = 6 * 3_600;
  * (PAYPAL_CAPTURE_WATCH).
  */
 export const CAPTURE_TRIES_PER_ORDER = 3;
+/** Added to the order's count of tries once its bundle was found changed (#4351): past any number of tries, under the same expiry. */
+const BUNDLE_CHANGED = 1_000_000;
 
 /**
  * When an order's record ends at the latest, in unix seconds: thirty days from its opening (`opened.at`, whole seconds,
@@ -1100,7 +1102,8 @@ async function watchLater(order: string, opened: Opened): Promise<void> {
  *
  * Between the two steps, whether the bundle is still the one that the order was opened for (bundleChanged): "changed",
  * or "unread" when that does not read. The try is counted by then, so returns that keep coming do this work at most
- * CAPTURE_TRIES_PER_ORDER times an order, and nothing is put in pending for it.
+ * CAPTURE_TRIES_PER_ORDER times an order, and nothing is put in pending for it. Once it is found changed, and not paid
+ * or waiting on PayPal, the order's count says so (BUNDLE_CHANGED): PayPal is not asked for that order again.
  */
 async function watchFirst(store: Store, order: string, opened: Opened): Promise<"added" | "there" | "gone" | "spent" | "changed" | "unread"> {
   const until = keptUntil(opened);
@@ -1115,6 +1118,7 @@ async function watchFirst(store: Store, order: string, opened: Opened): Promise<
   if (!counted || typeof counted[0] !== "number" || !Number.isSafeInteger(counted[0]) || counted[0] < 1 || counted[1] !== 1) {
     throw new UnknownReplyError("counting a PayPal order's capture tries");
   }
+  if (counted[0] > BUNDLE_CHANGED) return "changed";
   if (counted[0] > CAPTURE_TRIES_PER_ORDER) return "spent";
   try {
     if (await bundleChanged(store, opened)) return "changed";
@@ -1236,7 +1240,11 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     console.error(`a PayPal order's ${what} could not be read`, order, error);
     return { ok: false, reason: "unknown" };
   };
-  if (tries >= CAPTURE_TRIES_PER_ORDER) return standing(order, opened).catch((error) => unread(error, "standing"));
+  const stands = async (changed: boolean): Promise<CaptureResult> => {
+    const now = await standing(order, opened);
+    return changed && !now.ok && now.reason === "unknown" ? { ok: false, reason: "changed" } : now;
+  };
+  if (tries >= CAPTURE_TRIES_PER_ORDER) return stands(tries >= BUNDLE_CHANGED).catch((error) => unread(error, "standing"));
   // Watched first: no capture is asked for an order the sweep could not find (watchFirst throws on anything unknown,
   // and a record ended since it was read, or less than a day from thirty past its opening, is no order to take a payment
   // for).
@@ -1246,8 +1254,10 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     // An earlier try, or another return at this moment, may have taken the payment: paid, or waiting on PayPal, is said
     // as it is, also when the product did not read.
     if (watched === "changed" || watched === "unread") {
-      const now = await standing(order, opened);
-      return watched === "changed" && !now.ok && now.reason === "unknown" ? { ok: false, reason: "changed" } : now;
+      const now = await stands(watched === "changed");
+      // Kept in the count, so the returns after this one say the same and read no product.
+      if (!now.ok && now.reason === "changed") await redisPipeline([["INCRBY", tryKey(order), String(BUNDLE_CHANGED)]]).catch((error) => console.error("a PayPal order's changed bundle was not noted", order, error));
+      return now;
     }
   } catch (error) {
     return unread(error, "watch");

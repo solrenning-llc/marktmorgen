@@ -136,16 +136,15 @@ async function main(): Promise<void> {
     await hold(items === null ? null : [...items]);
     is(what, await back(order), refused);
     is(`${what}: nothing is left waiting on PayPal`, await waiting(), 0);
-    const over = { ...refused, said: "paypal-error" };
-    is(`${what}: four more returns, two of them within the order's three tries`, [await back(order), await back(order), await back(order), await back(order)], [refused, refused, over, over]);
+    is(`${what}: four more returns`, [await back(order), await back(order), await back(order), await back(order)], [refused, refused, refused, refused]);
   }
   await hold([a, b, c]);
   order = await press(pack);
   await hold([a, b]);
   is("one less", await back(order), refused);
   await hold([a, b, c]);
-  is("put back as it was offered, the order is paid", await back(order), { said: "thanks", asked: 1, given: [a, b, c] });
-  is("and so is a new one", await back(await press(pack)), { said: "thanks", asked: 1, given: [a, b, c] });
+  is("put back as it was offered: the order was refused already, and stays so", await back(order), refused);
+  is("a new one is paid", await back(await press(pack)), { said: "thanks", asked: 1, given: [a, b, c] });
   const alone = await product("Alone");
   order = await press(alone);
   await setProductLink(OWNER, alone, "");
@@ -185,6 +184,14 @@ async function main(): Promise<void> {
     other = await back(order);
   }), { said: "thanks", asked: 1, given: [a, b] });
   is("the other is told that its own page did not", other, refused);
+  await hold([a, b]);
+  order = await press(pack);
+  await hold([a, c]);
+  is("the other notes the change while this one is about to count its try: this one says the same", await meanwhile(order, ["INCR", "nl:ppsell:try:"], async () => {
+    other = await back(order);
+    await hold([a, b]);
+  }), refused);
+  is("the other found it", other, refused);
   for (const wrong of [["x", null], [null, "x"], [null]]) {
     await hold([a, b]);
     order = await press(pack);
@@ -295,8 +302,8 @@ async function main(): Promise<void> {
   is("it changed", await back(order, far), refused);
   redis.pipeline = plain;
   const ofOrder = () => sent.filter((one) => one === "the bundle" || one.includes(" nl:ppsell:"));
-  is("the order's commands: whether it is paid, its record and count, the try counted, the bundle, and where it stands", ofOrder(), ["GET nl:ppsell:paid", "MGET nl:ppsell:o", "INCR nl:ppsell:try", "EXPIREAT nl:ppsell:try", "the bundle", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid"]);
-  for (const what of ["changed", "does not read"]) {
+  is("the order's commands: whether it is paid, its record and count, the try counted, the bundle, where it stands, and the change noted", ofOrder(), ["GET nl:ppsell:paid", "MGET nl:ppsell:o", "INCR nl:ppsell:try", "EXPIREAT nl:ppsell:try", "the bundle", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid", "INCRBY nl:ppsell:try"]);
+  for (const [what, commands] of [["changed", [8, 4, 4, 4, 4, 4, 4, 4]], ["does not read", [7, 7, 7, 4, 4, 4, 4, 4]]] as const) {
     await sell([a, b]);
     order = await press(far);
     if (what === "changed") await sell([a, c]);
@@ -312,7 +319,7 @@ async function main(): Promise<void> {
       each.push(ofOrder().length);
     }
     redis.pipeline = plain;
-    is(`eight returns while it ${what}: the bundle is read for the order's three tries, and each one after them sends four commands, one less than before this was asked`, each, [7, 7, 7, 4, 4, 4, 4, 4]);
+    is(`eight returns while it ${what}: the bundle is read ${what === "changed" ? "once" : "for the order's three tries"}, and each one after that sends four commands`, each, commands);
   }
   done();
 }

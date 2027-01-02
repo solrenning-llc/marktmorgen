@@ -137,9 +137,9 @@ async function main(): Promise<void> {
     const opened = await openOrder(store, product, "https://marktmorgen.com", { digitalConsent: TEST_CONSENT });
     if (!opened.ok) throw new Error(`no order: ${opened.reason}`);
     buyerFor = buyer;
-    // The fault starts once the try is counted: before that the return reads the product itself (#4351).
+    // The fault starts once the order is put in pending: before that the return reads the product itself (#4351).
     let asked = false;
-    const sent = await recorded(() => returnFor(store, opened.order), (c) => ((asked ||= String(c[0]?.[1]).startsWith("nl:ppsell:try:")) ? fault(c) : null));
+    const sent = await recorded(() => returnFor(store, opened.order), (c) => ((asked ||= String(c[0]?.[1]).startsWith("nl:ppsell:pending:")) ? fault(c) : null));
     return { order: opened.order, sent };
   };
   /** One sweep of the store, past every order's grace; what the hand-over retry sent (from its list read on). */

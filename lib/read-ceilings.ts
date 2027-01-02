@@ -6,7 +6,8 @@
  *
  *   booking calendar   app/api/store/calendar/[token]/route.ts: the private
  *                      feed answers a calendar app from the last good copy of
- *                      the file; it is made again only when a booking changed
+ *                      the file; it is made again only when a booking changed,
+ *                      when the mark of that does not read,
  *                      or the copy is CALENDAR_REFRESH_SECONDS old, at most
  *                      CALENDAR_BUILDS_PER_DAY times a store a day, and a
  *                      store's feed is answered CALENDAR_POLLS_PER_HOUR times
@@ -118,12 +119,14 @@ export const LIST_TRY_COMMANDS = 1;
  * (calendar-feed room, 10 November 2026; until then one GET a booking for its moves and four for its room, 7).
  */
 export const CALENDAR_BUILD_PER_BOOKING = 2;
+/** A changed mark that did not read, let go after the making (releaseMark: the EVAL, its GET and its DEL; #3958). */
+export const UNREAD_MARK_COMMANDS = 3;
 /** Commands of a making for a store of `listings` call listings and `calls` bookings (tests/read-ceilings.test.ts measures it). */
 export function calendarBuildCommands(listings: number, calls: number): number {
   // + 1: the bookers looked up among the store's deleted people (withoutErasedBookers, one HMGET); the copy kept, 4:
   // KEEP_COPY looks them up again where it writes (review of #2111). + LIST_TRY_COMMANDS: a store with no list, the
   // day's try mark (lib/store-readings.ts, listForNaming; the try itself is priced once a day in store-readings).
-  return 4 + 8 + 4 + 3 + 2 + 4 + listingReads(listings) + CALENDAR_BUILD_PER_BOOKING * calls + moveReads(calls) + roomReads(calls) + 4 + 2 + 1 + LIST_TRY_COMMANDS;
+  return 4 + 8 + 4 + 3 + 2 + 4 + listingReads(listings) + CALENDAR_BUILD_PER_BOOKING * calls + moveReads(calls) + roomReads(calls) + 4 + 2 + 1 + LIST_TRY_COMMANDS + UNREAD_MARK_COMMANDS;
 }
 export const CALENDAR_BUILD_SHAPE: ReadShape = {
   seconds: 2,

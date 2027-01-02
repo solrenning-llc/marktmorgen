@@ -96,7 +96,7 @@ async function main() {
     is("a sign-up over an existing row, no race", again <= CONTACT_COMMANDS_MOST.upsertRound, true);
     redis.run(["SET", "cost:fence", "1", "EX", 3600]);
     const fencedRound = await measure(() => upsertContact(list, "fenced@example.com", { agreed: true, explicit: true, source: "free", sid, fence: { key: "cost:fence", seconds: 3600 } }, ROOM));
-    is("a fenced sign-up (a waitlist confirmation), no race", fencedRound <= CONTACT_COMMANDS_MOST.upsertRound, true);
+    is("a fenced sign-up (a confirmation by link, the list's or a waitlist's), no race", fencedRound <= CONTACT_COMMANDS_MOST.upsertRound, true);
     is("(control) the fenced sign-up was written", typeof redis.run(["HGET", leadsKey(list), "fenced@example.com"]), "string");
     const note = await measure(() => noteProduct(list, email, "p2", "Two", { ...ROOM, sid: "", statsId: "", handle: "" }));
     is("a purchase noted", note <= CONTACT_COMMANDS_MOST.noteProductRound, true);

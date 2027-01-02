@@ -86,7 +86,7 @@ async function main(): Promise<void> {
   };
 
   part("A join lands between the people's deletes and the server's");
-  lateJoin = () => keepMember(room, sid, BEN_ID, member(BEN));
+  lateJoin = () => keepMember({ id: SERVER, name: "Server", at: 1, kick: false }, room, sid, BEN_ID, member(BEN));
   const first = await outcome(() => forgetServer(room, sid));
   is("the join did land", lateJoin, null);
   const after = await ben();
@@ -107,11 +107,11 @@ async function main(): Promise<void> {
     // Right before the step that deletes the server: the join lands there.
     if (!raced && first && first[0] === "EVAL" && String(first[1]).startsWith("-- marktmorgen:discord-drop-server-if-empty:")) {
       raced = true;
-      await keepMember(room, sid, BEN_ID, member(BEN));
+      await keepMember({ id: SERVER, name: "Server", at: 1, kick: false }, room, sid, BEN_ID, member(BEN));
     }
     if (!raced && first && first[0] === "DEL" && String(first[1]).startsWith("nl:dc:srv:")) {
       raced = true;
-      await keepMember(room, sid, BEN_ID, member(BEN));
+      await keepMember({ id: SERVER, name: "Server", at: 1, kick: false }, room, sid, BEN_ID, member(BEN));
     }
     return reads(commands);
   }) as typeof redis.pipeline;

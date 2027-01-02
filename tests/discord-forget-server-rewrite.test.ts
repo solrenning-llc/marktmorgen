@@ -28,14 +28,14 @@ async function main(): Promise<void> {
   part("A person rewritten with another address while the server is being forgotten");
   redis.clear();
   await saveServer(ROOM, { id: SERVER, name: "The Club", at: 1, kick: false });
-  await keepMember(ROOM, SID, U, { e: OLD, n: "U", p: [], r: [], at: 1, checked: 1 });
+  await keepMember({ id: SERVER, name: "The Club", at: 1, kick: false }, ROOM, SID, U, { e: OLD, n: "U", p: [], r: [], at: 1, checked: 1 });
   // After the closer's HVALS, before its deletes: an already-started join keeps the same id with the new address.
   let rewrite = true;
   redis.pipeline = (async (sent: (string | number)[][]) => {
     const answers = await real(sent);
     if (rewrite && sent.length === 1 && sent[0][0] === "HVALS") {
       rewrite = false;
-      await keepMember(ROOM, SID, U, { e: NEW, n: "U", p: [], r: [], at: 2, checked: 2 });
+      await keepMember({ id: SERVER, name: "The Club", at: 1, kick: false }, ROOM, SID, U, { e: NEW, n: "U", p: [], r: [], at: 2, checked: 2 });
     }
     return answers;
   }) as typeof redis.pipeline;

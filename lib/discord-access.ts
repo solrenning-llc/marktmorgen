@@ -15,9 +15,7 @@
  * role the creator gave by hand stays. When Stripe or Discord cannot be
  * asked, nothing is taken and the person is checked again later.
  */
-import { randomUUID } from "node:crypto";
 import { holdsProductsOrThrow } from "@/lib/community-access";
-import { normaliseEmail } from "@/lib/auth";
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
 import { emailKey, storeKey } from "@/lib/learn";
@@ -32,12 +30,10 @@ import {
   dropDue,
   dueMembers,
   forgetMember,
-  forgetMemberIfSame,
   keepMember,
   productRoles,
   productRolesOrThrow,
   readMember,
-  readMemberRow,
   readServer,
   readServerOrThrow,
 } from "@/lib/discord-store";
@@ -96,7 +92,7 @@ export async function joinServer(input: { store: Store; email: string; accessTok
         // Its record then lists only the roles Discord still gives it: one taken is not held any more, so the next
         // check (rolesDiff(member.r, wanted)) gives it back while the buyer still holds it, and the failed one stays
         // on the record to be taken later (#4087 review).
-        if (old) await keepMember(room, store.sid, before, { ...old, r: kept }, input.now);
+        if (old) await keepMember(server, room, store.sid, before, { ...old, r: kept }, input.now);
         return { ok: false, reason: "failed" };
       }
       await forgetMember(room, store.sid, before, email);
@@ -122,18 +118,8 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   }
   const at = Math.floor((input.now ?? Date.now()) / 1000);
   // A role no longer held whose take failed stays in `r`, as checkMember keeps it, so the next check takes it back.
-  const row: Member = { e: normaliseEmail(email), n: user.name, p: held, r: given, at: mine?.at || at, checked: at, j: randomUUID() };
-  await keepMember(room, store.sid, user.id, row, input.now);
-  // The store may have disconnected the server while the buyer was joining, and forgotten the people it found: then
-  // nobody else would forget this one (#4669). Read after the write, so a disconnect still to come finds them. When this
-  // fails, their next check forgets them while no server is connected (checkMember).
-  try {
-    const still = await readServerOrThrow(room);
-    const kept = still?.id === server.id ? null : await readMemberRow(room, user.id);
-    if (kept?.raw === JSON.stringify(row)) await forgetMemberIfSame(room, store.sid, user.id, kept.raw, email);
-  } catch (error) {
-    console.error("whether Discord was disconnected during a join is not known", error);
-  }
+  // Disconnected meanwhile (#4669): they are in that server, as everybody let in before, and nothing of theirs is kept.
+  await keepMember(server, room, store.sid, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
   return { ok: true, serverId: server.id, added: placed === "added", roles: wanted.length };
 }
 
@@ -157,15 +143,8 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
   const room = storeKey(store);
   // Read exactly: an unknown server, member or roles read throws (sweepDiscord keeps the person in line), never read
   // as "gone" (dropped from the checks, roles never taken back) or "no product gives a role" (a paying buyer's roles taken).
-  // The row first: when no server is connected after it was read, nobody else forgets it; a join under a later server writes another row.
-  const row = await readMemberRow(room, userId);
-  const server = await readServerOrThrow(room);
-  // Somebody kept with no server (a join that ended after a disconnect): nobody else would forget them (#4669).
-  if (!server && row) {
-    await forgetMemberIfSame(room, sid, userId, row.raw, row.member.e);
-    return "gone";
-  }
-  if (!server || !row) {
+  const [server, member] = await Promise.all([readServerOrThrow(room), readMember(room, userId)]);
+  if (!server || !member) {
     await dropDue(sid, userId);
     // A rejoin between the member read and dropDue wrote a fresh entry that dropDue just took off (Claude 1 cloud's
     // LOW on #4239): read the member again and put them back in line if they are there now, so a later refund is
@@ -173,7 +152,6 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
     if (server && (await readMember(room, userId))) await checkSoon(sid, userId);
     return "gone";
   }
-  const { member } = row;
   const byProduct = await productRolesOrThrow(room);
   let held: string[];
   try {
@@ -181,7 +159,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
   } catch (error) {
     // Stripe could not be asked: nothing is taken on a guess.
     console.error("checking a Discord member's purchases failed", error);
-    await keepMember(room, sid, userId, member, now);
+    await keepMember(server, room, sid, userId, member, now);
     return "later";
   }
   const wanted = rolesFor(held, byProduct);
@@ -197,7 +175,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
       if (done === "failed") failed = true;
     }
     if (failed) {
-      await keepMember(room, sid, userId, member, now);
+      await keepMember(server, room, sid, userId, member, now);
       return "later";
     }
     if (server.kick && !left) {
@@ -207,7 +185,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
       const out = await removeMember(server.id, userId, reason);
       const tried = (member.k ?? 0) + 1;
       if (out === "failed" && tried <= KICK_TRIES) {
-        await keepMember(room, sid, userId, { ...member, p: held, r: [], checked: at, k: tried }, now);
+        await keepMember(server, room, sid, userId, { ...member, p: held, r: [], checked: at, k: tried }, now);
         return "later";
       }
     }
@@ -233,7 +211,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
     await forgetMember(room, sid, userId, member.e);
     return "gone";
   }
-  await keepMember(room, sid, userId, { ...member, p: held, r: given, checked: at }, now);
+  await keepMember(server, room, sid, userId, { ...member, p: held, r: given, checked: at }, now);
   return diff.add.length || diff.take.length ? "changed" : "kept";
 }
 

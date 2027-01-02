@@ -2683,24 +2683,6 @@ export class MemoryRedis {
           this.scriptCalls += 1;
           return this.run(["DEL", server, products, members]);
         }
-        // lib/discord-store.ts FORGET_IF_SAME: one person's place in the line, link and row, only while the row is the one read.
-        if (key.startsWith("-- marktmorgen:discord-forget-if-same:v1\n") && args[0] === "3" && args.length === 7) {
-          const [, members, due, link, id, row, entry] = args;
-          this.scriptCalls += 1;
-          if (this.run(["HGET", members, id]) !== row) return 0;
-          this.scriptCalls += 1;
-          const held = this.run(["GET", link]);
-          if (held !== null && !/^[0-9]{17,20}$/.test(String(held))) return 2;
-          if (held === id) {
-            this.scriptCalls += 1;
-            this.run(["DEL", link]);
-          }
-          this.scriptCalls += 1;
-          this.run(["HDEL", members, id]);
-          this.scriptCalls += 1;
-          this.run(["ZREM", due, entry]);
-          return 1;
-        }
         // lib/discord-store.ts FORGET_PEOPLE: a server's people read, each deleted only while their row is the one read,
         // each address link only while it points at them; the people and links deleted and the people left.
         if (key.startsWith("-- marktmorgen:discord-forget-people:v1\n") && Number(args[0]) >= 2 && args.length === 1 + Number(args[0]) + 1 + 2 * (Number(args[0]) - 2)) {

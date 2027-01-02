@@ -85,8 +85,10 @@ export type LaunchJob = {
   sent: number;
   started: number;
   finished: number;
-  /** When it stopped unfinished because its store stayed switched off (LAUNCH_HOLD_SECONDS); 0 otherwise. */
+  /** When it stopped unfinished; 0 otherwise. */
   stopped: number;
+  /** What stopped it: the store had no emails left this month, or a batch was refused; "" when its store stayed switched off (LAUNCH_HOLD_SECONDS). */
+  why?: "" | "emails" | "refused";
 };
 
 export function parseJob(raw: unknown): LaunchJob | null {
@@ -104,6 +106,7 @@ export function parseJob(raw: unknown): LaunchJob | null {
       started: Number(v.started) || 0,
       finished: Number(v.finished) || 0,
       stopped: Number(v.stopped) || 0,
+      ...(v.why === "emails" || v.why === "refused" ? { why: v.why } : {}),
     };
   } catch {
     return null;

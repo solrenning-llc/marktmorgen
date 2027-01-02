@@ -90,8 +90,7 @@ async function main(): Promise<void> {
       if (currency === MISSING) delete odd.currency;
       rows = [odd, { ...row("cs_known_euro", 2500, now - 2), currency: "eur" }];
       const list = await listSales(store);
-      is(`${label}: both sales are listed, and only the other one has an amount`, list.state === "ok" && list.sales.map((s) => [s.reference, s.amount]), [["cs_odd_money", null], ["cs_known_euro", 2500]]);
-      is(`${label}: the other one keeps its money`, list.state === "ok" && list.sales[1]?.currency, "eur");
+      is(`${label}: both sales are listed, and only the other one has an amount and a money`, list.state === "ok" && list.sales.map((s) => [s.reference, s.amount, s.currency]), [["cs_odd_money", null, ""], ["cs_known_euro", 2500, "eur"]]);
     }
 
     part("Both screens say an unknown amount is unknown, in a status region, and never format it");

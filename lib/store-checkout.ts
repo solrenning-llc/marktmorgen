@@ -1438,6 +1438,7 @@ export async function listSales(store: Store): Promise<SaleList> {
       const known = row.metadata?.product ? { title: titles.get(row.metadata.product) } : null;
       const email = row.customer_details?.email;
       const trial = Number(row.metadata?.trial_days) > 0;
+      const money = typeof row.currency === "string" && /^[a-z]{3}$/.test(row.currency) ? row.currency : "";
       return {
         reference: typeof row.id === "string" ? row.id : "",
         // The title recorded on the charge wins, because it is what the buyer
@@ -1449,8 +1450,8 @@ export async function listSales(store: Store): Promise<SaleList> {
         // Only a whole number of the smallest unit, at least zero, is an amount; anything
         // else Stripe gave is unknown, never $0.00 nor the odd figure. So is one whose money does
         // not read: it is never said to be in dollars (#5189).
-        amount: /^[a-z]{3}$/.test(typeof row.currency === "string" ? row.currency : "") && Number.isSafeInteger(row.amount_total) && (row.amount_total as number) >= 0 ? (row.amount_total as number) : null,
-        currency: typeof row.currency === "string" && row.currency ? row.currency : "usd",
+        amount: money && Number.isSafeInteger(row.amount_total) && (row.amount_total as number) >= 0 ? (row.amount_total as number) : null,
+        currency: money,
         email: typeof email === "string" && email ? email : null,
         paidAt,
         stillDownloadable: now - paidAt <= DOWNLOAD_WINDOW_SECONDS,

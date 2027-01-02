@@ -321,7 +321,8 @@ export const LOST_DISPUTE_PAGES = 3;
  * days: each as a row rowGivesBack() takes, `id` the event's, `created` the
  * time it closed, `payment_intent` the payment it took back, `charge` the
  * charge's id marked lost. `complete` is false when there were more than the
- * pages read, or the job's `deadline` (milliseconds) came first, so the
+ * pages read, the job's `deadline` (milliseconds) came first, or a page does
+ * not read or promises more and leads no further (#4740), so the
  * caller keeps its place and reads them again next time. Throws when Stripe
  * cannot be asked; the jobs use lostDisputesOrRetry().
  */

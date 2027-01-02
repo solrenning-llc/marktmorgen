@@ -88,6 +88,10 @@ const world = {
   searches: 0,
   planListHasMore: false,
   charges: new Map<string, Charge>(),
+  /** An invoice paid by more than one payment: each one's id, without its prefix, and its part of it. */
+  parts: new Map<string, [string, number][]>(),
+  /** How Stripe answers a refund that it takes. */
+  refundStatus: "succeeded",
   refunds: [] as { id: string; payment_intent: string; amount: number; status: string; metadata: Record<string, string> }[],
   balance: 1_000_000,
   /** The currency the creator's account settles in, and what a dollar becomes in it. */
@@ -120,7 +124,7 @@ function paidInvoiceOf(sub: Sub) {
     { type: "subscription", proration: false, amount: sub.amount, discount_amounts: sub.discount ? [{ amount: sub.discount }] : [], period: { start: sub.pe - lengthOf(sub), end: sub.pe } },
   ];
   const paid = lines.reduce((sum, line) => sum + line.amount - line.discount_amounts.reduce((a, d) => a + d.amount, 0), 0);
-  return { id: `in_${id}`, status: "paid", ...ownerOf(sub), amount_paid: paid, subtotal: paid, total: paid, currency: "usd", payment_intent: `pi_${id}`, lines: { data: lines } };
+  return { id: `in_${id}`, status: "paid", ...ownerOf(sub), amount_paid: paid, subtotal: paid, total: paid, currency: "usd", payment_intent: world.parts.has(`in_${id}`) ? null : `pi_${id}`, lines: { data: lines } };
 }
 
 /** The member's paid invoices, newest first: a proration-only one on top when it has one. */
@@ -207,6 +211,8 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (path === "/invoice_payments" && method === "GET") {
     const inv = paidOne(url.searchParams.get("invoice"));
+    const parts = inv && world.parts.get(inv.id);
+    if (parts) return json({ object: "list", has_more: false, data: parts.map(([id, share]) => ({ id: `inpay_${id}`, object: "invoice_payment", invoice: inv.id, status: "paid", amount_paid: share, payment: { type: "payment_intent", payment_intent: `pi_${id}` } })) });
     return json({ object: "list", has_more: false, data: inv ? [{ id: `inpay_${inv.id.slice(3)}`, object: "invoice_payment", invoice: inv.id, status: "paid", payment: { type: "payment_intent", payment_intent: inv.payment_intent } }] : [] });
   }
   const drafted = path.match(/^\/invoices\/(in_\w+)$/);
@@ -259,6 +265,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     world.charges.set(intent[1], charge);
     return json({ id: `pi_${intent[1]}`, latest_charge: { id: `ch_${intent[1]}`, currency: "usd", ...charge, balance_transaction: { amount: Math.round(charge.amount * world.rate), currency: world.settles } } });
   }
+  if (path === "/disputes") return json({ object: "list", has_more: false, data: [{ id: "dp_fair000001", object: "dispute", charge: url.searchParams.get("charge"), currency: "usd", amount: 1_000, status: "warning_needs_response" }] });
   if (path === "/refunds" && method === "GET") return json({ object: "list", data: world.refunds.filter((r) => r.payment_intent === url.searchParams.get("payment_intent")), has_more: false });
   if (path === "/refunds" && method === "POST") {
     const pi = String(form.get("payment_intent"));
@@ -268,7 +275,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     world.balance -= cost;
     const charge = world.charges.get(pi.slice(3))!;
     charge.amount_refunded += amount;
-    const refund = { id: `re_fair${String(world.refunds.length + 1).padStart(6, "0")}`, object: "refund", payment_intent: pi, amount, currency: "usd", status: "succeeded", metadata: Object.fromEntries([...form].filter(([k]) => k.startsWith("metadata[")).map(([k, v]) => [k.slice(9, -1), v])) };
+    const refund = { id: `re_fair${String(world.refunds.length + 1).padStart(6, "0")}`, object: "refund", payment_intent: pi, amount, currency: "usd", status: world.refundStatus, metadata: Object.fromEntries([...form].filter(([k]) => k.startsWith("metadata[")).map(([k, v]) => [k.slice(9, -1), v])) };
     world.refunds.push(refund);
     return json(refund);
   }
@@ -789,6 +796,29 @@ async function main() {
   const tiaBalance = sent.slice(tiaBefore).filter((m) => m.subject === "Your refund from Tiago Shop could not be made");
   is("the reserve makes one refund; the member it does not cover is emailed, never left silent; the store closes", [world.refunds.length, tiaUnmade.length, tiaLast[0].split(":")[1]], [1, 1, "removed"]);
   is("and told honestly: not made automatically, never that the balance did not cover it, with what was left to give and the creator's contact", [tiaBalance.length, tiaUnmade[0]?.text.includes("balance"), /up to \$\d/.test(tiaUnmade[0]?.text ?? ""), tiaUnmade[0]?.text.includes("If Tiago Shop has not refunded it to you already")], [0, false, true, true]);
+
+  part("Part of a member's refund is on its way at Stripe, and the other payment cannot give the rest: the member is told of the rest, once");
+  {
+    world.refunds.length = 0;
+    const wes = await storeWith("wesley");
+    member("wesley", "wesleysplit", 24_000, S(Date.UTC(2027, 9, 1)), { metadata: { store: "wesley", yearly: "1" } });
+    world.parts.set("in_wesleysplit", [["wesleyparta", 1_000], ["wesleypartb", 23_000]]);
+    world.charges.set("wesleyparta", { amount: 8_000, amount_refunded: 0, disputed: false });
+    world.charges.set("wesleypartb", { amount: 23_000, amount_refunded: 0, disputed: true });
+    clockAt(Date.UTC(2026, 10, 21, 12));
+    const V = await ended(wes);
+    world.refundStatus = "pending";
+    const from = sent.length;
+    await daily(wes, V, 0, CLOSING_DAYS - 1);
+    const letters = () => sent.slice(from).filter((m) => m.subject === "Your refund from Wesley Shop was not made automatically");
+    is("nobody is told before the closing day", letters().length, 0);
+    const store = (await storeForEmail(wes))!;
+    const owed = (await unusedRows(store, (await closingOf(store, V + (CLOSING_DAYS - 1) * DAY))!.day))[0].unused;
+    const last = await daily(wes, V, CLOSING_DAYS, CLOSING_DAYS);
+    world.refundStatus = "succeeded";
+    is("the shared payment gives its $10 and no more, and the store closes", [world.refunds.map((r) => [r.payment_intent, r.amount]), last[0].split(":")[1]], [[["pi_wesleyparta", 1_000]], "removed"]);
+    is("the member is told of the rest alone, once", letters().map((m) => m.text.match(/up to (\$[\d,.]+) of it/)?.[1]), [`$${((owed - 1_000) / 100).toFixed(2)}`]);
+  }
 
   part("Buyers are found by the store's own payments, a capped number of pages, and the rest counted, never waited on");
   const uma = await storeWith("uma", { trial: true });

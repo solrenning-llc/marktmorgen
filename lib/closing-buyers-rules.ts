@@ -201,7 +201,7 @@ export type PaidPeriod = {
    */
   r?: "done" | "short" | "disputed" | "pending" | "none" | "over";
   f?: 1;
-  /** What was given back, when done or pending; what was to be, when short. */
+  /** What was given back, when done or pending; what was to be, when short; and, with `f`, the rest of one pending that nothing could give. */
   back?: number;
   want?: number;
   /** The member was emailed that their refund could not be made. */

@@ -477,9 +477,9 @@ export const CONTACT_FENCED_WRITE_CALLS = CONTACT_WRITE_CALLS + 2;
  * The most database commands each path of this file's checked writes makes, a script counted as 1 plus its calls
  * (review of #3448, 9 November 2026; held in tests/contacts-write-cost.test.ts and named in
  * tests/plan-cost-registry.ts). Each is CONTACT_WRITE_TRIES rounds lost to a change made in between, and, once, the
- * read back of an answer in another shape (noteProduct: the rounds lost, and one written); a sign-up a public request pays for pays each round past its first
- * (upsertPublic). The room's own charge scripts (lib/store-data.ts) are left out: the data
- * room's line prices them. A sign-up (upsertContact) is a public request's work, not an order's, unless its room is
+ * read back of an answer in another shape (noteProduct: the rounds lost, and one written); a sign-up a public request
+ * pays for pays each round past its first (upsertPublic). The room's own charge scripts (lib/store-data.ts TAKE_DATA)
+ * are left out, and no line prices their commands yet: a row counted in the contacts' slot runs them too (#6508). A sign-up (upsertContact) is a public request's work, not an order's, unless its room is
  * an order's (orderRoom): there the checks add two reads inside ORDER_WRITE_IF_SAME, inside the order's own compute.
  */
 export const CONTACT_COMMANDS_MOST = {
@@ -499,7 +499,8 @@ export const CONTACT_COMMANDS_MOST = {
   unsubscribeRound: 1 + 1 + 1 + 3,
   unsubscribe: CONTACT_WRITE_TRIES * (1 + 1 + 1 + 3),
   /**
-   * noteProduct at the dearer of its two writes, that of a row an order wrote (ORDER_WRITE_IF_SAME, #5984): the row,
+   * noteProduct on a row an order wrote (ORDER_WRITE_IF_SAME, #5984), no less than on a row counted in the contacts'
+   * slot without that row's charge scripts (#6508): the row,
    * the script, its check, the 7 calls of its HSET (what was there, the write, what is there) and the 3 of the room,
    * which this script charges itself. A round lost to another writer ends at the check.
    */

@@ -7,8 +7,8 @@
  *
  * The figures come from lib/contacts.ts (CONTACT_WRITE_CALLS, CONTACT_COMMANDS_MOST); this holds that they are the
  * script's own calls, that one round of each path really stays inside them, and that they are named where the
- * paths are paid for (tests/plan-cost-registry.ts). The room's own charge scripts (lib/store-data.ts) are priced
- * by the data room's line and are left out of every count here.
+ * paths are paid for (tests/plan-cost-registry.ts). The room's own charge scripts (lib/store-data.ts TAKE_DATA) are
+ * left out of every count here, and no line prices their commands yet (#6508).
  */
 import { readFileSync } from "node:fs";
 import { CONTACT_COMMANDS_MOST, CONTACT_FENCED_WRITE_CALLS, CONTACT_FENCED_WRITE_IF, CONTACT_WRITE_CALLS, CONTACT_WRITE_IF, leadsKey, noteProduct, orderRoom, takeBackClicks, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
@@ -80,7 +80,7 @@ async function main() {
     is("an unsubscribe round: the link, the row, the script and its 3 calls (row, row written, left)", t.unsubscribeRound, 1 + 1 + 1 + 3);
     is("an unsubscribe at the most", t.unsubscribe, t.tries * t.unsubscribeRound);
     is("a purchase noted: two rounds lost at the check (3 each), and one written (13)", [t.noteProductRound, t.noteProduct], [13, 19]);
-    is("which is no less than over a row the contacts' own slot counts: the row, the checked write (1 + 2) and, once, its read back", t.noteProduct >= t.tries * 4 + 1, true);
+    is("which is no less than over a row the contacts' own slot counts, its charge scripts left out: the row, the checked write (1 + 2) and, once, its read back", t.noteProduct >= t.tries * 4 + 1, true);
     is("taking back the permission: the row, the checked write (1 + 2) and, once, its read back", [t.takeBackRound, t.takeBack], [4, t.tries * 4 + 1]);
     is("links for n addresses: per round both reads and one script with 4 calls each (row, print, record, row written)", [t.tokens(1), t.tokens(10)], [t.tries * (2 + 1 + 4), t.tries * (2 + 1 + 10 * 4)]);
     is("an order's sign-up is inside its own line, order-contact-write", t.upsert * COMMAND <= ORDER_CONTACT_WRITE, true);

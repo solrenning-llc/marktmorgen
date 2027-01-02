@@ -155,7 +155,9 @@ export async function readPlanRefund(store: Store, nowSeconds = Math.floor(Date.
     if (!paidRows || paidRows.some((r) => !INVOICE_ID.test(idOf(r.id)) || idOf(r.subscription) !== subscriptionId || r.status !== "paid" || (r.charge !== null && !CHARGE_ID.test(idOf(r.charge))))) {
       return { refund: { kind: "unknown", reason: "unreadable" } };
     }
-    const paid = paidRows.filter((r) => idOf(r.charge) !== "");
+    // An invoice sent twice in the list is one payment: judged twice, the refund would be double what was paid (#4257).
+    const charged = paidRows.filter((r) => idOf(r.charge) !== "");
+    const paid = charged.filter((r, i) => charged.findIndex((other) => idOf(other.id) === idOf(r.id)) === i);
     if (!paid.length) return { refund: { kind: "none", reason: "no_plan_payment" } };
 
     /** Reads an invoice's charge and judges it by the rules. */
@@ -225,6 +227,9 @@ export async function readPlanRefund(store: Store, nowSeconds = Math.floor(Date.
         charge: input,
       });
       if (refund.kind !== "guarantee" && refund.kind !== "unstarted_months") return { refund };
+      // Stripe sends "tax": null when there is none (API 2024-06-20, AT). A field that is not there does not read, never
+      // "no tax": the used months' tax would go back (#4257). The guarantee gives the whole payment back, whatever its tax.
+      if (refund.kind === "unstarted_months" && invoice.tax === undefined) return { refund: { kind: "unknown", reason: "unreadable" } };
       const paymentIntent = idOf(charge.payment_intent);
       if (!INTENT_ID.test(paymentIntent)) return { refund: { kind: "unknown", reason: "unreadable" } };
       return { refund, chargeId, paymentIntent, invoiceId, currency: input.currency, parts: [{ chargeId, paymentIntent, invoiceId, cents: refund.cents, paidAtSeconds: input.paidAtSeconds }] };

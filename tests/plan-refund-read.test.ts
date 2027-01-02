@@ -478,6 +478,35 @@ async function main() {
   is("its own won dispute, charge expanded: the guarantee applies again", (await mp.read()).refund, { kind: "guarantee", cents: 6_900 });
   world.disputeListReply = undefined;
 
+  part("An invoice's tax and a repeated paid invoice (#4257)");
+  // Stripe sends `tax: null` when there is none (API 2024-06-20, pinned in lib/plan-refund.ts). A field that is not
+  // there, or not a whole number of cents, is an unknown shape, never "no tax": the used months' tax would go back.
+  for (const [label, tax] of [["absent", undefined], ["a string", "10000"], ["not whole cents", 10_000.5], ["negative", -1]] as const) {
+    const yx = await shop("year");
+    const yxPaid = pay(yx, { at: start, cycle: "year", amount: 79_000, total: 79_000, tax: 10_000, fee: 2_031 });
+    const row = world.invoices.find((inv) => inv.id === yxPaid.inv)!;
+    if (tax === undefined) delete row.tax;
+    else row.tax = tax;
+    is(`an invoice's tax ${label}: unknown, never read as no tax`, (await yx.read()).refund, { kind: "unknown", reason: "unreadable" });
+  }
+  const young = await shop();
+  const youngPaid = pay(young, { at: NOW - 3 * DAY });
+  delete world.invoices.find((inv) => inv.id === youngPaid.inv)!.tax;
+  is("absent, inside the guarantee: the whole payment, which needs no tax", (await young.read()).refund, { kind: "guarantee", cents: 6_900 });
+  // The same paid invoice listed twice: one payment, never a guarantee above what the charge captured.
+  const twice = await shop();
+  const twicePaid = pay(twice, { at: NOW - 3 * DAY });
+  const twiceRow = world.invoices.find((inv) => inv.id === twicePaid.inv)!;
+  world.invoiceListReply = { object: "list", has_more: false, data: [twiceRow, twiceRow] };
+  is("a paid invoice listed twice: the guarantee once", await twice.read(), await (async () => { world.invoiceListReply = undefined; return twice.read(); })());
+  world.invoiceListReply = { object: "list", has_more: false, data: [twiceRow, twiceRow] };
+  is("of what was paid", (await twice.read()).refund, { kind: "guarantee", cents: 6_900 });
+  // A trial's invoice is paid with no charge: two of them are two trials' worth of nothing, not one charge twice.
+  world.invoiceListReply = { object: "list", has_more: false, data: [twiceRow, { ...twiceRow, id: "in_NoCharge1", charge: null }, { ...twiceRow, id: "in_NoCharge2", charge: null }] };
+  is("two invoices paid with no charge beside it: the guarantee as before", (await twice.read()).refund, { kind: "guarantee", cents: 6_900 });
+  world.invoiceListReply = undefined;
+  is("and listed once, the guarantee as before", (await twice.read()).refund, { kind: "guarantee", cents: 6_900 });
+
   part("Bounds");
   let most = 0;
   for (const shopOf of [a, g, h, y, many, again]) {

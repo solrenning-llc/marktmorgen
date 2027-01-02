@@ -67,7 +67,7 @@ async function main(): Promise<void> {
   delete kept.value.currency;
   redis.run(["SET", key, JSON.stringify(kept)]);
   asked = 0;
-  is("is read again, as it does not say in which money it is", [await month(store, NOW + 1000), asked > 0], [[7200, 0], true]);
+  is("is taken as it was, and no reading of the day is spent on it", [await month(store, NOW + 1000), asked], [[7200, 0], 0]);
 
   part("What the emails sold, kept ten minutes");
   store = await fresh();

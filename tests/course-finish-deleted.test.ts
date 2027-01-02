@@ -8,9 +8,10 @@ import { noteIfFinished, noteIfOpened } from "@/lib/course-finish";
 import { normaliseEmail } from "@/lib/auth";
 import { emailKey, markLesson } from "@/lib/learn";
 import { erasePerson } from "@/lib/person-erasure";
+import { createStore, ownerKey, storeForEmail, storeForId, storeRef } from "@/lib/store";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";
-import { makeWorld, seedPerson } from "./erasure-world";
+import { OWNER, makeWorld, seedPerson } from "./erasure-world";
 import { store as redis } from "./redis-stub";
 
 globalThis.fetch = (async (input: string | URL | Request) => {
@@ -91,6 +92,18 @@ async function main(): Promise<void> {
     const cat = normaliseEmail("cat@example.com");
     await learn(cat);
     is("in a store read before it had a list: once too", [await go(cat, { ...world.store, listId: null }), kept(cat)], [true, "1"]);
+
+    part(`A course ${what} in a store with no list kept, the second of its account`);
+    const second = await createStore(OWNER, "second-shop", "Second Shop", "");
+    if (!second.ok) throw new Error(second.reason);
+    const first = (await storeForEmail(OWNER))!.listId;
+    const record = await ownerKey(storeRef(second.store));
+    redis.run(["SET", record, JSON.stringify({ ...JSON.parse(String(redis.run(["GET", record]))), listId: null })]);
+    const dan = normaliseEmail("dan@example.com");
+    await learn(dan);
+    is("once, and the mark is kept", [await go(dan, { ...second.store, listId: null }), kept(dan)], [true, "1"]);
+    const given = (await storeForId(second.store.sid))?.listId;
+    is("that store was given a list of its own", [Boolean(given), given === first], [true, false]);
   }
   done();
 }

@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import type { Store } from "@/lib/store";
 import { askBillingAddress } from "@/lib/billing-address";
-import { saleHandles, storeRef } from "@/lib/store";
+import { STORE_ID_PATTERN, erasingSince, saleHandles, storeForRefExact, storeIdExists, storeRef } from "@/lib/store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { canSell } from "@/lib/store-checkout";
@@ -65,6 +65,18 @@ async function openedHere(store: Store, sessionId: string): Promise<boolean> {
 /** Whether this store's page shows the box and can take what is given: switched on, and a till that works. */
 export function tipsOpen(store: Store): boolean {
   return store.tips.on && canSell(store);
+}
+
+/**
+ * Whether this store is still there and no erasure of it has begun. The erasure is asked first: its last step takes
+ * its own mark and the store's record away together. A store from before ids, or whose id's key was never written
+ * (ensureStoreId, lib/store.ts, writes it second), is told by its record.
+ */
+async function stillThere(store: Store): Promise<boolean> {
+  if ((await erasingSince(storeRef(store))) !== null) return false;
+  if (await storeIdExists(store.sid)) return true;
+  const now = await storeForRefExact(storeRef(store));
+  return now !== null && (STORE_ID_PATTERN.test(store.sid) ? now.sid === store.sid : saleHandles(now).has(store.handle));
 }
 
 /** Opens the checkout for one gift and returns where to send the visitor. */
@@ -138,6 +150,12 @@ export async function createTipCheckout(
     ? repliesFor(await redisPipeline([["SET", tipMarkKey(store, session.id), "1", "EX", TIP_MARK_SECONDS]]), 1)
     : null;
   if (!marked || marked[0] !== "OK") throw new Error("The gift's checkout could not be recorded");
+  // Stripe can take seconds to answer, and the store's erasure may have begun meanwhile (#5155): then no payment page
+  // is handed out, and the mark goes. Not known is refused too, and the visitor may try again.
+  if (!(await stillThere(store).catch(() => false))) {
+    await redisPipeline([["DEL", tipMarkKey(store, session.id)]]).catch(() => {});
+    throw new Error("The store is not there any more, or could not be read");
+  }
   return { url: session.url, id: session.id };
 }
 

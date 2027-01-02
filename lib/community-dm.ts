@@ -308,11 +308,12 @@ export async function send(
     }
   }
 
+  // The creator has no member's record.
+  const members = [from, to].filter((one) => one !== CREATOR);
   // NX: a request already in the list keeps its first place, and one a trim
   // took out while this was on its way is put back, so what is stored stays
   // in the recipient's list for their copy and their erasure (rule 30).
-  // The sender has read what they just wrote. The creator has no member's record.
-  const members = [from, to].filter((one) => one !== CREATOR);
+  // readKey: the sender has read what they just wrote.
   const wrote = replyCount(
     repliesFor(
       await redisPipeline([

@@ -10,6 +10,7 @@ import { POST } from "@/app/api/store/community/messages/route";
 import { type Member, CREATOR, freshConfig, memberKey, readConfig, saveConfig } from "@/lib/community";
 import { MAX_MESSAGES, conversationsOf, pairOf, parseDmSetting, send } from "@/lib/community-dm";
 import { communityWords } from "@/lib/buyer-words/community";
+import { SESSION_COOKIE, openSession } from "@/lib/auth";
 import { mintPass, passCookieName } from "@/lib/learn";
 import { erasePerson } from "@/lib/person-erasure";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail } from "@/lib/store";
@@ -114,6 +115,16 @@ async function main(): Promise<void> {
   is("control: to a key nobody holds", await write(bo, memberKey("nobody@sent-late.example"), "anyone"), "dmasked");
   is("to a reader deleted meanwhile", await erasedMeanwhile(fay, "to fay", () => write(bo, fay.key, "to fay")), "dmasked");
   is("and no private message names them", await naming(fay.key), []);
+  const [gus, hal] = [await join("Gus"), await join("Hal")];
+  const creator = { email: OWNER, key: CREATOR, cookie: `${SESSION_COOKIE}=${await openSession(OWNER)}` };
+  is("but the creator asks for nothing: answered as a message of theirs to a key nobody holds", [await write(creator, memberKey("nobody@sent-late.example"), "anyone"), await erasedMeanwhile(gus, "to gus", () => write(creator, gus.key, "to gus"))], ["dmsent", "dmsent"]);
+  const place = async () => (await pipeline([["ZSCORE", `nl:cm:${id}:dm:q:${eve.key}`, pairOf(hal.key, eve.key)]]))[0];
+  is("control: a request to somebody who is there", await write(hal, eve.key, "may I"), "dmasked");
+  const first = await place();
+  const clock = Date.now;
+  Date.now = () => clock() + 5_000;
+  const more = await write(hal, eve.key, "please").finally(() => { Date.now = clock; });
+  is("one more line of it, later, keeps its place in the reader's list", [more, typeof first === "string", await place()], ["dmasked", true, first]);
   await setting(false);
 
   part("The other way around: written just before the record goes, and the deletion takes it");
@@ -158,8 +169,10 @@ async function main(): Promise<void> {
   is(`takes off the long one at the most, and once (${less})`, less > 0 && less < 2_000, true);
 
   part("An answer that does not read is never taken as sent");
-  redis.pipeline = (async (commands: Command[]) => (writes("unread words")(commands) ? ["odd"] : pipeline(commands))) as typeof redis.pipeline;
-  is("the route says that it is not known", await write(bo, eve.key, "unread words").finally(() => { redis.pipeline = pipeline as typeof redis.pipeline; }), communityWords("en").notices.unconfirmed);
+  for (const answer of ["odd", 3, -1]) {
+    redis.pipeline = (async (commands: Command[]) => (writes("unread words")(commands) ? [answer] : pipeline(commands))) as typeof redis.pipeline;
+    is(`${answer}: the route says that it is not known`, await write(bo, eve.key, "unread words").finally(() => { redis.pipeline = pipeline as typeof redis.pipeline; }), communityWords("en").notices.unconfirmed);
+  }
 
   done();
 }

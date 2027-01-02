@@ -82,7 +82,7 @@ async function main(): Promise<void> {
     await run();
     is("as many as the month covers get it", emailed(), everyone(0, LAUNCH_BATCH + 2));
     is("the launch stops, and the others stay on the waitlist", await after(pid), { waiting: everyone(LAUNCH_BATCH + 2, LAUNCH_BATCH + 5), queued: 0, sent: LAUNCH_BATCH + 2, stopped: true, why: "emails" });
-    is("the studio says why, and what to do", (await said(pid)).includes(`The waitlist email stopped because your store has no emails left this month: ${LAUNCH_BATCH + 2} of ${LAUNCH_BATCH + 5} went out. Whoever did not get it is still on the waitlist. To email them, wait until your emails start over, then mark it coming soon again, then put it on sale.`), true);
+    is("the studio says why, and what to do", (await said(pid)).includes(`The waitlist email stopped because your store has no emails left: ${LAUNCH_BATCH + 2} of ${LAUNCH_BATCH + 5} went out. Whoever did not get it is still on the waitlist. To email them, wait until your store has emails again, then mark it coming soon again, then put it on sale.`), true);
     mail.clearCaptured();
     await leave(3);
     await run();
@@ -110,6 +110,25 @@ async function main(): Promise<void> {
     await run();
     redis.pipeline = real;
     is("the month's emails do not read: the batch is asked for whole, and goes", [emailed(), (await after(pid)).waiting], [everyone(0, 4), []]);
+  }
+  for (const [what, left, people, wrong] of [
+    ["the month does not read once, and has too few emails", 75, 80, (list: (string | number)[][], reads: number) => list[0][0] === "GET" && reads === 1],
+    ["another email of the store takes one in between", 4, 4, () => false],
+  ] as const) {
+    const { pid } = await launched(people, left);
+    let reads = 0;
+    redis.pipeline = (async (list: (string | number)[][]) => {
+      if (email(list[0]) && list[0][0] === "GET") reads += 1;
+      if (email(list[0]) && wrong(list, reads)) return ["garbled"];
+      const reply = await real(list);
+      if (email(list[0]) && list[0][0] === "GET" && reads === 1) await real([["INCRBY", list[0][1], 1]]);
+      return reply;
+    }) as typeof redis.pipeline;
+    await run();
+    redis.pipeline = real;
+    is(`${what}: the launch waits, with everyone`, [emailed(), await after(pid)], [[], { waiting: everyone(0, people), queued: 1, sent: 0, stopped: false, why: "" }]);
+    await run();
+    is("and the next run sends what the month covers", emailed().length, left === 4 ? 3 : 75);
   }
   /** The launch stopped with everyone on the waitlist, the studio says so, and started again it goes to each once. */
   const stopped = async (what: string, { pid, start }: Awaited<ReturnType<typeof launched>>) => {

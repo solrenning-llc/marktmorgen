@@ -8,10 +8,13 @@ import { NextRequest } from "next/server";
 import { GET, POST } from "@/app/api/store/affiliates/payout-batch/route";
 import { NO_AFFILIATES } from "@/lib/affiliate-setting";
 import { addPayout, readBook } from "@/lib/affiliates";
-import { batchFile, owedLines, readPaidFile } from "@/lib/affiliate-payouts";
+import { batchFile, owedLines, readPaidFile, recordBatch } from "@/lib/affiliate-payouts";
 import { openSession, SESSION_COOKIE } from "@/lib/auth";
 import { claimHandle, ensureStatsId, ensureStoreId, setAffiliateSetting, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { paidPeriod } from "./billing-period-fixture";
+import { allowanceUsed, giveAllowance } from "@/lib/store-allowance";
+import { DataRoomError, dataUsed, noteData } from "@/lib/store-data";
+import { contentRoomFor } from "@/lib/store-data-rules";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
 
@@ -45,6 +48,8 @@ async function main(): Promise<void> {
     await redis.pipeline([["HSET", key("sales"), ref, JSON.stringify({ ref, pi: `pi_${ref}`, aff, at: NOW - 60 * 86_400, product: "prod01", title: "Bread course", base, total: base, currency: "usd", rate: 30, self: false, how: "click" })]]);
   };
   const download = async (provider: string) => (await GET(new NextRequest(`${URL_}?provider=${provider}`, { headers: { cookie } }))).text();
+  /** The same file without the route, which gives a store only so many a day. */
+  const made = async (provider: "paypal" | "worksheet") => batchFile(provider, owedLines(await readBook(store)), store, "2026-11-12").body;
   const confirm = async (file?: string) => {
     const response = await POST(new NextRequest(URL_, { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ date: "2026-11-12", reference: "Batch 1", file }) }));
     const said = (await response.json()) as { ok?: boolean; error?: string; written?: number; cents?: number };
@@ -55,7 +60,11 @@ async function main(): Promise<void> {
     const { rows } = await readBook(store);
     return [ANA, BEN].map((id) => rows.find((r) => r.affiliate.id === id)!).map((r) => [r.paid, r.owed]);
   };
-  const reset = () => redis.pipeline([["DEL", key("sales")], ["DEL", key("payouts")]]);
+  /** A new book, and the studio's requests of the day given back. */
+  const reset = async () => {
+    await redis.pipeline([["DEL", key("sales")], ["DEL", key("payouts")]]);
+    await giveAllowance(store, "studio", await allowanceUsed(store, "studio"));
+  };
 
   for (const provider of ["paypal", "worksheet"]) {
     part(`The ${provider} file pays Ana $6; before it is written down Ana earns $3 more and Ben $9`);
@@ -75,7 +84,7 @@ async function main(): Promise<void> {
   await reset();
   await earns(ANA, 2_000);
   await earns(BEN, 2_000);
-  const both = await download("paypal");
+  const both = await made("paypal");
   const [ana, ben] = both.trim().split("\r\n");
   for (const [how, file] of [
     ["no file", undefined],
@@ -85,21 +94,20 @@ async function main(): Promise<void> {
     ["more decimals than the currency has", both.replace("6.00", "6.005")],
     ["an amount of zero", both.replace("6.00", "0.00")],
     ["another currency", both.replace("USD", "EUR")],
-    ["no time in the note", both.replace(/, \d{4}[^"]*UTC/, "")],
-    ["no mark, as a file from before this change", both.replace(/UTC [0-9a-f]{12}/g, "UTC")],
+    ["another mark", both.replace(/(payment [0-9a-f]{8})[0-9a-f]{4}/, "$1ffff")],
+    ["another note", both.replace("Rye, Bakery", "Oat, Bakery").replace(/, payment [0-9a-f]{20}/, "")],
     ["another address", both.replace("ben@example.com", "ben@example.net")],
     ["the codes of two lines changed over", both.replace('"ana"', '"x"').replace('"ben"', '"ana"').replace('"x"', '"ben"')],
-    ["a line taken out", `${ben}\r\n`],
     ["another store's, whose affiliates have the same codes", batchFile("paypal", owedLines(await readBook(store)), { ...store, statsId: "f".repeat(32) }, "2026-11-12").body],
-    ["one affiliate twice", `${ana}\r\n${ana}\r\n`],
-    ["one longer than this program's would be", both.repeat(100)],
+    ["another store's from before lines had a mark", batchFile("paypal", owedLines(await readBook(store)), { ...store, name: "Oat" }, "2026-11-12").body.replace(/, payment [0-9a-f]{20}/g, "")],
+    ["one longer than this program's would be", both.repeat(2_501)],
     ["another list", "email,name\r\na@example.com,A\r\n"],
   ] as const) is(how, [await confirm(file), await book()], ["file", [[0, 600], [0, 600]]]);
 
   part("More than is owed now, or a payment on its way: nothing is written, and it says so");
   await addPayout(store, { aff: ANA, cents: 200, currency: "usd", date: "2026-11-10", reference: "By hand" });
   is("$2 paid by hand since the download", [await confirm(both), await book()], ["file_differs", [[200, 400], [0, 600]]]);
-  const sorted = await download("worksheet");
+  const sorted = await made("worksheet");
   const [head, ...rest] = sorted.trim().split("\r\n");
   is("a worksheet saved in another order is the same file", [await confirm([head, ...rest.reverse()].join("\n")), await book()], [[2, 1_000], [[600, 0], [600, 0]]]);
 
@@ -107,7 +115,7 @@ async function main(): Promise<void> {
   await reset();
   await earns(ANA, 2_000);
   await earns(BEN, 2_000);
-  const half = await download("worksheet");
+  const half = await made("worksheet");
   const real = redis.pipeline.bind(redis);
   let writes = 0;
   redis.pipeline = (async (commands: (string | number)[][]) => {
@@ -119,13 +127,48 @@ async function main(): Promise<void> {
   is("it says that it did not finish", [stopped, (await book()).map(([paid]) => paid).sort()], ["server_error", [0, 600]]);
   is("then both are paid once", [await confirm(half), await book()], [[1, 600], [[600, 0], [600, 0]]]);
 
+  part("The provider paid only some of the lines: the others are taken out, and written down if they are paid later");
+  await reset();
+  await earns(ANA, 2_000);
+  await earns(BEN, 2_000);
+  const [first, second] = (await made("paypal")).trim().split("\r\n");
+  is("one line of two, and the same line twice is one payment", [await confirm(`${first}\r\n${first}\r\n`), (await book()).map(([paid]) => paid).sort()], [[1, 600], [0, 600]]);
+  is("the other later, with both in the file", [await confirm(`${first}\r\n${second}\r\n`), await book()], [[1, 600], [[600, 0], [600, 0]]]);
+
+  part("Two files made one after the other are two payments, and both together may not pass what is owed");
+  await reset();
+  await earns(ANA, 2_000);
+  const [one, two] = [await made("paypal"), await made("paypal")];
+  is("$12 for the $6 owed", [await confirm(one + two), await book()], ["file_differs", [[0, 600], [0, 0]]]);
+  is("the first is written", await confirm(one), [1, 600]);
+  await earns(ANA, 2_000);
+  is("the second too, once as much is owed again", [await confirm(two), await book()], [[1, 600], [[1_200, 0], [0, 0]]]);
+
+  part("A file from before lines had a mark");
+  await reset();
+  await earns(ANA, 2_000);
+  const unmarked = (await made("worksheet")).replace(/, payment [0-9a-f]{20}/g, "");
+  is("is written down once", [await confirm(unmarked), await confirm(unmarked), await book()], [[1, 600], "file_already", [[600, 0], [0, 0]]]);
+  is("and no line of it pays nothing", await confirm(unmarked.replace("6.00", "0.00")), "file");
+
+  part("Pressed twice at once, and the first payment fills the store's room: the second press says that it is written down");
+  await reset();
+  await earns(ANA, 2_000);
+  const filled = await made("paypal");
+  const before = await readBook(store);
+  const reference = { date: "2026-11-12", reference: "Batch 1" };
+  const paid = readPaidFile(filled, before, store)!;
+  is("the first", await recordBatch(store, before, paid, reference), { written: 1, cents: 600 });
+  await noteData(store, [{ slot: "test:full", bytes: contentRoomFor(store) - (await dataUsed(store))!.used }]);
+  is("the second, on the book as it was before", await recordBatch(store, before, paid, reference), "already");
+  is("and a payment that is not written down is refused for the room", await recordBatch(store, before, [{ ...paid[0], id: "cccccccccccc" }], reference).then(() => "written", (error) => error instanceof DataRoomError), true);
+  await redis.pipeline([["DEL", `nl:data:${store.sid}`]]);
+
   part("Amounts as each file writes them");
   await reset();
   await earns(ANA, 2_005_000);
   const all = await readBook(store);
-  const at = (time: string, provider: "paypal" | "worksheet" = "paypal") => readPaidFile(batchFile(provider, owedLines(all), store, "2026-11-12", new Date(time)).body, all, store)?.[0].id;
-  is("the same amounts on another day are another payment", [at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:00Z"), at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:01Z")], [true, false]);
-  is("and so are those of the other file made in the same second", at("2026-11-12T10:00:00Z") === at("2026-11-12T10:00:00Z", "worksheet"), false);
+  is("one yen written as a thousand and one is not read as one", readPaidFile(batchFile("worksheet", [{ affiliate: all.rows.find((r) => r.affiliate.id === ANA)!.affiliate, cents: 1 }], { ...store, currency: "jpy" }, "2026-11-12").body.replace('"1"', '"1,001"'), all, { ...store, currency: "jpy" }), null);
   is("yen as a spreadsheet groups them are not read as one", readPaidFile(batchFile("worksheet", owedLines(all), { ...store, currency: "jpy" }, "2026-11-12").body.replace(/"601500"/, '"601,500"'), all, { ...store, currency: "jpy" }), null);
   is("nor is a file with somebody whom the book does not hold", readPaidFile(batchFile("worksheet", owedLines(all), store, "2026-11-12").body, { ...all, rows: [] }, store), null);
   is("a file from before the store changed its currency is not read in the new one", readPaidFile(batchFile("worksheet", owedLines(all), store, "2026-11-12").body, all, { ...store, currency: "eur" }), null);
@@ -133,15 +176,15 @@ async function main(): Promise<void> {
   is("the note fits where it did", batchFile("worksheet", owedLines(all), { ...store, name: "N".repeat(200) }, "2026-11-12").body.split('","')[13]?.length, 120);
   for (const currency of ["usd", "eur", "jpy"] as const) {
     for (const provider of ["paypal", "worksheet"] as const) {
-      const made = batchFile(provider, owedLines(all), { ...store, currency, name: "N".repeat(200) }, "2026-11-12").body;
-      is(`${currency}, ${provider}`, readPaidFile(made, all, { ...store, currency })?.map((l) => [l.aff, l.cents]), [[ANA, 601_500]]);
+      const body = batchFile(provider, owedLines(all), { ...store, currency, name: "N".repeat(200) }, "2026-11-12").body;
+      is(`${currency}, ${provider}`, readPaidFile(body, all, { ...store, currency })?.map((l) => [l.aff, l.cents]), [[ANA, 601_500]]);
     }
   }
 
   part("What one payment written down costs: the affiliate's record, the room and the write, as before; the book is not asked again");
   await reset();
   await earns(ANA, 2_000);
-  const priced = await download("paypal");
+  const priced = await made("paypal");
   const seen: string[] = [];
   redis.pipeline = (async (commands: (string | number)[][]) => {
     for (const c of commands) if (String(c[1]).startsWith(key("")) && ["HEXISTS", "HSET", "HSETNX"].includes(String(c[0]))) seen.push(String(c[0]));

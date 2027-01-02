@@ -34,11 +34,12 @@
  * file — an affiliate whose sales were in a currency the store has since
  * changed away from is left out of the totals there, and so is left out here.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { MAX_REFERENCE_LENGTH, type Affiliate, type Book, type Row, addPayoutOnce, payAddress } from "@/lib/affiliates";
 import { csvCell, parseCsv } from "@/lib/csv";
 import { decimalsOf, plainAmount } from "@/lib/money";
 import type { Store } from "@/lib/store";
+import { DataRoomError } from "@/lib/store-data";
 
 /** PayPal reads at most this many rows from one file. */
 export const MAX_BATCH_ROWS = 5000;
@@ -118,7 +119,7 @@ export function payoutNote(store: Store): string {
  * currency, an id of the creator's own, the note, and the wallet. No header
  * row, because PayPal's own sample has none.
  */
-export function paypalCsv(lines: BatchLine[], currency: string, note: string): string {
+export function paypalCsv(lines: BatchLine[], currency: string, note: string | ((line: BatchLine) => string)): string {
   const code = currency.toUpperCase();
   return (
     lines
@@ -128,7 +129,7 @@ export function paypalCsv(lines: BatchLine[], currency: string, note: string): s
           paypalAmount(line.cents, currency),
           code,
           cell(line.affiliate.code),
-          cell(note),
+          cell(typeof note === "string" ? note : note(line)),
           "PAYPAL",
         ].join(","),
       )
@@ -141,7 +142,7 @@ export function paypalCsv(lines: BatchLine[], currency: string, note: string): s
  * column is deliberately empty: Wise wants the name on the recipient's bank
  * account, and Marktmorgen never asked the affiliate for it.
  */
-export function worksheetCsv(lines: BatchLine[], currency: string, note: string): string {
+export function worksheetCsv(lines: BatchLine[], currency: string, note: string | ((line: BatchLine) => string)): string {
   const code = currency.toUpperCase();
   const header = [
     "name",
@@ -160,7 +161,7 @@ export function worksheetCsv(lines: BatchLine[], currency: string, note: string)
     code,
     code,
     "source",
-    note,
+    typeof note === "string" ? note : note(line),
     line.affiliate.code,
   ]);
   return [header, ...rows].map((row) => row.map(cell).join(",")).join("\r\n") + "\r\n";
@@ -172,55 +173,52 @@ export function batchFile(
   lines: BatchLine[],
   store: Store,
   day: string,
-  at = new Date(),
 ): { body: string; filename: string } {
-  // When it was made and its mark, in every line's note: what tells this file from any other (readPaidFile).
-  const made = at.toISOString().slice(0, 19).replace("T", " ");
-  const csv = provider === "paypal" ? paypalCsv : worksheetCsv;
-  const mark = fileMark(store, made, rowsOf(csv(lines, store.currency, ""), store.currency));
+  // Each line's note ends with this file's own eight characters and the line's mark: what tells this payment from any other.
+  const file = randomBytes(4).toString("hex");
+  const paypal = provider === "paypal";
+  const note = ({ affiliate, cents }: BatchLine) => `${payoutNote(store).slice(0, 90)}, payment ${file}${lineMark(store, [file, affiliate.code, paypal ? payAddress(affiliate) : affiliate.email, cents])}`;
   return {
-    body: csv(lines, store.currency, `${payoutNote(store).slice(0, 82)}, ${made} UTC ${mark}`),
-    filename: `${provider === "paypal" ? "paypal" : "affiliate"}-payouts-${store.handle}-${day}.csv`,
+    body: (paypal ? paypalCsv : worksheetCsv)(lines, store.currency, note),
+    filename: `${paypal ? "paypal" : "affiliate"}-payouts-${store.handle}-${day}.csv`,
   };
 }
 
-/** The lines of a payout file's text, in either shape: to whom, how much, and the note. */
-function rowsOf(text: string, currency: string) {
-  const { header, rows } = parseCsv(text, MAX_BATCH_ROWS + 1);
-  const worksheet = header.includes("affiliate_code");
-  return (worksheet ? rows : [header, ...rows]).map((row) => {
-    const [to, amount = "", code, affiliate = "", note = ""] = worksheet ? [row[1], row[2], row[3], row[7], row[6]] : row;
-    return { worksheet, to, code, affiliate, note, cents: Math.round(Number(amount.replace(",", ".")) * 10 ** decimalsOf(currency)) };
-  });
-}
-
-/** A file's mark: twelve hex characters that only this store's file with these lines, made at this time, has. */
-function fileMark(store: Store, made: string, rows: ReturnType<typeof rowsOf>): string {
-  const lines = rows.map((row) => [row.affiliate, row.to, row.cents, row.code, row.worksheet].join("|")).sort();
-  return createHash("sha256").update(["payout-file", store.statsId, made, ...lines].join("\n")).digest("hex").slice(0, 12);
+/** Twelve hex characters that only a line of this store's, in its currency now, with these values has. */
+function lineMark(store: Store, values: (string | number)[]): string {
+  return createHash("sha256").update(["payout-line", store.statsId, store.currency.toUpperCase(), ...values].join("\n")).digest("hex").slice(0, 12);
 }
 
 /** One line of a file the creator says they paid: whose, how much, and the id its payout is written under. */
 type PaidLine = { aff: string; cents: number; id: string };
 
 /**
- * The lines of a file batchFile made for this store, either shape, as the creator chose it after paying (#4479); null
- * for any other: another store's, one with an amount, an address or a line changed (a spreadsheet that wrote "1,001"
- * for 1001 yen), one in a currency that the store has left, or one with an affiliate the book does not hold. A
- * payout's id is the file's mark and the affiliate, so the same file written down again writes nothing (addPayoutOnce).
+ * The lines of a file batchFile made for this store, either shape, as the creator chose it after paying (#4479): all of
+ * them, or those left in it when the provider did not pay every one. Null when any is not one of this store's: another
+ * store's, one in a currency that the store has left, or one whose amount, address or code was changed (a spreadsheet
+ * that wrote "1,001" for 1001 yen). A payout's id is its line's mark, so the same line written down again writes
+ * nothing (addPayoutOnce). A file from before lines had a mark is known by its note alone, and its id by its values:
+ * two such files with the same amount for the same affiliate are the same debt.
  */
 export function readPaidFile(text: string, book: Book, store: Store): PaidLine[] | null {
-  const rows = rowsOf(text, store.currency);
-  const [, made, mark] = /, (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC ([0-9a-f]{12})$/.exec(rows[0]?.note ?? "") ?? [];
-  if (!made || mark !== fileMark(store, made, rows)) return null;
+  const { header, rows } = parseCsv(text, MAX_BATCH_ROWS + 1);
+  const worksheet = header.includes("affiliate_code");
+  if (rows.length > MAX_BATCH_ROWS) return null;
+  const digits = decimalsOf(store.currency);
+  const amountOf = new RegExp(digits ? `^\\d+(?:[.,]\\d{1,${digits}})?$` : "^\\d+$");
   const ids = new Map(book.rows.map((row) => [row.affiliate.code, row.affiliate.id]));
-  const out: PaidLine[] = [];
-  for (const { affiliate, cents, code } of rows) {
-    const aff = ids.get(affiliate);
-    if (!aff || code !== store.currency.toUpperCase()) return null;
-    out.push({ aff, cents, id: createHash("sha256").update(`payout-file|${mark}|${aff}`).digest("hex").slice(0, 12) });
+  const out = new Map<string, PaidLine>();
+  for (const row of worksheet ? rows : [header, ...rows]) {
+    const [to = "", amount = "", currency = "", code = "", note = ""] = worksheet ? [row[1], row[2], row[3], row[7], row[6]] : row;
+    const aff = ids.get(code);
+    if (!aff || currency !== store.currency.toUpperCase() || !amountOf.test(amount)) return null;
+    const cents = Math.round(Number(amount.replace(",", ".")) * 10 ** digits);
+    const [, file, mark] = /, payment ([0-9a-f]{8})([0-9a-f]{12})$/.exec(note) ?? [];
+    const id = lineMark(store, [file ?? "", code, to, cents]);
+    if (!cents || (file ? mark !== id : note !== payoutNote(store))) return null;
+    out.set(id, { aff, cents, id });
   }
-  return out;
+  return [...out.values()];
 }
 
 /**
@@ -229,8 +227,8 @@ export function readPaidFile(text: string, book: Book, store: Store): PaidLine[]
  * the file being downloaded proves nothing about money having moved, and a book that says "paid" when nobody was paid
  * is worse than one that says nothing.
  *
- * "already" when every line is in the book; "differs", with nothing written, when a line is more than is owed now (a
- * refund, or a payout written down since) or a PayPal payment to that affiliate is on its way (`away`).
+ * "already" when every line is in the book; "differs", with nothing written, when the lines are more than is owed now
+ * (a refund, or a payout written down since) or a PayPal payment to that affiliate is on its way (`away`).
  */
 export async function recordBatch(
   store: Store,
@@ -243,14 +241,24 @@ export async function recordBatch(
   const left = lines.filter((line) => !there.has(line.id));
   if (!left.length) return "already";
   const owed = new Map(book.rows.map((row) => [row.affiliate.id, row.owed]));
-  if (left.some((line) => away.has(line.aff) || line.cents > (owed.get(line.aff) ?? 0))) return "differs";
-  const reference = input.reference.replace(/\s+/g, " ").trim().slice(0, MAX_REFERENCE_LENGTH);
-  let written = 0;
-  let cents = 0;
   for (const line of left) {
-    if ((await addPayoutOnce(store, { ...line, currency: store.currency, date: input.date, reference }, true)) !== "written") continue;
+    const after = (owed.get(line.aff) ?? 0) - line.cents;
+    if (after < 0 || away.has(line.aff)) return "differs";
+    owed.set(line.aff, after);
+  }
+  const reference = input.reference.replace(/\s+/g, " ").trim().slice(0, MAX_REFERENCE_LENGTH);
+  let [written, cents, held] = [0, 0, 0];
+  for (const line of left) {
+    const payout = { ...line, currency: store.currency, date: input.date, reference };
+    // With the room full, the payout may be in the book since it was read, by another press: asked before it is refused.
+    const got = await addPayoutOnce(store, payout, true).catch((error) => {
+      if (error instanceof DataRoomError) return addPayoutOnce(store, payout);
+      throw error;
+    });
+    if (got === "held") held += 1;
+    if (got !== "written") continue;
     written += 1;
     cents += line.cents;
   }
-  return { written, cents };
+  return held === left.length ? "already" : { written, cents };
 }

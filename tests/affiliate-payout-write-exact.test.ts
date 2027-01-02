@@ -125,7 +125,7 @@ async function main(): Promise<void> {
   is("the same payout written twice draws two ids", Boolean(first && second && first.id !== second.id && /^[0-9a-f]{12}$/.test(first.id)), true);
   const again = () => recordBatch(store, book, lines, { date: "2026-11-05", reference: "Batch" });
   is("a payout file confirmed is written", await again(), { written: 1, cents: 2500 });
-  is("and confirmed again on a book read before that, writes nothing: its lines keep their ids", await again(), { written: 0, cents: 0 });
+  is("and confirmed again on a book read before that, writes nothing: its lines keep their ids", await again(), "already");
   is("(every one in the book)", await payouts(), 6);
   done();
 }

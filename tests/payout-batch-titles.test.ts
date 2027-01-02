@@ -98,9 +98,9 @@ async function main(): Promise<void> {
     seen = [];
     const got = await download(provider);
     is("answered with the file", got.status, 200);
-    // Each line's note says when its own file was made, which is not the same second in the two.
-    const untimed = (file: string) => file.replace(/, \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC/g, "");
-    is("byte for byte the file the book with its titles gives", untimed(got.body), untimed(want(provider)));
+    // Each file has its own eight characters in its lines' notes, and the marks made with them.
+    const unmarked = (file: string) => file.replace(/, payment [0-9a-f]{20}/g, "");
+    is("byte for byte the file the book with its titles gives", unmarked(got.body), unmarked(want(provider)));
     is("no card and no listing read for it", seen.filter(named).map((c) => `${c[0]} ${String(c[1]).split(":").slice(3).join(":")}`), []);
   }
 

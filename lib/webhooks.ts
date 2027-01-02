@@ -2070,7 +2070,10 @@ async function fromStripe(store: Store, event: StripeEvent, lookups: Lookups, he
     const paidBy = { email: buyer.email, paidAt: event.created };
     const membership = object.mode === "subscription" && meta.kind !== "plan";
     const kind = meta.kind === "call" ? "call" : meta.kind === "plan" ? "payment_plan" : membership ? "membership" : "one_time";
-    const totals = (object.total_details ?? {}) as { amount_discount?: unknown };
+    // With no totals the discount is not known: null, as GET /api/v1/sales says it, never 0. Totals whose discount does
+    // not read wait (#5191), when an endpoint hears of sales.
+    const totals = heard.has("sale.completed") ? (object.total_details as { amount_discount?: unknown } | null | undefined) : null;
+    const discount = totals === null || totals === undefined ? null : paidCents(totals.amount_discount, "a checkout's discount");
     // A bundle names every product it handed over, from the list on the order.
     const inside = async (slot: BundleSlot) => {
       const ids = bundleFromMeta(meta, slot);
@@ -2090,7 +2093,7 @@ async function fromStripe(store: Store, event: StripeEvent, lookups: Lookups, he
         return { order_bump: ticked[0] ?? null, order_bumps: ticked };
       })()),
       amount_cents: amount,
-      discount_cents: num(totals.amount_discount),
+      discount_cents: discount,
       currency,
       buyer,
       paid_at: iso(event.created),
@@ -2222,13 +2225,16 @@ async function fromStripe(store: Store, event: StripeEvent, lookups: Lookups, he
     const total = paidCents(object.amount_refunded, "a refund's amount");
     const charged = paidCents(object.amount, "a refunded charge's amount");
     const currency = paidMoney(object.currency, "a refund's money");
-    const before = num(previous.amount_refunded);
+    // What was refunded before this refund. Stripe need not say it, and one that does not read waits (#5190).
+    if (typeof previous !== "object" || Array.isArray(previous)) throw new StripeShapeError("Stripe gave what a refund changed in an unknown shape");
+    const before = previous.amount_refunded === undefined ? 0 : paidCents(previous.amount_refunded, "what was refunded before a refund");
+    if (before >= total) throw new StripeShapeError("Stripe gave a refund no higher than the one before it");
     const billing = (object.billing_details ?? {}) as { email?: unknown; name?: unknown };
     await emitEvent(store, "refund.issued", `${charge}|${total}`, {
       charge,
       payment_intent: intent,
       product: await product(meta.product),
-      amount_refunded_cents: Math.max(0, total - before),
+      amount_refunded_cents: total - before,
       total_refunded_cents: total,
       amount_cents: charged,
       fully_refunded: object.refunded === true,

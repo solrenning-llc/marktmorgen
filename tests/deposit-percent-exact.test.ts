@@ -22,9 +22,9 @@ const exact = (priceCents: number, digits: string) => {
   const d = BigInt(100) * BigInt(10) ** BigInt(fraction.length);
   return Number((BigInt(2) * n + d) / (BigInt(2) * d));
 };
-/** What depositWithCode answers for that discount: the figure, or "small" when what is left online is under Stripe's minimum. */
+/** What depositWithCode answers for that discount: the figure, or "small" when what is left online is under Stripe's minimum, "unknown" when it takes nothing off. */
 const MIN = currencyRule("usd").minCharge;
-const expected = (priceCents: number, off: number) => (priceCents - off < MIN ? "small" : off);
+const expected = (priceCents: number, off: number) => (off === 0 ? "unknown" : priceCents - off < MIN ? "small" : off);
 
 part("A half cent is rounded up, whatever floating point says");
 is("33.3% of $15.00 is 499.5 cents: 500", offOf(1_500, 33.3), 500);

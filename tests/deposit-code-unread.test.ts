@@ -32,11 +32,11 @@ globalThis.fetch = (async (input: string | URL | Request) => {
 
 const without = (of: Record<string, unknown>, field: string) => Object.fromEntries(Object.entries(of).filter(([key]) => key !== field));
 const booking = { priceCents: 10000, deposit: 2500, currency: "usd" as const, nowSeconds: NOW };
-async function outcome(data: Record<string, unknown>[], extra: Record<string, unknown> = {}): Promise<string> {
+async function outcome(data: Record<string, unknown>[], extra: Record<string, unknown> = {}, over: { priceCents?: number; currency?: "usd" | "eur" } = {}): Promise<string> {
   page = { object: "list", has_more: false, data, ...extra };
   const code = await readDepositCode("acct_depcode01", "SPRING");
   if (!code) return "refused: no code";
-  const result = depositWithCode(code, booking);
+  const result = depositWithCode(code, { ...booking, ...over });
   return result.ok ? `applied: charged ${result.figures.charged}, rest ${result.figures.rest}` : `refused: ${result.why}`;
 }
 
@@ -71,6 +71,15 @@ async function main(): Promise<void> {
   products = { applies_to: null };
   is("(control) a code proven unrestricted is applied", await outcome([row()]), "applied: charged 2500, rest 5000");
   for (const [what, data, extra] of cases()) is(`${what}: not applied`, (await outcome(data, extra)).startsWith("applied"), false);
+  part("A least price written twice for one currency, and a code that takes nothing off");
+  products = {};
+  const least = (options: Record<string, unknown>) => [row({ restrictions: { first_time_transaction: false, minimum_amount: 100, minimum_amount_currency: "usd", currency_options: options } })];
+  is("(control) a least price in another currency", await outcome(least({ eur: { minimum_amount: 20_000 } })), "applied: charged 2500, rest 5000");
+  is("(control) the same, for a booking in it", await outcome(least({ eur: { minimum_amount: 20_000 } }), {}, { currency: "eur" }), "refused: unknown");
+  is("eur and EUR: the second does not take the place of the first", await outcome(least({ eur: { minimum_amount: 20_000 }, EUR: { minimum_amount: 100 } }), {}, { currency: "eur" }), "refused: limited");
+  const small = [row({}, { percent_off: 0.01 })];
+  is("(control) a hundredth of a percent of $100 is a cent", await outcome(small), "applied: charged 2500, rest 7499");
+  is("of $49.99, it is nothing: refused, never said to be used", await outcome(small, {}, { priceCents: 4999 }), "refused: unknown");
   done();
 }
 main().catch((e) => {

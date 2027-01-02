@@ -91,7 +91,9 @@ export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | 
   let othersRead = typeof inOthers === "object" && !Array.isArray(inOthers);
   for (const [currency, value] of Object.entries(inOthers as Record<string, { minimum_amount?: unknown } | null>)) {
     const cents = value?.minimum_amount;
-    if (minimum && typeof cents === "number" && Number.isSafeInteger(cents) && cents > 0) minimum.options[currency.toLowerCase()] = cents;
+    const code = currency.toLowerCase();
+    // One currency written twice is two least prices for it, and nothing says which holds.
+    if (minimum && !(code in minimum.options) && typeof cents === "number" && Number.isSafeInteger(cents) && cents > 0) minimum.options[code] = cents;
     else othersRead = false;
   }
   const otherRules =
@@ -183,6 +185,8 @@ export function depositWithCode(
     if (typeof cents !== "number") return { ok: false, why: "unknown" };
     off = cents;
   }
+  // Under half a cent off: nothing is taken off, so the code is not said to work.
+  if (off === 0) return { ok: false, why: "unknown" };
   const discounted = Math.max(0, input.priceCents - off);
   const charged = Math.min(input.deposit, discounted);
   // Stripe cannot charge less than its smallest amount: a code that leaves less than that online is not used here.

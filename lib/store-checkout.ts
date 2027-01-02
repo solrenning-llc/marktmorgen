@@ -1140,6 +1140,9 @@ export type Order =
   /** Refunded in full: what it bought is closed, on every page (lib/refunds.ts). */
   | { state: "processing" | "expired" | "invalid" | "unavailable" | "error" | "refunded" };
 
+/** How far ahead of this server's clock Stripe's creation time of an order may be: the two clocks' drift, five minutes. */
+const CREATED_SLACK_SECONDS = 300;
+
 /**
  * Decides whether this buyer may have the file.
  *
@@ -1250,8 +1253,14 @@ export async function readOrder(
 
   // A download link lasts three days; a booked call is shown, with its
   // calendar file, until it is over, because the reminder emails link here.
-  const created = typeof session.created === "number" ? session.created : 0;
-  const age = Date.now() / 1000 - created;
+  // A time that does not read, or is ahead of now, is an error, never a window that does not close (#4801).
+  const now = Date.now() / 1000;
+  const { created } = session;
+  if (typeof created !== "number" || !Number.isSafeInteger(created) || created < 0 || created > now + CREATED_SLACK_SECONDS) {
+    console.error("a paid checkout's creation time does not read", { session: sessionId });
+    return { state: "error" };
+  }
+  const age = Math.max(0, now - created);
   if (age > DOWNLOAD_WINDOW_SECONDS && !(call && call.end > Date.now())) return { state: "expired" };
 
   const details = session.customer_details as { email?: unknown } | null;
@@ -1269,7 +1278,10 @@ export async function readOrder(
     try {
       // A paid subscription checkout always has its subscription: none at all is an answer not understood (rule 24).
       if (session.subscription === null || session.subscription === undefined) throw new UnknownReplyError("a checkout's membership");
-      membership = isLive(await membershipStatus(store, session.subscription)) ? "live" : "ended";
+      const status = await membershipStatus(store, session.subscription);
+      // No state read is not an ended membership: nothing says to renew one that may be running (#5181).
+      if (status === null) throw new UnknownReplyError("a membership's state");
+      membership = isLive(status) ? "live" : "ended";
     } catch (error) {
       console.error("reading a membership failed", error);
       return { state: "error" };

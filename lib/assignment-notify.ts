@@ -16,6 +16,7 @@ import type { Submission } from "@/lib/assignment-rules";
 import type { Listing, Store } from "@/lib/store";
 import { SITE_URL } from "@/lib/site-url";
 import { coursesWords } from "@/lib/buyer-words/courses";
+import { studentMayBeEmailed } from "@/lib/student-mail";
 
 function excerpt(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -48,14 +49,18 @@ export async function tellCreatorOfWork(input: { store: Store; product: Listing;
 export async function tellStudentOfReview(input: {
   store: Store;
   product: Listing;
+  courseId: string;
   lessonId: string;
   lessonTitle: string;
+  who: string;
   to: string;
   submission: Submission;
   origin: string;
 }): Promise<boolean> {
-  const { store, product, lessonId, lessonTitle, to, submission, origin } = input;
+  const { store, product, courseId, lessonId, lessonTitle, who, to, submission, origin } = input;
   if (submission.state === "waiting") return false;
+  // Their deletion may have begun while the answer was kept, after their address was read (#5194).
+  if (!(await studentMayBeEmailed(store, courseId, who, to))) return false;
   const w = coursesWords(store.language);
   const link = `${origin}/@${store.handle}/course/${product.id}/${lessonId}#task`;
   const lead = submission.state === "approved" ? w.taskMailApproved(store.name, lessonTitle, product.title) : w.taskMailAgain(store.name, lessonTitle, product.title);

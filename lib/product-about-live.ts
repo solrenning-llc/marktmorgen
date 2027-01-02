@@ -104,7 +104,15 @@ export async function writeStoreAboutIfNone(store: Store, productId: string, tex
     await needData(store, size(text));
     if ((await writeWhileStoreLive(store, productId, text, "")) === true) return;
   }
-  if (!(await noteDataConfirmed(store, size(await readAbout(store.statsId, productId))))) throw new Error("the size of a description could not be counted");
+  // Counted, and looked at again: one saved between the two is counted in its turn.
+  let kept = await readAbout(store.statsId, productId);
+  for (let round = 0; round < 3; round += 1) {
+    if (!(await noteDataConfirmed(store, size(kept)))) break;
+    const now = await readAbout(store.statsId, productId);
+    if (now === kept) return;
+    kept = now;
+  }
+  throw new Error("the size of a description could not be counted");
 }
 
 /**

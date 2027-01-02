@@ -158,6 +158,27 @@ test("what the creator writes while the next run goes on stays, and the store's 
   assert.ok(await countsOwn(first.id));
 });
 
+test("what the creator saves between the look at its size and the count is counted at its own", async () => {
+  const id = await stoppedAtDescription();
+  const store = (await storeForEmail(OWNER))!;
+  const [first] = await readAllListings(store);
+  await writeStoreAbout(store, first.id, "Short.");
+  const plain = redis.pipeline;
+  let saved = false;
+  redis.pipeline = (async (batch: Batch) => {
+    if (!saved && batch.some((command) => command.some((value) => String(value).includes(`ab:${first.id}`)))) {
+      saved = true;
+      redis.pipeline = plain;
+      await writeStoreAbout(store, first.id, OWN);
+    }
+    return plain(batch);
+  }) as typeof redis.pipeline;
+  await finish(id);
+  redis.pipeline = plain;
+  assert.ok(saved, "setup: the size was counted");
+  assert.ok(await countsOwn(first.id));
+});
+
 test("no room, and the creator's own short words there: the import asks for none, and goes on", async () => {
   const id = await stoppedAtDescription();
   const store = (await storeForEmail(OWNER))!;

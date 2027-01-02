@@ -1192,13 +1192,42 @@ export async function noteSignIn(
   return cookie;
 }
 
-/** Carries the browsers an account knows to its new address, when it moves. */
+/** A remembered browser, as noteSignIn writes it into an account's set: 40 hex. */
+const DEVICE_MEMBER = /^[0-9a-f]{40}$/;
+/** No browser's own: put in the set of an account whose browsers were lost in a move, so the set is not empty and noteSignIn tells of the next one. */
+const BROWSERS_LOST = "0".repeat(40);
+
+/**
+ * Carries the browsers an account knows to its new address, when it moves. The old set is read exactly (rule 24):
+ * one reply, every member a browser as noteSignIn writes it. Anything else throws: nothing is moved, and the old set is
+ * asked to be deleted all the same (the move route logs it). A set read whole is copied and the old one deleted in one
+ * trip, as before.
+ */
 export async function moveDevices(from: string, to: string): Promise<void> {
   if (!isRedisConfigured()) return;
-  const [members] = await redisPipeline([["SMEMBERS", await devicesKey(from)]]);
-  const list = Array.isArray(members) ? members.filter((m): m is string => typeof m === "string") : [];
-  await redisPipeline([
+  const list = stringList(repliesFor(await redisPipeline([["SMEMBERS", await devicesKey(from)]]).catch(() => null), 1)?.[0]);
+  if (!list || !list.every((member) => DEVICE_MEMBER.test(member))) {
+    // Not read exactly: nothing is moved, and the old address's set is deleted all the same (Claude 7 xAF's LEVE on
+    // #5233; the coordinator's choice (A), 7062). Kept, it would vouch for those browsers for up to DEVICE_TTL_SECONDS to
+    // whoever makes an account at that address later, with no "new sign-in" email for them. This overrides, on purpose,
+    // the note that a read not known must not delete (Claude 5 ibqho on #5146): the cost now is a "new sign-in"
+    // email to the account for each browser it knew, the safe way: BROWSERS_LOST keeps the new set from being empty, which
+    // noteSignIn takes for an account's very first browser and tells nobody of. It stays, as one of MAX_DEVICES. On this
+    // path only; the move's own trip is as before. Asked twice when the first is not confirmed: each step is the same
+    // done again, and what made the read fail may be over.
+    const lost: (string | number)[][] = [["DEL", await devicesKey(from)], ["SADD", await devicesKey(to), BROWSERS_LOST], ["EXPIRE", await devicesKey(to), DEVICE_TTL_SECONDS]];
+    await redisPipeline(lost).catch(() => redisPipeline(lost)).catch(() => undefined);
+    throw new UnknownReplyError("the browsers an account signs in from");
+  }
+  // One trip, as before: the move's priced envelope counts its pipelines (tests/move-cost.test.ts). Asked once more when
+  // it is not confirmed, the browsers' days included: each step is the same done again.
+  const moving: (string | number)[][] = [
     ...(list.length ? [["SADD", await devicesKey(to), ...list], ["EXPIRE", await devicesKey(to), DEVICE_TTL_SECONDS]] : []),
     ["DEL", await devicesKey(from)],
-  ]);
+  ];
+  const moved = async () => {
+    const replies = repliesFor(await redisPipeline(moving).catch(() => null), moving.length);
+    return replies !== null && replies.every((reply, i) => (moving[i][0] === "EXPIRE" ? countOf(reply) === 1 : countOf(reply) !== null));
+  };
+  if (!(await moved()) && !(await moved())) throw new UnknownReplyError("the browsers an account signs in from, moved");
 }

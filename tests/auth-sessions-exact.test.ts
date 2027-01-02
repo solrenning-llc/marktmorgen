@@ -86,11 +86,13 @@ test("log out of all devices, read in its shape: every session is closed and sai
   assert.deepEqual([await emailForSession(here), await emailForSession(laptop)], [null, null]);
 });
 
-test("log out of all devices with no session at all (confirmed absent): nothing to close, said as done", async () => {
+test("log out of all devices with no session at all (confirmed absent): nothing was closed, never said as done", async () => {
   redis.clear();
+  const laptop = await openSession("owner@example.com");
   const none = await signOutAll(post("/api/auth/signout-all"));
   const gone = await signOutAll(post("/api/auth/signout-all", "a".repeat(64)));
-  assert.deepEqual([none.headers.get("location"), gone.headers.get("location")], [`${SITE}/signin?status=out-everywhere`, `${SITE}/signin?status=out-everywhere`]);
+  assert.deepEqual([none.headers.get("location"), gone.headers.get("location")], [`${SITE}/signin?status=out-already`, `${SITE}/signin?status=out-already`]);
+  assert.equal(await emailForSession(laptop), "owner@example.com");
 });
 
 // ---- Logging out of this browser --------------------------------------------------------------------------------

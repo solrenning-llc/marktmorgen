@@ -17,7 +17,7 @@ import { newAddressProblem, normaliseHandle } from "@/lib/store";
 import { ForgetInboxDrafts } from "@/components/forget-inbox-drafts";
 
 /** Somebody who came back to a store they have: by Log in, or sent here to log in again. */
-const RETURNING_STATUSES = new Set(["reauth", "reauth-key", "out", "out-everywhere", "out-everywhere-unknown", "login-unknown"]);
+const RETURNING_STATUSES = new Set(["reauth", "reauth-key", "out", "out-everywhere", "out-everywhere-unknown", "out-already", "login-unknown"]);
 function isReturning(params: { [key: string]: string | string[] | undefined }): boolean {
   return params.to === "login" || (typeof params.status === "string" && RETURNING_STATUSES.has(params.status));
 }
@@ -170,6 +170,19 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
     title: "Too many tries",
     body: "Nothing was changed. Wait a little, then open the invitation again.",
   },
+  // In a box that stays, not in the toast a plain log out gets: a key is not a session, and whoever logs out everywhere
+  // because a device was lost has to know that it still works (#4138, item 8; app/studio/devices says the same).
+  "out-everywhere": {
+    title: "You're logged out of all devices",
+    body: "API keys are not affected. If a script or app uses one of your store's API keys, it keeps working until you log in and revoke the key in the API section of your studio.",
+    tone: "success",
+  },
+  // Log out of all devices pressed in a browser whose session had already ended: no account, so this press closed
+  // nothing. An earlier press may have closed them all (the button pressed twice), so neither is said.
+  "out-already": {
+    title: "You were already logged out on this device",
+    body: "So this press could not log out your other devices. If one of them may still be logged in, log in here and choose “Log out of all devices”.",
+  },
   // Log out of all devices when the other sessions could not be read (audit SG2, rule 27): never said as done.
   "out-everywhere-unknown": {
     title: "Your other devices may still be logged in",
@@ -182,13 +195,12 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
 };
 
 /*
- * Log out and log out of all devices end here. They only confirm what the
- * person just did, so they are said in a toast rather than a box above the
- * form; the address is cleaned up after, and old links still confirm it.
+ * Log out ends here. It only confirms what the person just did, so it is said
+ * in a toast rather than a box above the form; the address is cleaned up
+ * after, and old links still confirm it.
  */
 const TOASTS: Record<string, string> = {
   out: "You're logged out.",
-  "out-everywhere": "You're logged out of all devices.",
 };
 
 export default async function SignInPage({

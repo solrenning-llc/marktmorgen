@@ -63,6 +63,9 @@ async function main() {
   const before = JSON.stringify({ ...JSON.parse(kept), sid: "" });
   is("control: it is there", await gift(run(["SET", record, before]), old), PAGE);
   is("its erasure begins", await gift(run(["SET", record, before], begun), old), REFUSED);
+  is("its erasure ends", await gift(run(["DEL", record]), old), REFUSED);
+  const renamed = JSON.stringify({ ...JSON.parse(before), handle: "tiprenamed", previousHandles: ["tiperasure"] });
+  is("control: its address changes", await gift(run(["SET", record, renamed]), old), PAGE);
   is("another store in its place", await gift(run(["SET", record, before.replaceAll("tiperasure\"", "another\"")]), old), REFUSED);
 
   part("What cannot be read is refused, and may be tried again");

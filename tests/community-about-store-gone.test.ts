@@ -103,7 +103,15 @@ async function main(): Promise<void> {
   redis.pipeline = real;
   is("working them out is counted at what it sends", billed, ABOUT_REFRESH_COMMANDS);
   is("the counts are kept", under(`nl:cm:${COMMUNITY}:about`), [`nl:cm:${COMMUNITY}:about`]);
-  is("for six hours", redis.run(["TTL", `nl:cm:${COMMUNITY}:about`]), 6 * 3600);
+  redis.run(["DEL", `nl:cm:${COMMUNITY}:about`]);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    if (commands[0]?.[0] === "EVAL") throw new Error("the answer to the write was lost");
+    return real.call(redis, commands);
+  }) as typeof redis.pipeline;
+  is("a write that is not answered still shows what was read", (await aboutCounts(live, COMMUNITY, config))?.posts, { n: 1, atLeast: false });
+  redis.pipeline = real;
+  await aboutCounts(live, COMMUNITY, config);
+  is("the next visit keeps them for six hours", redis.run(["TTL", `nl:cm:${COMMUNITY}:about`]), 6 * 3600);
   done();
 }
 

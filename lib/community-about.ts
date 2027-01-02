@@ -29,7 +29,8 @@
  * (nl:cm:<id>:about): the visit that finds them out of date pays
  * ABOUT_REFRESH_UNITS requests before reading, and is refused, with no
  * counts shown, when the store's requests are used up. Every other visit
- * reads the kept counts, one command. Held in tests/sk1-community-about.test.ts.
+ * reads the kept counts, one command. They are not kept for a store from
+ * before ids with no statistics id: each of its visits works them out. Held in tests/sk1-community-about.test.ts.
  */
 import type { Store } from "@/lib/store";
 import { isFree } from "@/lib/store";
@@ -263,7 +264,8 @@ export async function aboutCounts(
     const value: Kept = { at, joined, posts: read.n, more: read.more };
     // Only while the store is live, in one step with the write: one erased while its posts were read gets nothing of its
     // community back (#5211). Not kept, or not known to be, the next visit reads again; this one shows what it read.
-    if ((await setWhileStoreLive(store, aboutKey(id), JSON.stringify(value), ABOUT_FRESH_SECONDS)) === "unknown") console.error("the community's counts could not be kept");
+    const kept = await setWhileStoreLive(store, aboutKey(id), JSON.stringify(value), ABOUT_FRESH_SECONDS).catch(() => "unknown" as const);
+    if (kept === "unknown") console.error("the community's counts could not be kept");
   }
   return { joined, posts: read ? shownPosts(read.n, read.more) : null };
 }

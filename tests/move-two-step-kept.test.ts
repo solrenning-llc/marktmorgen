@@ -176,6 +176,10 @@ const main = async () => {
     const own = String(mine).replace(/"s":"[^"]*"/, '"s":"another app"');
     await real([["SET", recordOf(TO), own]]);
     is("at both, and another app: both stay", [await settleTwoStep(FROM, TO), await holding(FROM), await holding(TO)], ["both", mine, own]);
+    const shut = (mark: string) => String(mine).replace(/"s":"[^"]*"/, `"s":"sealed with a key that is gone ${mark}"`);
+    await real([["SET", recordOf(FROM), shut("1")], ["SET", recordOf(TO), shut("2")]]);
+    is("two that do not open, and are not the same: both stay", [await settleTwoStep(FROM, TO), await holding(FROM), await holding(TO)], ["both", shut("1"), shut("2")]);
+    await real([["SET", recordOf(FROM), String(mine)], ["SET", recordOf(TO), own]]);
     await markBrokenMove(FROM, TO);
     is("nor does the repair of a broken move touch either: it waits for a person", [await repairMove(FROM), await holding(FROM), await holding(TO), await isMoving(FROM)], [false, mine, own, true]);
     await real([["SET", recordOf(TO), String(mine)]]);

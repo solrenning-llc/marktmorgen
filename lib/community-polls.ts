@@ -126,20 +126,16 @@ const VOTE_TRIES = 5;
 
 /**
  * A member's vote record (KEYS[1], field ARGV[1]) set to ARGV[3] ("" deletes it) only while it still holds ARGV[2]
- * ("" for none), with the tally (KEYS[2]) moved by each option and delta pair from ARGV[7] and the member's trace entry
- * ARGV[4] (KEYS[3]) added ("1") or removed ("-1") in the same step, and only while Redis's own clock (TIME) is before
- * the poll's close, ARGV[6] in seconds ("0" for never). 1 when written, 2 when written and the SREM took the trace
- * entry out (it comes back to the room only then: a deletion of the member takes the whole trace), 0 when the record
- * had changed, 3 when the poll had closed (nothing written). The close is checked here, at the swap itself, and on
- * every try: a vote that waited on the member's lock, or read again, past the close never moves the count people
- * have already read (Codex L's LEVE on #4006).
+ * ("" for none), with the tally (KEYS[2]) moved by each option and delta pair from ARGV[6] and the member's trace entry
+ * ARGV[4] (KEYS[3]) added ("1") or removed ("-1") in the same step. 1 when written, 2 when written and the SREM took
+ * the trace entry out (it comes back to the room only then: a deletion of the member takes the whole trace), 0 when the
+ * record had changed.
  */
-export const POLL_VOTE_SWAP = `-- marktmorgen:community-poll-vote:v2
-if ARGV[6] ~= '0' and tonumber(redis.call('TIME')[1]) >= tonumber(ARGV[6]) then return 3 end
+export const POLL_VOTE_SWAP = `-- marktmorgen:community-poll-vote:v1
 local held = redis.call('HGET', KEYS[1], ARGV[1])
 if not held then held = '' end
 if held ~= ARGV[2] then return 0 end
-for i = 7, #ARGV, 2 do redis.call('HINCRBY', KEYS[2], ARGV[i], ARGV[i + 1]) end
+for i = 6, #ARGV, 2 do redis.call('HINCRBY', KEYS[2], ARGV[i], ARGV[i + 1]) end
 if ARGV[3] == '' then redis.call('HDEL', KEYS[1], ARGV[1]) else redis.call('HSET', KEYS[1], ARGV[1], ARGV[3]) end
 if ARGV[5] == '1' then redis.call('SADD', KEYS[3], ARGV[4]) elseif ARGV[5] == '-1' and redis.call('SREM', KEYS[3], ARGV[4]) == 1 then return 2 end
 return 1`;
@@ -149,8 +145,8 @@ return 1`;
  * it in the same call. An empty `choice` takes the vote back, which is a
  * thing none of the four platforms checked allow.
  *
- * Returns false when the poll has closed, so a vote cannot land after the
- * count people have already read.
+ * Returns false when the poll has closed, asked first and again right before
+ * the vote is written.
  */
 export async function vote(
   id: string,
@@ -190,6 +186,12 @@ async function castVote(id: string, post: string, poll: Poll, who: string, picke
     const traceOut = picked.length === 0 && before.length > 0;
     const taken = [...(grown > 0 ? [{ slot: `cm:p:${post}`, bytes: grown }] : []), ...(traceIn ? [TRACE_ENTRY] : [])];
     if (taken.length) await needData(room, taken);
+    // The poll may have closed while this vote waited on the lock, or read again (#4006): asked once more right before the write, by the
+    // clock that the page shows it closed by.
+    if (pollClosed(poll)) {
+      if (taken.length) await giveData(room, taken);
+      return false;
+    }
     // The record swapped and the tally moved in one step, only while the record still holds what was read: the same
     // vote sent several times at once counts once, and a take-back never takes off more than it added (#3955).
     const [swapped] = exactReplies(
@@ -206,7 +208,6 @@ async function castVote(id: string, post: string, poll: Poll, who: string, picke
           picked.join(","),
           `v:${post}`,
           traceIn ? "1" : traceOut ? "-1" : "0",
-          String(poll.ends > 0 ? poll.ends : 0),
           ...gone.flatMap((one) => [one, -1]),
           ...added.flatMap((one) => [one, 1]),
         ],
@@ -214,11 +215,6 @@ async function castVote(id: string, post: string, poll: Poll, who: string, picke
       1,
       what,
     );
-    if (swapped === 3) {
-      // The poll closed while this vote waited or read again: nothing was written, so what it took goes back.
-      if (taken.length) await giveData(room, taken);
-      return false;
-    }
     if (swapped === 0) {
       // Another request changed this member's vote between the read and the write: what this one took goes back, and it reads again.
       if (taken.length) await giveData(room, taken);

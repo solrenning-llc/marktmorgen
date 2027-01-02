@@ -123,8 +123,16 @@ async function main(): Promise<void> {
   is("from one new browser: told about, and noted once", [mails.length > 0, kept()], [true, [[2, true]]]);
   redis.run(["SADD", set()[0], ...Array.from({ length: 98 }, (_, i) => `synthetic-${i}`)]);
   mails.length = 0;
-  await login("c".repeat(64));
-  is("one more than the list holds is told about, not added", [mails.length, kept()], [1, [[100, true]]]);
+  const lines: unknown[] = [];
+  const said = console.error;
+  const { hits } = await changed(noting, send, async () => {
+    console.error = (line: unknown) => void lines.push(line);
+    await login("c".repeat(64));
+  });
+  console.error = said;
+  is("one more than the list holds is told about, not added, and the log says nothing", [mails.length, kept(), hits, lines], [1, [[100, true]], 0, []]);
+  redis.clear();
+  is("a write that is confirmed is made once", (await changed(noting, send, () => login(HOME))).hits, 1);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

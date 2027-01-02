@@ -18,6 +18,7 @@ import { PersonErase } from "@/components/person-erase";
 import { can } from "@/lib/team-roles";
 import { readFields, readGeneration, readPersonTasks, readValues, pageMark } from "@/lib/crm";
 import { personKey } from "@/lib/person-key";
+import { readErasedNotice } from "@/lib/erased-notice";
 import { PERSON_KEY, addressForPerson } from "@/lib/person-agenda";
 import { agendaData, countLedger } from "@/lib/person-agenda-read";
 import { IncludedBytes } from "@/lib/sent-bytes";
@@ -138,7 +139,7 @@ export default async function StudioPeoplePage({ searchParams }: Params) {
   // Deleting the person needs the page's token, never the address in a link (lib/person-erasure.ts).
   const mayErase = can(view.role, "erase");
   const eraseToken = profile && email && mayErase ? (token || (await findToken(store, email).catch(() => null)) || "") : "";
-  const erased = query.erased === "1";
+  const erased = readErasedNotice(store, query.erased);
 
   return (
     <div className="min-h-screen bg-paper text-ink">
@@ -159,7 +160,7 @@ export default async function StudioPeoplePage({ searchParams }: Params) {
               {erased ? (
                 <p className="notice notice-success mt-3" role="status">
                   That person was deleted from your store, and your store will not email them again. Their payments stay on your Stripe account.
-                  {query.discord === "1" ? " Discord would not take back every role it gave them: remove those in your server." : ""}
+                  {erased.discord ? " Discord would not take back every role it gave them: remove those in your server." : ""}
                 </p>
               ) : null}
               <h1 className="t-h2 mt-3">Everything one buyer has done with your store</h1>

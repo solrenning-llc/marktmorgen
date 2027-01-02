@@ -1,0 +1,6 @@
+{
+  "next/headers": "security/next-headers.ts",
+  "@/lib/studio-route": "erased-notice-world.ts",
+  "@/lib/store-request": "erased-notice-world.ts",
+  "@/lib/person-erasure": "erased-notice-world.ts"
+}

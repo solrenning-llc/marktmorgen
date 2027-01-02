@@ -17,14 +17,17 @@
  *   - the same yes sent twice: one yes, one email; a store from before lists has one once its reminders are switched on;
  *   - what a kept yes is billed.
  */
-import { ERASING_KEY, addProduct, claimHandle, createStore, ensureListId, ensureStatsId, erasingField, ownerKey, setAssistReminder, setAssistantPlan, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, storeForHandle, storeRef, type Store } from "@/lib/store";
+import { ERASING_KEY, addProduct, claimHandle, ensureListId, ensureStatsId, erasingField, ownerKey, setAssistReminder, setAssistantPlan, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, storeForHandle, storeRef, type Store } from "@/lib/store";
 import { ASSIST_REMIND_VERSION } from "@/lib/assistant-reminder-rules";
+import { LANGUAGES } from "@/lib/store-language";
+import { assistReminderWords } from "@/lib/buyer-words/assistant-reminder";
+import { MAX_EMAIL_LENGTH } from "@/lib/auth";
 import { forgetAssistReminderPerson, keepAssistReminder, remindFromConsent, sendAssistReminders } from "@/lib/assistant-reminder";
 import { erasePerson } from "@/lib/person-erasure";
 import { liftCommand, suppressCommand } from "@/lib/suppression";
 import { store as redis } from "./redis-stub";
 import { assistantUnit, evaluate } from "./margin-alignment-table";
-import { ADD_ON_ROOM_CENTS, ASSIST_REMIND_YES, STORE_RECORD_BYTES, assistRemindYesCents, assistantMonthWorst } from "@/lib/store-assistant-rules";
+import { ADD_ON_ROOM_CENTS, ASSIST_REMIND_YES, assistRemindYesCents, assistantMonthWorst } from "@/lib/store-assistant-rules";
 import { REMINDER_RETRIES } from "@/lib/reminder-retry";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -385,48 +388,35 @@ async function main(): Promise<void> {
   };
   {
     const store = await before(), session = sessionId();
-    is("its first yes gives it one, and is kept", [await keep(store, session), typeof (await storeForEmail(OWNER))!.listId, String((await left(session)).yes).includes(BUYER)], ["kept", "string", true]);
-    const given = (await storeForEmail(OWNER))!.listId as string;
+    is("its yes is kept, and the store's record is not touched", [await keep(store, session), (await storeForEmail(OWNER))!.listId ?? null, String((await left(session)).yes).includes(BUYER)], ["kept", null, true]);
+    const given = (await ensureListId(OWNER))!.listId as string;
     await real([suppressCommand(given, BUYER)]);
-    is("a copy of the store read before then finds the same list, and a deleted person in it", [await keep(store, sessionId()), (await storeForEmail(OWNER))!.listId], ["closed", given]);
-    const first = await shop();
-    const made = await createStore(OWNER, "raceremindtwo", "Second Shop", "");
-    if (!made.ok) throw new Error("no second store");
-    const second = await ownerKey(storeRef((await storeForHandle("raceremindtwo"))!));
-    await real([["SET", second, JSON.stringify({ ...JSON.parse(String((await real([["GET", second]]))[0])), listId: undefined })]]);
-    const other = (await storeForHandle("raceremindtwo"))!;
-    const ready: Store = { ...first, extra: other.extra, sid: other.sid, statsId: other.statsId, handle: other.handle, listId: null };
-    const said = await keep(ready, sessionId());
-    const list = (await storeForHandle("raceremindtwo"))!.listId;
-    is("the owner's second store gets a list of its own", [other.listId, said, typeof list, list !== first.listId], [null, "kept", "string", true]);
-    await redis.clear();
-    is("a store that is gone keeps nothing", [await keep(store, sessionId()), (await left(sessionId())).noted], ["closed", 0]);
+    await forgetAssistReminderPerson(store.statsId as string, BUYER);
+    is("its first deletion, which gives it a list, finds that yes", (await left(session)).yes, null);
+    const late = sessionId();
+    const outcome = await through(async (commands) => {
+      if (writesYes(commands)) await forgetAssistReminderPerson(store.statsId as string, BUYER);
+      return real(commands);
+    }, () => keep(store, late));
+    is("and one that comes between the note and the yes takes the note: nothing is kept, though the checkout read no list", [outcome, (await left(late)).yes], ["closed", null]);
   }
 
   part("What a kept yes is billed");
   {
     const store = await shop();
-    let billed = 0, trips = 0;
+    let billed = 0, trips = 0, moved = 0;
     await through(async (commands) => {
       const inside = redis.scriptCalls;
       const replies = await real(commands);
       trips += 1;
+      moved += Buffer.byteLength(JSON.stringify([commands, replies]));
       billed += commands.length + redis.scriptCalls - inside;
       return replies;
     }, () => keep(store, sessionId()));
     is("three trips to the database: the daily count (2), the note (2) and the yes (6)", [trips, billed], [3, 10]);
-    // What the scripts of the store's lock run inside that the stand-in does not count: 22 in all on Redis 7.4 (MONITOR).
-    const LOCK_INSIDE = 5;
-    const old = await before();
-    let listed = 0, moved = 0;
-    await through(async (commands) => {
-      const inside = redis.scriptCalls;
-      const replies = await real(commands);
-      listed += commands.length + redis.scriptCalls - inside;
-      moved += [...commands.flat(), ...replies].filter((v) => typeof v === "string" && v.startsWith("{") && v.includes(`"handle":"racereminders"`)).length;
-      return replies;
-    }, () => keep(old, sessionId()));
-    is(`the dearest, of a store that gets its list with it: what the add-on prices for each (lib/store-assistant-rules.ts), and its store's record, each time it is sent or read, at its longest`, [ASSIST_REMIND_YES.commands, ASSIST_REMIND_YES.bytes], [listed + LOCK_INSIDE, moved * STORE_RECORD_BYTES + 4_096]);
+    is("what the add-on prices for each (lib/store-assistant-rules.ts)", ASSIST_REMIND_YES.commands, billed);
+    const longer = MAX_EMAIL_LENGTH - BUYER.length + Math.max(...(Object.keys(LANGUAGES) as (keyof typeof LANGUAGES)[]).map((lang) => Buffer.byteLength(assistReminderWords(lang).box))) - assistReminderWords(store.language).box.length;
+    is(`and its bytes: ${moved}, and ${3 * longer} more for the longest address and sentence`, moved + 3 * longer <= ASSIST_REMIND_YES.bytes, true);
     // Switched off before it is due: nothing is sent, and the job still passes it.
     const passed = sessionId();
     await keep(await shop(), passed);

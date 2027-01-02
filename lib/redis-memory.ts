@@ -382,35 +382,6 @@ export class MemoryRedis {
         return to < from ? "" : new TextDecoder().decode(bytes.slice(from, to + 1));
       }
       case "EVAL": {
-        // lib/assistant-reminder.ts FORGET_PERSON: a person's reminder sessions read, checked and deleted in one step.
-        if (key.startsWith("-- marktmorgen:assist-reminder-forget:v1\n") && args[0] === "1" && args.length === 3) {
-          const [, who, prefix] = args;
-          // As Redis does: a list that is not there reads as none and deletes nothing (SMEMBERS here would leave an empty set).
-          const members = this.run(["EXISTS", who]) === 1 ? (this.run(["SMEMBERS", who]) as string[]) : [];
-          if (members.some((session) => !/^cs_(test|live)_[A-Za-z0-9]{10,200}$/.test(session))) return [-1, members.length];
-          let gone = 0;
-          for (const session of members) gone += Number(this.run(["DEL", prefix + session]));
-          if (members.length) gone += Number(this.run(["DEL", who]));
-          return [gone, members.length];
-        }
-        // lib/assistant-reminder.ts KEEP_YES: a buyer's yes, only while their note names its checkout and no print stands.
-        if (key.startsWith("-- marktmorgen:assist-reminder-keep:v1\n") && args[0] === "4" && args.length === 11) {
-          const [, yes, who, prints, queue, value, seconds, print, session, due, entry] = args;
-          const call = (command: string[]) => {
-            this.scriptCalls += 1;
-            return this.run(command);
-          };
-          if (call(["HEXISTS", prints, print]) === 1) {
-            call(["DEL", yes]);
-            call(["SREM", who, session]);
-            return 0;
-          }
-          if (call(["SISMEMBER", who, session]) === 0) return 0;
-          call(["SET", yes, value, "EX", seconds]);
-          call(["EXPIRE", who, seconds]);
-          call(["ZADD", queue, due, entry]);
-          return 1;
-        }
         if (key.startsWith("-- marktmorgen:contact-import:v1\n")) {
           if (args[0] !== "4" || args.length <= 5 || (args.length - 5) % 6 !== 0) throw new Error("invalid contact import");
           const [, contacts, erased, agreed, unsub, ...rows] = args;
@@ -464,6 +435,17 @@ export class MemoryRedis {
             else this.run(["HDEL", hash, field]);
           }
           return [n, e];
+        }
+        // lib/assistant-reminder.ts FORGET_PERSON: a person's reminder sessions read, checked and deleted in one step.
+        if (key.startsWith("-- marktmorgen:assist-reminder-forget:v1\n") && args[0] === "1" && args.length === 3) {
+          const [, who, prefix] = args;
+          // As Redis does: a list that is not there reads as none and deletes nothing (SMEMBERS here would leave an empty set).
+          const members = this.run(["EXISTS", who]) === 1 ? (this.run(["SMEMBERS", who]) as string[]) : [];
+          if (members.some((session) => !/^cs_(test|live)_[A-Za-z0-9]{10,200}$/.test(session))) return [-1, members.length];
+          let gone = 0;
+          for (const session of members) gone += Number(this.run(["DEL", prefix + session]));
+          if (members.length) gone += Number(this.run(["DEL", who]));
+          return [gone, members.length];
         }
         // lib/calendar-sync.ts KEEP_NEW_FEED_READING: a new feed's first reading, only while the settings still list it.
         if (key.startsWith("-- marktmorgen:calendar-new-feed-reading:v1\n") && args[0] === "3" && args.length === 8) {
@@ -1094,6 +1076,24 @@ export class MemoryRedis {
           this.run(["ZADD", queue, at, member]);
           this.run(["ZADD", index, at, member]);
           this.run(["PERSIST", index]);
+          return 1;
+        }
+        // lib/assistant-reminder.ts KEEP_YES: a buyer's yes, only while their note names its checkout and no print stands.
+        if (key.startsWith("-- marktmorgen:assist-reminder-keep:v1\n") && args[0] === "4" && args.length === 11) {
+          const [, yes, who, prints, queue, value, seconds, print, session, due, entry] = args;
+          const call = (command: string[]) => {
+            this.scriptCalls += 1;
+            return this.run(command);
+          };
+          if (call(["HEXISTS", prints, print]) === 1) {
+            call(["DEL", yes]);
+            call(["SREM", who, session]);
+            return 0;
+          }
+          if (call(["SISMEMBER", who, session]) === 0) return 0;
+          call(["SET", yes, value, "EX", seconds]);
+          call(["EXPIRE", who, seconds]);
+          call(["ZADD", queue, due, entry]);
           return 1;
         }
         // lib/outreach.ts PITCH_IF_READ: a pitch written only over the exact record read.

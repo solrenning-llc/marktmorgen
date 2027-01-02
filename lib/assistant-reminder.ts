@@ -39,7 +39,7 @@ import { pool } from "@/lib/store-assistant";
 import { type RemindOutcome, remindAssisted } from "@/lib/checkout-recovery";
 import { REMINDER_RETRIES, reminderRetryAfter, retriesOf } from "@/lib/reminder-retry";
 import type { SessionRecord } from "@/lib/purchase-email";
-import { ERASING_KEY, type Listing, type Store, ensureListId, erasingField, storeRef } from "@/lib/store";
+import { ERASING_KEY, type Listing, type Store, erasingField, storeRef } from "@/lib/store";
 import { LANGUAGES } from "@/lib/store-language";
 import { assistReminderWords } from "@/lib/buyer-words/assistant-reminder";
 import {
@@ -148,8 +148,9 @@ return 1`;
  * address first (lib/suppression.ts) and only then takes what their note names (forgetAssistReminderPerson). So the
  * checkout is noted first, and only once the note is confirmed is the yes, the one value that holds the address, written,
  * in one step with a look at both (KEEP_YES). With the print there, or the note taken, no yes is written; a deletion that
- * begins after that step finds the note. One case is left, as before: a deletion that is over before the note is written,
- * and the person back, lifting the print, before that step (#6364).
+ * begins after that step finds the note. Two cases are left, as before: a deletion that is over before the note is written,
+ * and the person back, lifting the print, before that step (#6364); and one that is over before the note is written and
+ * is the first ever of a store from before lists, which had none when its checkout read it.
  */
 export async function keepAssistReminder(input: { store: Store; session: string; email: unknown; version: unknown; now?: number }): Promise<KeepOutcome> {
   const { store } = input;
@@ -162,19 +163,18 @@ export async function keepAssistReminder(input: { store: Store; session: string;
   const statsId = store.statsId as string;
   try {
     if (!(await withinEssentialLimit("assist-remind-store", statsId, ASSIST_REMINDERS_PER_STORE_DAY, 86_400))) return "limited";
-    // The store's prints are under its list. One from before lists gets it here, inside what each yes is priced at.
-    const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
-    if (!listId) return "closed";
     const consent: Consent = { s: statsId, e: email, t: assistReminderWords(store.language).box, v: ASSIST_REMIND_VERSION, l: store.language, at: now };
     // Due an hour after the checkout closes, which it does an hour after it opened (lib/store-checkout.ts).
     const due = Math.floor(now / 1000) + RECOVERY_OPEN_SECONDS + ASSIST_REMIND_AFTER_SECONDS;
     const who = whoKey(statsId, email);
+    // A store from before lists has no print of anybody: the one of its first deletion comes with its list.
+    const [prints, print] = store.listId ? [suppressedKey(store.listId), suppressionPrint(store.listId, email)] : ["nl:none", ""];
     const member = JSON.stringify([statsId, store.handle, input.session, due]);
     const [noted, ends] = repliesFor(await redisPipeline([["SADD", who, input.session], ["EXPIRE", who, ASSIST_REMIND_KEEP_SECONDS]]), 2) ?? [];
     // A trip of its own: a pipeline runs on past a failed command, and a yes without its note is found by no deletion.
     if (![0, 1].includes(noted as number) || ends !== 1) throw new UnknownReplyError("the note of a checkout reminder's yes");
     const [written] = repliesFor(await redisPipeline([
-      ["EVAL", KEEP_YES, 4, assistRemindKey(input.session), who, suppressedKey(listId), QUEUE, JSON.stringify(consent), ASSIST_REMIND_KEEP_SECONDS, suppressionPrint(listId, email), input.session, due, member],
+      ["EVAL", KEEP_YES, 4, assistRemindKey(input.session), who, prints, QUEUE, JSON.stringify(consent), ASSIST_REMIND_KEEP_SECONDS, print, input.session, due, member],
     ]), 1) ?? [];
     if (written === 0) return "closed"; // Deleted from the store: no yes was written, and nothing queued.
     // Said kept only when it answered as it does when it is written (rule 24).

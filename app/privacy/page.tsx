@@ -32,7 +32,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="January 1, 2027">
+    <LegalPage title="Privacy Policy" lastUpdated="December 21, 2026">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -784,11 +784,7 @@ export default function PrivacyPage() {
           three years after your last purchase. When you ask for your library,
           we email a link that opens it for 24 hours, only if that address
           bought something, and the page says the same either way. The
-          creators do not see it. In the same way we note which stores&apos;
-          lists you joined, and a store that deleted only part of what it kept
-          about you, until a deletion finishes. That note is for finding you
-          when you ask to be deleted, or for a copy of your data, and it ends
-          after about three years.
+          creators do not see it.
         </p>
         <p id="affiliate-page">
           <strong className="text-black">Your affiliate programs.</strong> So

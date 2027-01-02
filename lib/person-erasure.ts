@@ -102,7 +102,6 @@ import { forgetReviewsPerson } from "@/lib/reviews";
 import { dropReviewQuotes, keepStoreQuotes } from "@/lib/store-quotes";
 import { forgetVoicePerson } from "@/lib/customer-voice";
 import { forgetLibraryPerson } from "@/lib/buyer-library";
-import { joinedCommands } from "@/lib/joined-stores";
 import { forgetNoted } from "@/lib/erasure-index";
 import { forgetRequestsPerson } from "@/lib/payment-request-store";
 import { forgetAgreementsPerson } from "@/lib/agreement-store";
@@ -117,15 +116,16 @@ import { forgetOrderConfirmationMail } from "@/lib/order-confirmation-outbox";
  * (the FTC's rule on consumer reviews forbids suppressing them, lib/reviews.ts),
  * nor take away what an import gave a buyer for a purchase made elsewhere.
  */
-type Eraser = { module: string; only?: ErasureBy; after?: string[]; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
+type Eraser = { module: string; only?: ErasureBy; run: (scope: ErasureScope, files: string[], notes: Set<ErasureNote>) => Promise<number> };
 
 /** Something the creator should know, said with the result. */
 export type ErasureNote = "discord-roles" | "email-platform";
 
 /**
- * Every eraser, in the order they run. The list's own row goes last, after
- * the modules that read it to find what they keep (the key of a person's
- * links, their place in a sequence).
+ * Every eraser, in the order they run. The list's own row goes after the
+ * modules that read it to find what they keep (the key of a person's links,
+ * their place in a sequence), and the last two after the person's files
+ * (FOUND_BY).
  */
 export const ERASERS: Eraser[] = [
   { module: "lib/order-confirmation-outbox.ts", run: (s) => forgetOrderConfirmationMail(s.statsId, s.email) },
@@ -235,13 +235,17 @@ export const ERASERS: Eraser[] = [
   },
   // The month's summary of what customers say quotes their reviews (rule 28): it goes after them, and a reading under way is not kept.
   { module: "lib/customer-voice.ts", run: (s) => forgetVoicePerson(s.statsId) },
-  { module: "lib/buyer-library.ts", run: (s) => forgetLibraryPerson(s.sid, s.email) },
   { module: "lib/erasure-index.ts", run: (s) => forgetNoted(s.statsId, s.email) },
-  { module: "lib/contacts.ts", after: ["lib/mail-clicks.ts"], run: (s) => forgetContactPerson(s.listId, s.email, s.store) },
+  { module: "lib/contacts.ts", run: (s) => forgetContactPerson(s.listId, s.email, s.store) },
+  { module: "lib/buyer-library.ts", run: (s) => forgetLibraryPerson(s.sid, s.email) },
 ];
 
-/** Which stores know an address: how the person is found when they ask for a link again (lib/erasure-request.ts). */
-const KNOWN_BY = "lib/buyer-library.ts";
+/**
+ * What a request for a deletion link finds the person by (lib/erasure-request.ts): their row on the list, and the note
+ * of which stores know them. Deleted last, and only once everything else is, so that a deletion left unfinished can be
+ * asked for again (#4601).
+ */
+const FOUND_BY = ["lib/contacts.ts", "lib/buyer-library.ts"];
 
 export type ErasureResult =
   | { ok: true; parts: ErasedPart[]; records: number; notes: ErasureNote[] }
@@ -406,14 +410,11 @@ export async function erasePerson(
   const failed: string[] = ownNoted ? [] : ["lib/suppression.ts"];
   const files: string[] = [];
   const notes = new Set<ErasureNote>();
-  for (const eraser of ERASERS) {
-    if (eraser.only && eraser.only !== by.kind) continue;
-    // Which stores know them is kept while an earlier part is left, so that they can ask for the rest (#4601): kept on
-    // purpose, so it is not one of the parts that could not finish.
-    if (eraser.module === KNOWN_BY && failed.length) continue;
-    if (eraser.after?.some((module) => failed.includes(module))) {
+  const erase = async (eraser: Eraser) => {
+    if (eraser.only && eraser.only !== by.kind) return;
+    if (failed.length && FOUND_BY.includes(eraser.module)) {
       failed.push(eraser.module);
-      continue;
+      return;
     }
     try {
       parts.push({ module: eraser.module, records: await eraser.run(scope, files, notes) });
@@ -421,7 +422,8 @@ export async function erasePerson(
       console.error(`deleting a person: ${eraser.module} could not finish`, error);
       failed.push(eraser.module);
     }
-  }
+  };
+  for (const eraser of ERASERS) if (!FOUND_BY.includes(eraser.module)) await erase(eraser);
   // The person's files (#4808). The paths a step found are kept, under the person's deletion print (never the address),
   // until each is deleted or queued for the daily job: a repeat erasure finds nothing more through the records already
   // deleted, so it reads them from there first. Deleted now; if the file store does not answer, handed to the daily
@@ -458,9 +460,7 @@ export async function erasePerson(
       if ((count === null || count > unique.length) && !failed.includes(FILES_PART)) failed.push(FILES_PART);
     }
   }
-  // With a part left, the store is noted for the person as one whose list they joined, so that they are emailed another
-  // link when they ask (#4601): the list's row, the other way to find one who never bought, is gone by now.
-  if (failed.length) await redisPipeline(joinedCommands(scope.sid, email)).catch((error) => console.error("noting the store of an unfinished deletion failed", error));
+  for (const eraser of ERASERS) if (FOUND_BY.includes(eraser.module)) await erase(eraser);
   const records = parts.reduce((sum, p) => sum + p.records, 0);
   // The team's own deletions go in its activity log; a person's own is told to the owner by email (lib/erasure-request.ts).
   // What really happened, never more (#4333): a deletion with a part that could not finish says it is not complete, how

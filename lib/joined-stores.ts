@@ -3,9 +3,7 @@
  * 2026), under a one-way hash of the address, for lib/buyer-library.ts:
  * how a person asking to be deleted from every store is found in the stores
  * they joined without buying. Its own small module, so the list's code
- * (lib/contacts.ts) can note it without loading the library's. A store that
- * could not finish deleting the person is noted here too
- * (lib/person-erasure.ts), until a deletion of them finishes.
+ * (lib/contacts.ts) can note it without loading the library's.
  *
  *   nl:lib:joined:<quarter>:<hash of the address>   a set of store ids, until QUARTERS_KEPT quarters from the one written in
  *   nl:lib:joined:<hash of the address>             the same, as it was kept until 18 October 2026: read, never written again

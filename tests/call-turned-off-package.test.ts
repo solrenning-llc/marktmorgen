@@ -89,7 +89,7 @@ async function main(): Promise<void> {
     const product = (await readProduct((await storeForEmail(OWNER))!, id))!;
     return renderToStaticMarkup(createElement(AppRouterContext.Provider, { value: {} as never }, createElement(CallEditor, { product, email: OWNER }))).replace(/<!-- -->/g, "");
   };
-  const says = /<p id="(call-off-[^"]+)"[^>]*>Its package is erased if you stop selling it as a call\. Buyers keep the sessions they already bought\.<\/p>/;
+  const says = /<p id="(call-off-[^"]+)"[^>]*>If you stop selling it as a call, its package of sessions is erased too, if it has one\. Buyers who already paid for sessions cannot book the rest until you turn the call back on\. Their last day to book stays the same\.<\/p>/;
   const told = await screen();
   is("the studio says what goes with it, on the button's own description", [says.test(told), told.includes(`aria-describedby="${says.exec(told)?.[1]}"`)], [true, true]);
 
@@ -102,7 +102,7 @@ async function main(): Promise<void> {
   await setProductLink(OWNER, id, null);
   await setProductCall(OWNER, id, weekly);
   is("turned on again, it has no package until the creator asks for one", (await said(id)).pack, null);
-  is("with no package, the studio says nothing of one", (await screen()).includes("call-off-"), false);
+  is("the studio says it with no package on the page too: one may have been saved since it opened", says.test(await screen()), true);
   is("and then it has it", [(await setCallPackage(OWNER, id, PACK)).ok, (await said(id)).pack], [true, PACK]);
 
   part("For VAT in the EU and the UK (#6033)");

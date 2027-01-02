@@ -204,7 +204,8 @@ async function main(): Promise<void> {
     redis.run(["SET", `nl:orders:link:${createHash("sha256").update(`nimbus-orders:${token}`).digest("hex").slice(0, 40)}`, JSON.stringify({ a: store.stripeAccountId, e: EMAIL })]);
     redis.run(["HSET", `nl:dc:mem:${room}`, EARLIER, JSON.stringify({ e: EMAIL, n: "earlier", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
     redis.run(["SET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`, EARLIER]);
-    let billed = 0, taken: unknown[] = [];
+    const taken: unknown[] = [];
+    let billed = 0;
     redis.pipeline = (async (commands: Command[]) => {
       const inside = redis.scriptCalls;
       const out = await real(commands);

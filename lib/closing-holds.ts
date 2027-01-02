@@ -43,7 +43,7 @@
  * the cap allows). Nothing here is silent: what was not done is logged and
  * counted for the creator's notices.
  */
-import { onAccount } from "@/lib/stripe-account";
+import { StripeError, onAccount } from "@/lib/stripe-account";
 import { StripeListUnreadable } from "@/lib/stripe-list";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { signedOf } from "@/lib/redis-count";
@@ -526,6 +526,33 @@ export async function retryHolds(store: Store, endedAt: number, until: number): 
   return holdCounts(folder);
 }
 
+/** What an invoice that is no longer a draft says of itself. */
+const FINALIZED = new Set<unknown>(["open", "paid", "void", "uncollectible"]);
+
+/** The failures of a draft, one a daily run, after which its member no longer waits for it. */
+const DRAFT_TRIES = 3;
+
+/**
+ * Lets a draft that a member's hold kept go on. Throws unless Stripe says that it has, so that the member, held still,
+ * is tried again the next day. One that Stripe no longer has (404) or refuses to change (400, as one that was paid), or
+ * that failed in DRAFT_TRIES runs (counted in the closing's work), is only named in the log, and holds its member no
+ * longer.
+ */
+async function draftGoesOn(account: string, folder: string, draft: string, nowSeconds: number): Promise<void> {
+  try {
+    // A key of its own each run: Stripe gives the answer of a failed write again under the same key.
+    const reply = (await onAccount("POST", account, `/invoices/${encodeURIComponent(draft)}`, new URLSearchParams({ auto_advance: "true", "metadata[closing_draft]": "" }), undefined, `closing-draft-back:${draft}:${nowSeconds}`)) as Row;
+    if (!isOwnReply(reply, draft) || (reply.auto_advance !== true && !FINALIZED.has(reply.status))) throw new Error(`Stripe did not say that the draft ${draft} goes on`);
+  } catch (error) {
+    const status = error instanceof StripeError ? error.status : 0;
+    if (status !== 400 && status !== 404) {
+      const tries = repliesFor(await redisPipeline([["HINCRBY", workKey(folder), `t:${draft}`, 1]]), 1)?.[0];
+      if (!(Number(tries) >= DRAFT_TRIES)) throw error;
+    }
+    console.error(`plan-closing: the draft ${draft} that a hold kept did not go on; its member does not wait for it`, error);
+  }
+}
+
 /** Lets every held member of the store go again, as they were. `done` when every one was reached. */
 export async function releaseHolds(store: Store, until: number, nowSeconds = Math.floor(Date.now() / 1000)): Promise<{ done: boolean; released: number; failed: number }> {
   const out = { done: true, released: 0, failed: 0 };
@@ -545,11 +572,18 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         const replies = repliesFor(await redisPipeline([["HGET", workKey(folder), `d:${id}`]]), 1);
         const kept = replies ? replies[0] : undefined;
         if (kept !== null && (typeof kept !== "string" || !kept.split(",").every((d) => INVOICE_ID.test(d)))) throw new UnknownReplyError("the drafts a closing's hold kept (HGET)");
-        await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${sub.metadata?.store_hold}`);
-        // The drafts its hold kept as drafts go on as they were (their calls were taken with the hold); voided invoices do not come back.
+        // The drafts its hold kept as drafts go on as they were (their calls were taken with the hold); voided invoices do
+        // not come back. Before the member is let go: one let go first is not found by the next run, which then deleted
+        // the record of a draft that had failed (#4394).
+        // Each is asked for every run, whatever the others said. Past the time of the run, only when none has failed: the
+        // member is let go then, and a draft not asked for would be lost with its record.
+        let waits: unknown = null;
         for (const draft of typeof kept === "string" ? kept.split(",") : []) {
-          await onAccount("POST", account, `/invoices/${encodeURIComponent(draft)}`, new URLSearchParams({ auto_advance: "true", "metadata[closing_draft]": "" }), undefined, `closing-draft-back:${draft}:${sub.metadata?.store_hold}`);
+          if (waits && Date.now() >= until) break;
+          await draftGoesOn(account, folder, draft, nowSeconds).catch((error: unknown) => { waits = error; });
         }
+        if (waits) throw waits;
+        await onAccount("POST", account, `/subscriptions/${encodeURIComponent(id)}`, releaseBody(sub, nowSeconds), undefined, `closing-release:${id}:${sub.metadata?.store_hold}`);
         if (typeof kept === "string") await redisPipeline([["HDEL", workKey(folder), `d:${id}`]]);
         out.released += 1;
       } catch (error) {

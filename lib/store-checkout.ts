@@ -1321,11 +1321,11 @@ export type Sale = {
   title: string;
   /**
    * What it cost, in the currency's smallest unit, exactly as Stripe gave it.
-   * null when Stripe did not give a whole number of at least zero: unknown,
-   * shown as unknown, never as 0 (rule 24).
+   * null when Stripe did not give a whole number of at least zero, or did not
+   * say its money: unknown, shown as unknown, never as 0 (rule 24).
    */
   amount: number | null;
-  /** What it was paid in, as Stripe says. */
+  /** What it was paid in, as Stripe says; "" when it does not read, and then the amount is null. */
   currency: string;
   email: string | null;
   /** Seconds since the epoch, as Stripe counts them. */
@@ -1438,6 +1438,7 @@ export async function listSales(store: Store): Promise<SaleList> {
       const known = row.metadata?.product ? { title: titles.get(row.metadata.product) } : null;
       const email = row.customer_details?.email;
       const trial = Number(row.metadata?.trial_days) > 0;
+      const money = typeof row.currency === "string" && /^[a-z]{3}$/.test(row.currency) ? row.currency : "";
       return {
         reference: typeof row.id === "string" ? row.id : "",
         // The title recorded on the charge wins, because it is what the buyer
@@ -1447,9 +1448,10 @@ export async function listSales(store: Store): Promise<SaleList> {
           known?.title ||
           "A product that is no longer listed",
         // Only a whole number of the smallest unit, at least zero, is an amount; anything
-        // else Stripe gave is unknown, never $0.00 nor the odd figure.
-        amount: Number.isSafeInteger(row.amount_total) && (row.amount_total as number) >= 0 ? (row.amount_total as number) : null,
-        currency: typeof row.currency === "string" && row.currency ? row.currency : "usd",
+        // else Stripe gave is unknown, never $0.00 nor the odd figure. So is one whose money does
+        // not read: it is never said to be in dollars (#5189).
+        amount: money && Number.isSafeInteger(row.amount_total) && (row.amount_total as number) >= 0 ? (row.amount_total as number) : null,
+        currency: money,
         email: typeof email === "string" && email ? email : null,
         paidAt,
         stillDownloadable: now - paidAt <= DOWNLOAD_WINDOW_SECONDS,

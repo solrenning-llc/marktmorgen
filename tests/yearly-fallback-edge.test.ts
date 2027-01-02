@@ -55,6 +55,8 @@ let finalYearReply: ((row: Record<string, unknown>) => Record<string, unknown>) 
 let monthVoidFails = false;
 /** What Stripe answers the void of the month's invoice with, in place of its own word. */
 let monthVoidSays: Record<string, unknown> | null = null;
+/** What Stripe answers the void of the year's invoice with, in place of its own word. */
+let yearVoidSays: Record<string, unknown> | null = null;
 let yearVoidFails = false;
 let yearPaidOnVoid = false; // the year gets paid by the member right as we void
 /**
@@ -201,6 +203,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       return err(400, "invalid_request_error");
     }
     if (yearVoidFails) return err(500, "api_error");
+    if (yearVoidSays) return json(yearVoidSays);
     if (st.year.status !== "open") return err(400, "invalid_request_error");
     st.year.status = "void";
     return json({ id: YEAR, status: "void" });
@@ -223,6 +226,7 @@ async function reset(): Promise<void> {
   monthVoidFails = false;
   monthVoidSays = null;
   yearVoidFails = false;
+  yearVoidSays = null;
   yearPaidOnVoid = false;
   subReplyId = undefined;
   yearReplyAt = -1;
@@ -534,6 +538,12 @@ async function main(): Promise<void> {
     monthVoidSays = says;
     is(`L5. the void answered with ${label}: never "declined", the year not turned back on, left for the daily job`,
       [reason(await move()), st.year.auto_advance, await members(FALLBACK_CHECK_KEY)], ["unknown", false, [`${ACCOUNT}|${SUB}|${YEAR}`]]);
+  }
+  for (const [label, says] of [["still open", { id: YEAR, status: "open" }], ["another invoice", { id: "in_Somebody00001", status: "void" }]] as const) {
+    await reset();
+    yearVoidSays = says;
+    is(`L6. moved and paid, and the year's void answered with ${label}: the year is left to void again`,
+      [reason(await move()), st.year.status, await members(FALLBACK_VOID_KEY)], ["moved-paid", "open", [`${ACCOUNT}|${YEAR}|${MONTH}`]]);
   }
 
   // M. Rule 30 on the move's own reply (a POST): it decides only when it is this membership and carries the yearly

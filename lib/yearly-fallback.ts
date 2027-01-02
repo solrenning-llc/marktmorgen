@@ -324,7 +324,8 @@ export async function moveToMonthly(store: Store, customer: string, subscription
       }
       // Moved and the month paid: the year can never be paid as well.
       try {
-        await onAccount("POST", account, `/invoices/${encodeURIComponent(failedInvoice)}/void`, new URLSearchParams(), v);
+        const voided = await onAccount("POST", account, `/invoices/${encodeURIComponent(failedInvoice)}/void`, new URLSearchParams(), v);
+        if (!isOwnReply(voided, failedInvoice) || voided.status !== "void") throw new NotOwnReply(failedInvoice);
       } catch (error) {
         // A reply for another invoice, or with no id, is no answer: the year is left to void again (VOID), never taken
         // as voided or as paid twice on it.

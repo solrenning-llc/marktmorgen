@@ -380,7 +380,7 @@ export async function voidDeclined(account: string, updated: Record<string, unkn
     console.error("voiding the invoice of a declined switch failed", error);
     if (!refusedUnapplied(error)) return "unconfirmed";
   }
-  return onAccount("GET", account, path).then(said, () => "unconfirmed" as const);
+  return onAccount("GET", account, path).then(said).catch(() => "unconfirmed" as const);
 }
 
 /**

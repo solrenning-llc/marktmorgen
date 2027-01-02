@@ -21,7 +21,7 @@ let actualPrice = "price_IdemMonthly0001", actualConsent = "";
 /** What the fake Stripe does with the next charging update that it runs. */
 let mode: "applied" | "lost response" | "in flight" | "known rejection" | "declined" = "applied";
 /** What Stripe answers about the invoice of a declined switch (#4739): named "void" when Stripe says it is. */
-let voidReply: "void" | "void before" | "no answer" | "still open" | "another invoice" | "refused" | "refused and unread" | "no invoice" | "only its name" | "no id" | "paid" = "void";
+let voidReply: "void" | "void before" | "no answer" | "still open" | "another invoice" | "refused" | "refused and unread" | "refused and read as nothing" | "no invoice" | "only its name" | "no id" | "paid" = "void";
 /** The invoice as Stripe holds it, which it refuses to void twice. */
 let invoiceVoid = false;
 /** Charging updates Stripe actually ran: each one is a charge. */
@@ -88,6 +88,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     if (voidReply === "no answer") throw new TypeError("Synthetic connection lost after the void was sent");
     return json({ id: voidReply === "another invoice" ? "in_IdemSomethingElse1" : "in_IdemDeclined0001", status: voidReply === "still open" ? "open" : "void" });
   }
+  if (method === "GET" && path === "/invoices/in_IdemDeclined0001" && voidReply === "refused and read as nothing") return json(null);
   if (method === "GET" && path === "/invoices/in_IdemDeclined0001") return voidReply === "refused and unread" ? json({ error: { message: "Synthetic: try again" } }, 500) : json({ id: "in_IdemDeclined0001", status: invoiceVoid ? "void" : "paid" });
   throw new Error(`Missing synthetic response ${method} ${path}`);
 }) as typeof fetch;
@@ -176,7 +177,7 @@ async function main() {
       is(`${flow}: control ${control} — sent once with the stable key`, keysSent, [expectedKey(now)]);
     }
 
-    for (const reply of ["no answer", "still open", "another invoice", "refused", "refused and unread", "no invoice", "only its name", "no id", "paid"] as const) {
+    for (const reply of ["no answer", "still open", "another invoice", "refused", "refused and unread", "refused and read as nothing", "no invoice", "only its name", "no id", "paid"] as const) {
       await reset("declined");
       voidReply = reply;
       is(`${flow}: the invoice of a declined switch, ${reply} — unconfirmed, and the membership stays held`, [reasonOf(await attempt(now, now)), (await redis.pipeline([["EXISTS", `nl:tier:${subscription}:lock`]]))[0]], ["unconfirmed", 1]);

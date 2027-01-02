@@ -151,6 +151,8 @@ async function main() {
   }
   run = await closing({ charges: [SPLIT[0], [B, { amount: 9000, share: 3999 }]] });
   is("a cent short: as on main", [posts, run.saved.r], [[[A, 5000]], "done"]);
+  run = await closing({ charges: [[A, { amount: 8000, share: 0 }], [B, { amount: 9000, share: 3000 }]] });
+  is("and A has no part at all: as on main, the first that still holds money", [posts, run.saved.r], [[[A, 5000]], "done"]);
   run = await closing({ charges: [SPLIT[0], [B, { amount: 9000, share: 4000 }]] });
   is("just enough: each its part", [posts, run.saved.r], [[[A, 1000], [B, 4000]], "done"]);
   run = await closing({ charges: [SPLIT[0], [B, { amount: 9000, share: 5000 }]] });

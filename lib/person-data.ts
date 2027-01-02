@@ -180,6 +180,7 @@ export const PERSON_DATA: PersonData[] = [
   { file: "lib/membership-manage.ts", how: "expires", days: 1, what: "A link to manage their membership already emailed works for an hour" },
   { file: "lib/request-guard.ts", how: "expires", days: 32, what: "Counts that limit how often one address may ask for things, kept as one-way hashes for at most 32 days" },
   { file: "lib/buyer-library.ts", how: "erased", what: "The note that they bought from your store, used for their library across stores" },
+  { file: "lib/buyer-library.ts", how: "kept", what: "If a part of a deletion could not finish, in most cases: the note that your store knows them, such as from a purchase, a sign-up or a gift, by the store's id only, under a one-way hash of the address", why: "So they are found, and emailed a new link, when they ask again for what is left to be deleted. It runs out by itself, at most 39 months after a store last added to it, such as with a purchase or a sign-up. If no new link comes, they can write to support@marktmorgen.com." },
   { file: "lib/buyer-library.ts", how: "expires", days: 1, what: "A link to their library across stores works for 24 hours" },
   { file: "lib/erasure-request.ts", how: "expires", days: 1, what: "The emailed link with which a person deletes themselves works for an hour, then is deleted" },
   { file: "lib/webhooks.ts", how: "expires", days: 7, what: "Events your webhooks already sent, kept for seven days, as your endpoint received them" },

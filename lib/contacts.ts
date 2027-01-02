@@ -498,9 +498,14 @@ export const CONTACT_COMMANDS_MOST = {
   /** unsubscribe: the link, the row, the script and the 3 calls it makes there (the row, the row written, the left count). */
   unsubscribeRound: 1 + 1 + 1 + 3,
   unsubscribe: CONTACT_WRITE_TRIES * (1 + 1 + 1 + 3),
-  /** noteProduct and takeBackClicks: the row, and the checked write (CAS_HSET: the script and its HGET and HSET). */
-  noteProductRound: 1 + 1 + 2,
-  noteProduct: CONTACT_WRITE_TRIES * (1 + 1 + 2) + 1,
+  /**
+   * noteProduct at the dearer of its two writes, that of a row an order wrote (ORDER_WRITE_IF_SAME, #5984): the row,
+   * the script, its check, the 7 calls of its HSET (what was there, the write, what is there) and the 3 of the room,
+   * which this script charges itself. A round lost to another writer ends at the check.
+   */
+  noteProductRound: 1 + 1 + 1 + 7 + 3,
+  noteProduct: (CONTACT_WRITE_TRIES - 1) * (1 + 1 + 1) + (1 + 1 + 1 + 7 + 3),
+  /** takeBackClicks: the row, and the checked write (CAS_HSET: the script and its HGET and HSET). */
   takeBackRound: 1 + 1 + 2,
   takeBack: CONTACT_WRITE_TRIES * (1 + 1 + 2) + 1,
   /**

@@ -11,7 +11,7 @@
  * by the data room's line and are left out of every count here.
  */
 import { readFileSync } from "node:fs";
-import { CONTACT_COMMANDS_MOST, CONTACT_FENCED_WRITE_CALLS, CONTACT_FENCED_WRITE_IF, CONTACT_WRITE_CALLS, CONTACT_WRITE_IF, leadsKey, noteProduct, takeBackClicks, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
+import { CONTACT_COMMANDS_MOST, CONTACT_FENCED_WRITE_CALLS, CONTACT_FENCED_WRITE_IF, CONTACT_WRITE_CALLS, CONTACT_WRITE_IF, leadsKey, noteProduct, orderRoom, takeBackClicks, tokensFor, unsubscribe, upsertContact } from "@/lib/contacts";
 import { store as redis } from "./redis-stub";
 import { ROOM } from "./data-room";
 import { COMMAND, ORDER_CONTACT_WRITE } from "./plan-cost-registry";
@@ -79,7 +79,8 @@ async function main() {
     is("a sign-up at the most: 3 rounds lost, and the 2 reads that read an unknown answer back", t.upsert, t.tries * t.upsertRound + 2);
     is("an unsubscribe round: the link, the row, the script and its 3 calls (row, row written, left)", t.unsubscribeRound, 1 + 1 + 1 + 3);
     is("an unsubscribe at the most", t.unsubscribe, t.tries * t.unsubscribeRound);
-    is("a purchase noted: the row, the checked write (1 + 2) and, once, its read back", [t.noteProductRound, t.noteProduct], [4, t.tries * 4 + 1]);
+    is("a purchase noted: two rounds lost at the check (3 each), and one written (13)", [t.noteProductRound, t.noteProduct], [13, 19]);
+    is("which is no less than over a row the contacts' own slot counts: the row, the checked write (1 + 2) and, once, its read back", t.noteProduct >= t.tries * 4 + 1, true);
     is("taking back the permission: the row, the checked write (1 + 2) and, once, its read back", [t.takeBackRound, t.takeBack], [4, t.tries * 4 + 1]);
     is("links for n addresses: per round both reads and one script with 4 calls each (row, print, record, row written)", [t.tokens(1), t.tokens(10)], [t.tries * (2 + 1 + 4), t.tries * (2 + 1 + 10 * 4)]);
     is("an order's sign-up is inside its own line, order-contact-write", t.upsert * COMMAND <= ORDER_CONTACT_WRITE, true);
@@ -154,6 +155,38 @@ async function main() {
     is("the figures say so: the first round with its read back, and each round more", [CONTACT_COMMANDS_MOST.upsertPublic <= page, CONTACT_COMMANDS_MOST.upsertRound <= page], [true, true]);
     const refused = await contested("contested_refused", async () => false);
     is("a request that cannot be taken: refused, never a round unpaid", refused.outcome, "refused");
+  }
+
+  part("a purchase noted on a row an order wrote, two rounds lost to another writer (#5984)");
+  {
+    const list = "cost_order_row", email = "order-row@example.com";
+    await upsertContact(list, email, { agreed: true, explicit: true, source: "free" }, orderRoom(ROOM));
+    let losses = 0;
+    let sum = 0;
+    const noted = async (product: string, lost: number) => {
+      losses = lost;
+      sum = 0;
+      redis.pipeline = async (commands: Commands) => {
+        if (losses > 0 && commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:order-write-if-same:"))) {
+          losses -= 1;
+          const row = String(redis.run(["HGET", leadsKey(list), email]));
+          redis.run(["HSET", leadsKey(list), email, row.replace(/"lastAt":"[^"]*"/, `"lastAt":"2026-01-0${losses + 1}T00:00:00.000Z"`)]);
+        }
+        const before = redis.scriptCalls;
+        const replies = await real(commands);
+        sum += commands.length + redis.scriptCalls - before;
+        return replies;
+      };
+      try {
+        await noteProduct(list, email, product, `Title ${product}`, ROOM);
+      } finally {
+        redis.pipeline = real;
+      }
+      return sum;
+    };
+    is("with no race", await noted("p1", 0), CONTACT_COMMANDS_MOST.noteProductRound);
+    is("with two rounds lost", [await noted("p2", 2), losses], [CONTACT_COMMANDS_MOST.noteProduct, 0]);
+    is("(control) both products are on the row", /"ids":\["p1","p2"\]/.test(String(redis.run(["HGET", leadsKey(list), email]))), true);
   }
 
   part("named where the paths are paid for");

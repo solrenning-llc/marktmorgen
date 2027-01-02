@@ -98,7 +98,9 @@ async function main(): Promise<void> {
     seen = [];
     const got = await download(provider);
     is("answered with the file", got.status, 200);
-    is("byte for byte the file the book with its titles gives", got.body, want(provider));
+    // Each file has its own eight characters in its lines' notes, and the marks made with them.
+    const unmarked = (file: string) => file.replace(/, payment [0-9a-f]{20}/g, "");
+    is("byte for byte the file the book with its titles gives", unmarked(got.body), unmarked(want(provider)));
     is("no card and no listing read for it", seen.filter(named).map((c) => `${c[0]} ${String(c[1]).split(":").slice(3).join(":")}`), []);
   }
 

@@ -24,11 +24,11 @@ import { paidPeriod } from "./billing-period-fixture";
 globalThis.fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
 
 const real = redis.pipeline.bind(redis);
-/** What the payouts hash's HSET answers instead of Redis, with nothing written; undefined: Redis itself. */
+/** What the payouts hash's HSET, or a file's HSETNX, answers instead of Redis, with nothing written; undefined: Redis itself. */
 let payoutReply: { reply: unknown } | undefined;
 redis.pipeline = (async (commands: (string | number)[][]) => {
   const one = commands.length === 1 ? commands[0] : null;
-  if (payoutReply && one?.[0] === "HSET" && /^nl:aff:[^:]+:payouts$/.test(String(one[1]))) return [payoutReply.reply];
+  if (payoutReply && (one?.[0] === "HSET" || one?.[0] === "HSETNX") && /^nl:aff:[^:]+:payouts$/.test(String(one[1]))) return [payoutReply.reply];
   return real(commands);
 }) as typeof redis.pipeline;
 
@@ -94,9 +94,10 @@ async function main(): Promise<void> {
     currency: store.currency,
     elsewhere: 0,
   } as unknown as Parameters<typeof recordBatch>[1];
+  const lines = [{ aff: A, cents: 2500, id: "bbbbbbbbbbbb" }];
   payoutReply = { reply: null };
-  const batch = await recordBatch(store, book, { date: "2026-11-03", reference: "Batch" }).then(
-    (r) => `written ${r.written}`,
+  const batch = await recordBatch(store, book, lines, { date: "2026-11-03", reference: "Batch" }).then(
+    (r) => `written ${JSON.stringify(r)}`,
     (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : `threw ${String(error)}`),
   );
   payoutReply = undefined;
@@ -104,8 +105,8 @@ async function main(): Promise<void> {
   is("(the book holds only the one written)", await payouts(), 1);
 
   part("A retry is a new payout under a new id, never HSET's 0 and never a 503");
-  // Each payout's id is drawn fresh (randomBytes) on every call, so a double click on "Mark as paid" or a payout
-  // file confirmed again never writes over an id already there: HSET answers 1, and 0 stays an overwrite.
+  // Each payout's id is drawn fresh (randomBytes) on every call, so a double click on "Mark as paid"
+  // never writes over an id already there: HSET answers 1, and 0 stays an overwrite.
   const press = async () => {
     const r = await affiliatesRoute(
       new NextRequest("https://marktmorgen.com/api/store/affiliates", {
@@ -122,10 +123,10 @@ async function main(): Promise<void> {
   const first = await addPayout(store, input);
   const second = await addPayout(store, input);
   is("the same payout written twice draws two ids", Boolean(first && second && first.id !== second.id && /^[0-9a-f]{12}$/.test(first.id)), true);
-  const again = async () => (await recordBatch(store, book, { date: "2026-11-05", reference: "Batch" })).written;
-  is("a payout file confirmed is written", await again(), 1);
-  is("and confirmed again, written under a new id, never thrown", await again(), 1);
-  is("(every one in the book)", await payouts(), 7);
+  const again = () => recordBatch(store, book, lines, { date: "2026-11-05", reference: "Batch" });
+  is("a payout file confirmed is written", await again(), { written: 1, cents: 2500 });
+  is("and confirmed again on a book read before that, writes nothing: its lines keep their ids", await again(), "already");
+  is("(every one in the book)", await payouts(), 6);
   done();
 }
 

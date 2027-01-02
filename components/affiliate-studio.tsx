@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { decodeCsvBytes } from "@/lib/csv";
 import { AffiliateCommissionHistory, INVOICES_CEILING_TEXT, INVOICES_UNLINKED_TEXT } from "@/components/affiliate-commission-history";
 import { AffiliateUnconfirmed, type WaitingLine } from "@/components/affiliate-unconfirmed";
 import type { AffiliateCommissionLine as LineView } from "@/lib/affiliate-commission-view";
@@ -81,7 +82,9 @@ const MESSAGES: Record<string, string> = {
   bonus: `A bonus needs a number of sales from 1 to ${MAX_BONUS_SALES} and an amount from 1 to 10,000, each number of sales once.`,
   amount: "Type the amount you paid, like 25 or 25.50.",
   date: "Pick the day you paid it.",
-  nothing: "Nobody is owed anything right now, so there was nothing to write down.",
+  file: "That file could not be read as one of this store's payout files in its currency now, so nothing was written down. Choose it again, as you downloaded it here, without the lines you did not pay. If you changed anything else in it, or it is an older one (its notes do not end with “payment” and a code), look at the payouts on this page and write down by hand, with “Mark as paid”, those of its payments that are not there.",
+  file_already: "Every payment in that file is written down already. Nothing was written again.",
+  file_differs: "Nothing was written down: for at least one affiliate, that file pays more than they are owed now, or a PayPal payment to them is on its way. Look at what is owed and at the payouts on this page. For those you did pay, write each payment down by hand with “Mark as paid”.",
   refunds:
     "Stripe could not be asked about refunds just now, so what is owed is not settled. Try again in a moment rather than record a payout against a guess.",
   invoices:
@@ -442,7 +445,8 @@ export function AffiliateStudio({
                     e.preventDefault();
                     setBusy("batch");
                     setError(null);
-                    const done = await postBatch({ date: batchDate, reference: batchReference });
+                    const chosen = new FormData(e.currentTarget).get("file");
+                    const done = await postBatch({ date: batchDate, reference: batchReference, file: chosen instanceof File ? await chosen.arrayBuffer().then((b) => decodeCsvBytes(new Uint8Array(b)), () => "") : "" });
                     setBusy(null);
                     if ("error" in done) {
                       setError({ where: "batch", text: done.error });
@@ -480,9 +484,14 @@ export function AffiliateStudio({
                       />
                     </label>
                   </div>
-                  <p className="mt-2 text-xs text-ink-soft">
-                    This writes one payout for each of the {owedNow.length} owed right now, against what the book says at this
-                    moment. It records a payment you already made; no money moves from here.
+                  <label className="mt-3 block" htmlFor="batch-f">
+                    <span className="field-label">The file you paid</span>
+                    <input id="batch-f" name="file" type="file" accept=".csv,text/csv" className="block w-full text-sm file:mr-3 file:min-h-11 file:cursor-pointer file:rounded-full file:border-0 file:bg-lilac file:px-4 file:font-bold file:text-violet-deep" aria-describedby="batch-f-help" required />
+                  </label>
+                  <p id="batch-f-help" className="mt-2 text-xs text-ink-soft">
+                    Choose the file you downloaded here and paid. We write down one payout for each of its lines. If your
+                    provider did not pay some of them, take those lines out and leave the rest as it is. What somebody
+                    earned since stays owed. No money moves from here, and we do not keep the file.
                   </p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button type="submit" className="btn btn-primary btn-sm" disabled={busy !== null} aria-busy={busy === "batch"}>

@@ -33,12 +33,12 @@ Unit 2b fixed 1, 2 and 5, unit 2c fixed 3 and 6, units 2d and 2e fixed 4 and 2f 
 | Class | Files |
 | --- | --- |
 | FOLLOW-UP-CHARGE | 10 |
-| NEW-CHARGE | 20 |
-| TOTALS | 35 |
+| NEW-CHARGE | 21 |
+| TOTALS | 36 |
 | PAST-SALE | 4 |
-| SETTING | 43 |
+| SETTING | 46 |
 | OTHER | 3 |
-| All | 115 |
+| All | 120 |
 
 ## The files
 
@@ -89,7 +89,7 @@ Unit 2b fixed 1, 2 and 5, unit 2c fixed 3 and 6, units 2d and 2e fixed 4 and 2f 
 | `app/studio/page.tsx` | TOTALS | 1442 Meta, 1468 goal, 1408 short links; the price editors and labels are SETTING | partly: through the numbers' "elsewhere" |
 | `app/studio/path/page.tsx` | TOTALS | 91: the money certificate only in the store's currency | partly |
 | `components/email-studio.tsx` | TOTALS | 691–1054: the "spent with you" threshold in the store's currency | partly: another currency's sales count as purchases, not toward the amount (unit 2c) |
-| `lib/affiliate-payouts.ts` | TOTALS | 165/170/210: the payout file and batch in the store's currency | partly: the rest stays in "elsewhere" |
+| `lib/affiliate-payouts.ts` | TOTALS | 182/189/214/252: the payout file and batch in the store's currency | partly: the rest stays in "elsewhere" |
 | `lib/affiliates.ts` | TOTALS | 1701/1829–1860: the book sums the store's currency, with an "elsewhere" count; 1965/1984 bonuses | partly: "elsewhere" |
 | `lib/broadcasts.ts` | TOTALS | 578: a subject test counts sales in any currency (unit 2d) | yes |
 | `lib/buyer-profile.ts` | TOTALS | 576: paid and refunded in the store's currency, the rest in otherCurrencies | yes |

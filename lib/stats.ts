@@ -452,13 +452,18 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
   for (const [field, count] of exactPairs(raw)) tally.add(field, count);
   const window = tally.window(visitors);
   let sales: Today["sales"] = null;
+  let again = cached === null;
   if (typeof cached === "string") {
     try {
-      sales = JSON.parse(cached) as Today["sales"];
+      const kept = JSON.parse(cached) as { sales: number; cents: number; currency?: string };
+      // Added up in another currency, it is none at all (#4707). One from before the currency was written says none.
+      if ((kept.currency ?? store.currency) === store.currency) sales = { sales: kept.sales, cents: kept.cents };
+      else again = true;
     } catch {
       sales = null;
     }
-  } else if (readsSales(store)) {
+  }
+  if (again && readsSales(store)) {
     const start = Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000);
     sales = await readPaidSales(store, start, 1)
       .then(({ sales: rows, partial }) => {
@@ -468,7 +473,7 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
         return { sales: own.length, cents: own.reduce((n, sale) => n + sale.cents, 0) };
       })
       .catch(() => null);
-    if (sales) await redisPipeline([["SET", todaySalesKey(statsId, date), JSON.stringify(sales), "EX", TODAY_SALES_SECONDS]]);
+    if (sales) await redisPipeline([["SET", todaySalesKey(statsId, date), JSON.stringify({ ...sales, currency: store.currency }), "EX", TODAY_SALES_SECONDS]]);
   }
   return {
     date,
@@ -953,6 +958,8 @@ export type SalesStats = {
    * dollars make a number that means nothing. They are in the CSV.
    */
   elsewhere: number;
+  /** What the totals are in: the store's currency when they were read. Absent on a reading kept from before it was written down. */
+  currency?: string;
   /**
    * What each of the creator's own links brought in, over the same 90 days,
    * biggest first (lib/came-from.ts). Only the store's own currency, for the
@@ -1952,7 +1959,7 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
     return out;
   };
   const zero = () => ({ sales: 0, cents: 0 });
-  const out: SalesStats = { byDay: {}, byProduct: Object.create(null), totals: { d7: zero(), d30: zero(), d90: zero() }, partial, elsewhere: 0, bySource: [], ...(renewals ? { renewals } : {}) };
+  const out: SalesStats = { byDay: {}, byProduct: Object.create(null), totals: { d7: zero(), d30: zero(), d90: zero() }, partial, elsewhere: 0, currency: store.currency, bySource: [], ...(renewals ? { renewals } : {}) };
   for (const sale of sales) {
     if (sale.currency !== store.currency) {
       // A currency not named is not "another currency": the reading is marked incomplete instead.

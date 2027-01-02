@@ -69,7 +69,7 @@ test("a JSON revenue cache keeps own special names, normal totals and currencies
     [broadcastCampaign(ID), { sales: 2, cents: 2900, elsewhere: 1 }],
     [step, { sales: 1, cents: 1100 }],
   ]), partial: true };
-  redis.run(["SET", `nl:stats:${STATS}:mailsales:v2`, JSON.stringify(cached), "EX", 600]);
+  redis.run(["SET", `nl:stats:${STATS}:mailsales:v3`, JSON.stringify({ currency: "usd", ...cached }), "EX", 600]);
   let reads = 0;
   const result = await readMailRevenuePaid(store, async () => { reads += 1; return false; });
   assert.notEqual(result, "refused");

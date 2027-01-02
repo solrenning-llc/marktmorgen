@@ -375,9 +375,10 @@ export async function membershipsTool(store: Store, charge: Charge) {
  * reading them can cost is set aside in one go before anything is read
  * (lib/api-read-rules.ts, emailsWork and, when what they sold is not kept,
  * mailRevenueColdWork), then settled at what was read: the kept copy at the
- * bytes it was read at, a copy made again at the bytes it was kept at
- * (lib/api-guard.ts, holdMoreApi). Only a copy that was kept when measured
- * and is gone a moment later takes its sales as a second step, before
+ * bytes it was read at, a copy made again at the bytes it was kept at and
+ * those of one in another currency read before it (lib/api-guard.ts,
+ * holdMoreApi). Only a copy that was kept when measured and is gone a moment
+ * later, or is in another currency, takes its sales as a second step, before
  * Stripe is asked (refused with its own words, nothing shown).
  *
  * The emails are measured and read without their bodies, which it never

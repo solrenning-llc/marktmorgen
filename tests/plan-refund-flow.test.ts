@@ -32,7 +32,7 @@ async function main() {
   part("Unreadable refund evidence never means zero or confirmed settlement");
   const fetchBefore = globalThis.fetch;
   const sid="synthetic-refund-store";
-  const valid={id:"re_Evidence0001",charge:"ch_Evidence0001",amount:123,currency:"usd",status:"succeeded",metadata:{plan_refund:sid}};
+  const valid={object:"refund",id:"re_Evidence0001",charge:"ch_Evidence0001",amount:123,currency:"usd",status:"succeeded",metadata:{plan_refund:sid}};
   let reply:unknown, reads=0, writes=0;
   globalThis.fetch=(async (_input,init)=>{if((init?.method??"GET")==="GET")reads++;else writes++;return new Response(JSON.stringify(reply),{status:200,headers:{"content-type":"application/json"}});}) as typeof fetch;
   try{
@@ -275,7 +275,7 @@ async function retainedRefundIdentityEvidence() {
   const fetchBefore = globalThis.fetch;
   const sid = "synthetic-d2-refund-store";
   const charges = ["ch_D2Evidence001", "ch_D2Evidence002"];
-  const refund = { id: "re_D2Evidence001", amount: 123, currency: "usd", status: "succeeded", metadata: { plan_refund: sid } };
+  const refund = { object: "refund", id: "re_D2Evidence001", amount: 123, currency: "usd", status: "succeeded", metadata: { plan_refund: sid } };
   let unique = true;
   let reads = 0;
   let writes = 0;

@@ -287,7 +287,16 @@ export async function refundLatePayments(account: string, subscription: string, 
     }
     // Confirmed failures under this invoice move the key on; with none it is the key used before.
     const failures = failedRefunds(made, one.intent, one.invoice, one.currency, LATE_MARK);
-    const cost = settledCost(one.give, one.charge);
+    let cost: ReturnType<typeof settledCost>;
+    try {
+      cost = settledCost(one.give, one.charge);
+    } catch (error) {
+      // What this payment settled as does not read: it stays owed and is read again, and the others are still given back.
+      // Not on `short`, as above.
+      console.error("what a plan's late payment settled as could not be read; left owed", one.invoice, error);
+      left = true;
+      continue;
+    }
     if ((funds.get(cost.cur) ?? 0) < cost.amount) {
       left = true;
       short.push(one.invoice);

@@ -25,8 +25,8 @@ type Sub = { id: string; status: string; metadata: Record<string, string>; pause
 type Invoice = { id: string; object: "invoice"; status: string; auto_advance: boolean; subscription?: string; customer?: string; metadata?: Record<string, string> };
 let sub: Sub;
 let invoices = new Map<string, Invoice>();
-/** How the next writes of each invoice fail, one a write; an empty list is a write that works. */
-let refusals = new Map<string, ("refused" | "missing" | "busy" | "outage" | "lost")[]>();
+/** How the next writes of each invoice fail, one a write ("slow" works, late); an empty list is a write that works. */
+let refusals = new Map<string, ("refused" | "missing" | "busy" | "outage" | "lost" | "slow")[]>();
 /** What a write of an invoice answers, once it is made or not, instead of the invoice. */
 let wroteAs: { body: unknown; made: boolean } | undefined;
 let calls: string[] = [];
@@ -40,7 +40,7 @@ let subAs: number[] = [];
 /** The other members: on the search's first page, or one on each page after it. */
 let later: Sub[] = [];
 let onePage = false;
-/** How long an answer that fails takes. */
+/** How long a "busy" or a "slow" answer takes. */
 let slow = 0;
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -85,7 +85,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     keys.push(new Headers(init?.headers).get("idempotency-key"));
     const how = refusals.get(id)?.shift();
     if (how === "missing" || !invoice) return json({ error: { code: "resource_missing", message: "No such invoice" } }, 404);
-    if (how === "busy") advanceNow();
+    if (how === "busy" || how === "slow") advanceNow();
     if (how === "busy") return json({ error: { code: "rate_limit", message: "Synthetic" } }, 429);
     if (how === "outage") throw new TypeError("fetch failed");
     if (how === "refused") return json({ error: { code: "invoice_not_editable", message: "Synthetic refusal" } }, 400);
@@ -203,6 +203,15 @@ async function main() {
     refusals.set(DRAFT, ["busy"]);
     is("no more calls that day", [await daily(0), calls, mark()], [HELD, [ON], ENDED_AT]);
     is("the next day both", [await daily(1), calls, mark()], [FREE, [ON, ON2, SAYS], null]);
+  }
+
+  part("The time ends while the first draft goes on: the second goes on too, before their member");
+  {
+    const { daily } = await setup([DRAFT, SECOND]);
+    slow = 60_000;
+    refusals.set(DRAFT, ["slow"]);
+    await daily(0);
+    is("both, and the member let go", [calls, advancing(), mark()], [[ON, ON2, SAYS], [true, true], null]);
   }
 
   part("A count that does not read lets nobody go");

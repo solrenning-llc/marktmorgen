@@ -575,7 +575,8 @@ export async function releaseHolds(store: Store, until: number, nowSeconds = Mat
         // The drafts its hold kept as drafts go on as they were (their calls were taken with the hold); voided invoices do
         // not come back. Before the member is let go: one let go first is not found by the next run, which then deleted
         // the record of a draft that had failed (#4394).
-        // Each is asked for every run, whatever the others said, while there is time.
+        // Each is asked for every run, whatever the others said. Past the time of the run, only when none has failed: the
+        // member is let go then, and a draft not asked for would be lost with its record.
         let waits: unknown = null;
         for (const draft of typeof kept === "string" ? kept.split(",") : []) {
           if (waits && Date.now() >= until) break;

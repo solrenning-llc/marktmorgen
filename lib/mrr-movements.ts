@@ -138,17 +138,15 @@ const INVOICE_STATUSES = new Set(["draft", "open", "paid", "uncollectible", "voi
  * What each membership was charged at, and from when, from its invoices.
  * Either shape Stripe has given a line: the older one with the price on it,
  * and the newer one with the subscription under `parent`. One that nobody paid
- * counts only as a period's own bill, which Stripe makes at the price the
- * membership is at (#4695).
+ * counts too, for it says the price the membership was at, except one made by
+ * hand and the void bill of a change, which was not made (#4695).
  */
 export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<string, Entry[]> {
   const out = new Map<string, Entry[]>();
   for (const invoice of invoices) {
     if (!invoice || typeof invoice !== "object") throw new UnreadInvoiceError("an invoice");
     const known = typeof invoice.status === "string" && INVOICE_STATUSES.has(invoice.status);
-    const paid = invoice.status === "paid";
-    // A draft, a void one or any other not paid, made for a change or by hand, says what was asked, not what the price was.
-    if (known && !paid && invoice.billing_reason !== "subscription_cycle") continue;
+    if (known && invoice.status !== "paid" && (invoice.billing_reason === "manual" || (invoice.billing_reason === "subscription_update" && invoice.status === "void"))) continue;
     const fromInvoice = ref(invoice.subscription, "an invoice's subscription") || ref(obj(obj(invoice.parent, "an invoice's parent")?.subscription_details, "an invoice's subscription details")?.subscription, "an invoice's subscription");
     const lines = invoice.lines === undefined || invoice.lines === null ? [] : invoice.lines.data;
     if (!Array.isArray(lines)) throw new UnreadInvoiceError("an invoice's lines");
@@ -180,8 +178,6 @@ export function pricesFrom(invoices: Invoice[], subs: Map<string, Sub>): Map<str
       const price = obj(line.price, "an invoice line's price");
       const unit = num(price?.unit_amount, "an invoice line's price") || num(obj(line.pricing, "an invoice line's decimal pricing")?.unit_amount_decimal, "an invoice line's decimal price") || 0;
       const proration = bool(line.proration, "an invoice line's proration") || bool(details(line)?.proration, "an invoice line's proration");
-      // A change billed along with a period nobody paid is no more proof than a bill of its own.
-      if (!paid && proration) continue;
       // A line without its price says only what a part of a period cost; that is not a month's worth.
       if (!unit && proration) continue;
       // None given counts one; 0 is worth nothing, never one at the full price.

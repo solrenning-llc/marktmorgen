@@ -118,6 +118,7 @@ const unreadJulys: [string, unknown][] = [
   ["a quantity that is not a number", { status: "paid", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { quantity: "three" })] } }],
   ["an interval count that is not a number", { status: "paid", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5), { price: { unit_amount: 2000, recurring: { interval: "month", interval_count: {} } } })] } }],
   ["no status", { created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5))] } }],
+  ["one made by hand with no status", { billing_reason: "manual", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5))] } }],
   ["a status Stripe does not document", { status: "settled", created: at(2026, 7, 5), lines: { data: [line(at(2026, 7, 5))] } }],
   ["no time at all", { status: "paid", lines: { data: [line(0, { period: null })] } }],
   ["a time that is not a number", { status: "paid", created: "July", lines: { data: [line(0, { period: { start: "soon" } })] } }],

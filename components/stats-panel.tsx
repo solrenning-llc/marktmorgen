@@ -621,7 +621,8 @@ export function StatsPanel({
   const disputes90 = new Map((data.disputesComplete ? data.disputes?.d90 ?? [] : []).map((row) => [row.source || "direct", row]));
   const withDisputeColumn = disputes90.size > 0;
   // A channel with nothing sold or renewed in the 90 days has its row too when money was given back or is disputed
-  // there, or the totals would add up to more than was kept (#4375). "unrecorded" is no channel: a note says it.
+  // there, or the totals would add up to more than was kept (#4375). "unrecorded" is no channel: a note
+  // says it, unless the table already has that row.
   const channelRows = [
     ...data.revenueBySource,
     ...[...new Set([...refunds90.keys(), ...disputes90.keys()])]

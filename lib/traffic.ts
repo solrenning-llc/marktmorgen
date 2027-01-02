@@ -411,7 +411,7 @@ async function countRequestsAt(folder: string, store: Store, window: AllowanceWi
   if (n <= limit) return { counted: "all", at: n - hold };
   // A hold refused over the window (a reading set aside at its worst) is not left counted: nothing was read for it.
   // A request refused as a page resting stays counted, as it always has.
-  if (hold > 0) await redisPipeline([["DECRBY", key, hold]]).catch(() => {});
+  if (hold > 0) await redisPipeline([["DECRBY", key, hold]]).then(([left]) => dropBelowZero(key, left)).catch(() => {});
   // A refused hold cannot cross a mark; the ordinary requests that came with it still count (Codex X5 on #3380).
   if (hold > 0 && hold < units) alarm(n - hold, units - hold);
   return hold > 0 && hold < units && n - hold <= limit ? { counted: "base", at: n - hold } : why("store");
@@ -668,6 +668,14 @@ export async function forcePublicRequests(store: Store, units: number, now: numb
   await movePublicRequests(store, units, now);
 }
 
+/**
+ * A count given back to below zero was not there: its store was erased since, or its window ended, and DECRBY made it
+ * anew with no expiry (#6106). It is taken away again. Asked of the answer, so an ordinary give-back stays one command.
+ */
+async function dropBelowZero(key: string, left: unknown): Promise<void> {
+  if (Number(left) < 0) await redisPipeline([["DEL", key]]);
+}
+
 /** One INCRBY (or DECRBY, below zero) on the store's window at `now`. */
 async function movePublicRequests(store: Store, by: number, now: number): Promise<void> {
   const units = Math.abs(by);
@@ -681,6 +689,7 @@ async function movePublicRequests(store: Store, by: number, now: number): Promis
     const [n] = await redisPipeline([[by < 0 ? "DECRBY" : "INCRBY", key, units]]);
     // A count made by this INCRBY (none was there) keeps the window's expiry, as countRequest's does.
     if (by > 0 && Number(n) === units) await redisPipeline([["EXPIRE", key, keepSecondsFor(window, now)]]);
+    if (by < 0) await dropBelowZero(key, n);
   } catch {
     // Best effort: a give-back that fails leaves the count higher; a count that fails was already spent.
   }

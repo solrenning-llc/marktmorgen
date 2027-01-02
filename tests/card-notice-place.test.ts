@@ -109,23 +109,38 @@ async function main() {
   is("the reading goes on inside it", [await run(20), await place("quay")], [["quay0"], "sub_quayMember0"]);
   is("and nobody is passed", [await run(20), await run(20)], [["quay1"], ["quay2"]]);
 
-  part("The reading would take all the time");
+  part("The reading takes all the time");
   fresh();
-  account = await shop("inlet", 6);
-  pageTakes = 12_000;
-  mailTakes = 5_000;
-  is("it stops at half of it, and those read are told", [await run(20), await place("inlet")], [["inlet0", "inlet1"], "sub_inletMember1"]);
-  is("so the next runs go on", [await run(20), await run(20), await place("inlet")], [["inlet2", "inlet3"], ["inlet4", "inlet5"], null]);
-  for (const sub of lists[account].slice(0, 4)) sub.cancel_at_period_end = true;
-  redis.run(["DEL", ...[...redis.keys()].filter((key) => key.startsWith("nl:dun:"))]);
-  pageTakes = 6_000;
-  is("with nobody to tell yet, it goes on past half", [await run(20), await place("inlet")], [["inlet4"], "sub_inletMember4"]);
-  pageTakes = 25_000;
-  redis.run(["SET", await placeKey("inlet"), "sub_inletMember3"]);
-  is("one page that takes it all tells nobody, and nobody is passed", [await run(20), await place("inlet")], [[], "sub_inletMember3"]);
-  for (const sub of lists[account]) sub.cancel_at_period_end = false;
-  redis.run(["DEL", await placeKey("inlet")]);
-  is("nor from the top of the list", [await run(20), await place("inlet")], [[], null]);
+  account = await shop("inlet", 14);
+  pageTakes = 4_000;
+  is("nobody is told, and the next run goes on after those read, so it never stays at the same ones", [await run(20), await place("inlet")], [[], "sub_inletMember9"]);
+  pageTakes = 0;
+  is("those after them are told", await run(20), ["inlet10", "inlet11", "inlet12", "inlet13"]);
+
+  part("Members told on an earlier day");
+  fresh();
+  account = await shop("ferry", 9);
+  await run(20);
+  redis.run(["DEL", ...[...redis.keys()].filter((key) => key.startsWith("nl:dun:card:") && key.includes("ferryMember8"))]);
+  pageTakes = 3_000;
+  is("they do not stop the reading short of the one who is left", await run(20), ["ferry8"]);
+
+  part("The place cannot be put back");
+  fresh();
+  account = await shop("pier", 7);
+  mailTakes = 8_000;
+  {
+    const pipe = redis.pipeline.bind(redis);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (told.length && String(commands[0][1]).startsWith("nl:dun:cards:")) throw new Error("a stand-in for a database that fails");
+      return pipe(commands);
+    }) as typeof redis.pipeline;
+    redis.run(["DEL", "nl:dun:cursor"]);
+    told.length = 0;
+    const counts = await recoverFailedPayments(Date.now() + 20_000);
+    redis.pipeline = pipe as typeof redis.pipeline;
+    is("the emails that went are counted all the same", [counts.sent, told.slice()], [3, ["pier0", "pier1", "pier2"]]);
+  }
 
   part("An email that is refused");
   fresh();

@@ -376,9 +376,7 @@ const nextPaymentOf = (sub: RunningSub): number => {
  * payment, each member told once per card (lib/dunning-rules.ts). Read a few
  * pages a day, from where the last run stopped, so a store of any size is
  * read through within the days the notice is sent ahead. When the time runs out
- * before all of those read were told, the next run goes on from the first one left;
- * so that there is time to tell them, no other page is read after half of it once
- * there is somebody to tell.
+ * while they are told, the next reading goes on from the first one left.
  */
 async function noticeCards(store: Store, deadline: number): Promise<number> {
   const account = store.stripeAccountId as string;
@@ -388,11 +386,10 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
   let after = typeof saved === "string" && SUB_PATTERN.test(saved) ? saved : "";
   /** `here` is the membership read right before this one: where a reading that begins with this one goes on from. */
   const due: { sub: RunningSub; card: Card; customer: string; email: string; payAt: number; here: string }[] = [];
-  let before = after;
-  const half = now + (deadline - now) / 2;
+  let before = "";
   let lookups = 0;
 
-  for (let page = 0; page < CARD_PAGES && Date.now() < (due.length ? half : deadline); page += 1) {
+  for (let page = 0; page < CARD_PAGES && Date.now() < deadline; page += 1) {
     const query = new URLSearchParams({ status: "active", limit: "100" });
     query.append("expand[]", "data.default_payment_method");
     query.append("expand[]", "data.customer");
@@ -403,7 +400,7 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
     const rows = listed.data as RunningSub[];
     for (const sub of rows) {
       const here = before;
-      if (typeof sub.id === "string" && SUB_PATTERN.test(sub.id)) before = sub.id;
+      if (typeof sub.id === "string") before = sub.id;
       if (!handles.has(sub.metadata?.store ?? "")) continue;
       // Ending, or paused: no payment for a card to miss. Running is only what Stripe says exactly (CX-123 rule 24): not
       // ending at the period's end (false), no day it ends (null) and no pause (null). A row missing any of them, or
@@ -434,7 +431,7 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
     after = last.id;
   }
   const keepPlace = (place: string) => redisPipeline([place ? ["SET", cardCursorKey(store), place, "EX", 30 * 86_400] : ["DEL", cardCursorKey(store)]]);
-  // Kept before anybody is told, and taken back after: a run that is cut while it tells them never holds the next one here.
+  // Kept before anybody is told, as it was, and taken back below: a run that is cut here leaves it as far as was read.
   await keepPlace(after);
   if (!due.length) return 0;
 
@@ -445,9 +442,10 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
   const m = membershipWords(language);
   let sent = 0;
 
-  for (const { sub, card, customer, email, payAt, here } of due) {
+  for (const [turn, { sub, card, customer, email, payAt, here }] of due.entries()) {
     if (Date.now() >= deadline) {
-      await keepPlace(here);
+      // Only once somebody had their turn: with none, the next reading would take all the time again and tell nobody.
+      if (turn > 0) await keepPlace(here).catch((error) => console.error("keeping the place of a card reading failed", store.handle, error));
       break;
     }
     const subId = typeof sub.id === "string" && SUB_PATTERN.test(sub.id) ? sub.id : "";

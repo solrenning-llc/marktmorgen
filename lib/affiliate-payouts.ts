@@ -177,16 +177,19 @@ export function batchFile(
   // Each line's note ends with this file's own eight characters and the line's mark: what tells this payment from any other.
   const file = randomBytes(4).toString("hex");
   const paypal = provider === "paypal";
-  const note = ({ affiliate, cents }: BatchLine) => `${payoutNote(store).slice(0, 90)}, payment ${file}${lineMark(store, [file, affiliate.code, paypal ? payAddress(affiliate) : affiliate.email, cents])}`;
+  const note = ({ affiliate, cents }: BatchLine) => `${payoutNote(store).slice(0, 90)}, payment ${file}${lineMark(store, file, affiliate.code, paypal ? payAddress(affiliate) : affiliate.email, cents)}`;
   return {
     body: (paypal ? paypalCsv : worksheetCsv)(lines, store.currency, note),
     filename: `${paypal ? "paypal" : "affiliate"}-payouts-${store.handle}-${day}.csv`,
   };
 }
 
-/** Twelve hex characters that only a line of this store's, in its currency now, with these values has. */
-function lineMark(store: Store, values: (string | number)[]): string {
-  return createHash("sha256").update(["payout-line", store.statsId, store.currency.toUpperCase(), ...values].join("\n")).digest("hex").slice(0, 12);
+/**
+ * Twelve hex characters that only a line of this store's, in its currency now, with these values has. The address counts
+ * without an apostrophe before it: a cell gets one when its address starts with "+" or "-" (csvCell).
+ */
+function lineMark(store: Store, file: string, code: string, to: string, cents: number): string {
+  return createHash("sha256").update(["payout-line", store.statsId, store.currency.toUpperCase(), file, code, to.replace(/^'+/, ""), cents].join("\n")).digest("hex").slice(0, 12);
 }
 
 /** One line of a file the creator says they paid: whose, how much, and the id its payout is written under. */
@@ -214,7 +217,7 @@ export function readPaidFile(text: string, book: Book, store: Store): PaidLine[]
     if (!aff || currency !== store.currency.toUpperCase() || !amountOf.test(amount)) return null;
     const cents = Math.round(Number(amount.replace(",", ".")) * 10 ** digits);
     const [, file = "", mark] = /, payment ([0-9a-f]{8})([0-9a-f]{12})$/.exec(note) ?? [];
-    const id = lineMark(store, [file, code, to, cents]);
+    const id = lineMark(store, file, code, to, cents);
     if (mark !== id) return null;
     out.set(id, { aff, cents, id });
   }

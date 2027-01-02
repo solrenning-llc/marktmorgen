@@ -38,9 +38,11 @@ async function main(): Promise<void> {
   const store = (await storeForEmail(OWNER))!;
   const key = (of: string) => `nl:aff:${store.statsId}:${of}`;
   const cookie = `${SESSION_COOKIE}=${await openSession(OWNER)}`;
-  for (const [id, code] of [[ANA, "ana"], [BEN, "ben"]]) {
-    await redis.pipeline([["HSET", key("people"), id, JSON.stringify({ id, email: `${code}@example.com`, code, status: "approved", appliedAt: (NOW - 90 * 86_400) * 1000, decidedAt: 1, note: "", paypal: "" })]]);
-  }
+  const person = async (id: string, code: string, email = `${code}@example.com`, paypal = "") => {
+    await redis.pipeline([["HSET", key("people"), id, JSON.stringify({ id, email, code, status: "approved", appliedAt: (NOW - 90 * 86_400) * 1000, decidedAt: 1, note: "", paypal })]]);
+  };
+  await person(ANA, "ana");
+  await person(BEN, "ben");
   let sales = 0;
   /** A sale that earns `aff` 30% of `base`. */
   const earns = async (aff: string, base: number) => {
@@ -51,7 +53,8 @@ async function main(): Promise<void> {
   /** The same file without the route, which gives a store only so many a day. */
   const made = async (provider: "paypal" | "worksheet") => batchFile(provider, owedLines(await readBook(store)), store, "2026-11-12").body;
   const confirm = async (file?: string) => {
-    const response = await POST(new NextRequest(URL_, { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ date: "2026-11-12", reference: "Batch 1", file }) }));
+    const body = JSON.stringify({ date: "2026-11-12", reference: "Batch 1", file });
+    const response = await POST(new NextRequest(URL_, { method: "POST", headers: { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)), cookie }, body }));
     const said = (await response.json()) as { ok?: boolean; error?: string; written?: number; cents?: number };
     return said.ok ? [said.written, said.cents] : said.error;
   };
@@ -80,6 +83,19 @@ async function main(): Promise<void> {
     is("the next file pays the rest", [await confirm(next), await book()], [[2, 1_200], [[900, 0], [900, 0]]]);
   }
 
+  for (const [provider, email, paypal] of [["paypal", "ana@example.com", "+ana@example.com"], ["paypal", "ana@example.com", "ana.pays@example.com"], ["worksheet", "-ana@example.com", "ana.pays@example.com"]] as const) {
+    part(`The ${provider} file, with an account at ${email} that is paid at ${paypal}`);
+    await reset();
+    await person(ANA, "ana", email, paypal);
+    await earns(ANA, 2_000);
+    await earns(BEN, 2_000);
+    const file = await made(provider);
+    is("(control) the address of the payment is in it", file.includes(`${provider === "paypal" ? paypal : email}"`), true);
+    is("written down as it was downloaded", [await confirm(file), await book()], [[2, 1_200], [[600, 0], [600, 0]]]);
+    is("and not again", await confirm(file), "file_already");
+  }
+  await person(ANA, "ana");
+
   part("A file that cannot be written down as it is: nothing is");
   await reset();
   await earns(ANA, 2_000);
@@ -100,6 +116,7 @@ async function main(): Promise<void> {
     ["the codes of two lines changed over", both.replace('"ana"', '"x"').replace('"ben"', '"ana"').replace('"x"', '"ben"')],
     ["another store's, whose affiliates have the same codes", batchFile("paypal", owedLines(await readBook(store)), { ...store, statsId: "f".repeat(32) }, "2026-11-12").body],
     ["one longer than this program's would be", both.repeat(2_501)],
+    ["one larger than is read at all", " ".repeat(2_000_000)],
     ["a worksheet with no line left", `${(await made("worksheet")).split("\r\n")[0]}\r\n`],
     ["another list", "email,name\r\na@example.com,A\r\n"],
   ] as const) is(how, [await confirm(file), await book()], ["file", [[0, 600], [0, 600]]]);

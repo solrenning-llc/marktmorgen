@@ -87,7 +87,8 @@ const PAID_FILE_BYTES = 2_000_000;
  */
 export async function POST(request: NextRequest) {
   const guarded = await guardStoreWrite(request, "settings", PAID_FILE_BYTES);
-  if (!guarded.ok) return guarded.response;
+  // Too large to be one of these files: said as any other file that is not one.
+  if (!guarded.ok) return guarded.response.status === 413 ? Response.json({ ok: false, error: "file" }, { status: 413 }) : guarded.response;
   const body = guarded.body;
   const fail = (error: string, status = 400) => Response.json({ ok: false, error }, { status });
 

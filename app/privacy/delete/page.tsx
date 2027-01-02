@@ -41,6 +41,7 @@ const KEPT = [
   "A one-way fingerprint of your address, so that store never emails you again and no import puts you back. It cannot be turned back into your address. Only you can lift it, by joining that store's list again yourself.",
   "Your payments, on the creator's own Stripe account. They are the creator's sales and tax records; Marktmorgen does not store them.",
   "The few order records a purchase still needs for a refund or for delivery, with only what they need: PayPal orders, license keys you bought, gifts and group places, pre-orders, packages of calls, your place on a booked group call's guest list until 60 days after it, and when a physical order shipped.",
+  "Until the deletion finishes, if a part of it could not: the note of which stores you bought from or signed up with, by the store's id only, under a one-way hash of your address. It lets us email you a new link when you ask again for what is left. It runs out by itself, at most 39 months after you last bought or signed up.",
 ];
 
 const NOT_YET = "Posts and comments you wrote in a store's community stay, shown without your name. Delete them in the community first if you want them gone, or ask the creator.";

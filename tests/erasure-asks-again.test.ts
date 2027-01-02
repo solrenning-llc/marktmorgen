@@ -190,9 +190,11 @@ async function main(): Promise<void> {
 
   console.error = quiet;
   part("What is kept until then is said, with its end");
-  const said = (door: "team" | "person") => keptLines(door).filter((line) => line.what.includes("the note that they bought from your store or joined your list") && line.why.includes(`at most ${PERSON_RECORD_MONTHS} months`)).length;
-  is("to the store's team, and to the person", [said("team"), said("person")], [1, 1]);
-  is("and by the privacy policy", readFileSync("app/privacy/page.tsx", "utf8").replace(/\s+/g, " ").includes(`or by itself, at most ${PERSON_RECORD_MONTHS} months after you last bought or signed up`), true);
+  const end = `at most ${PERSON_RECORD_MONTHS} months after`;
+  is("to the store's team", keptLines("team").filter((line) => line.what.includes("the note that they bought from your store or joined your list") && line.why.includes(end)).length, 1);
+  const page = (path: string) => readFileSync(path, "utf8").replace(/\s+/g, " ");
+  is("to the person, on the page where they delete", page("app/privacy/delete/page.tsx").includes(`It runs out by itself, ${end} you last bought or signed up.`), true);
+  is("and by the privacy policy", page("app/privacy/page.tsx").includes(`It runs out by itself, ${end} you last bought or signed up.`), true);
 
   done();
 }

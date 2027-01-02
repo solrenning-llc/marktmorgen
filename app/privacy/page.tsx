@@ -781,7 +781,8 @@ export default function PrivacyPage() {
           only, under a one-way hash of the address. Not what you bought, when
           or for how much; each store&apos;s list is read from that
           creator&apos;s own payment records when you open it. It is kept for
-          three years after your last purchase. When you ask for your library,
+          at least three years after your last purchase, and at most 39 months.
+          When you ask for your library,
           we email a link that opens it for 24 hours, only if that address
           bought something, and the page says the same either way. The
           creators do not see it.
@@ -2415,13 +2416,12 @@ export default function PrivacyPage() {
             they run on, gifts and group places,
             pre-orders, packages of calls, your place on a booked group
             call&apos;s guest list until 60 days after it, and when a physical
-            order shipped. While a deletion could not finish, we also keep the
-            note of which stores you bought from or signed up with (the
-            store&apos;s id only, under a one-way hash of your address), so that
-            we can email you a new link when you ask again. It goes with the
-            deletion that finishes, or by itself, at most 39 months after you
-            last bought or signed up. The links emailed to you before stop
-            working. A few
+            order shipped. Until a deletion finishes, if a part of it could
+            not, we also keep the note of which stores you bought from or signed
+            up with (the store&apos;s id only, under a one-way hash of your
+            address), so that we can email you a new link when you ask again. It
+            runs out by itself, at most 39 months after you last bought or
+            signed up. The links emailed to you before stop working. A few
             records are not kept by your address and run out by themselves: a
             link that opens a page for a day or less; the list of addresses an
             email already going out is sent down, which passes a deleted address

@@ -111,6 +111,8 @@ async function main(): Promise<void> {
   is("so one made before the payment was seen is not missed", refundsAsked, String(Math.floor(opened / 1000) - 60));
   await refreshRefunds(store, [{ ...(await requestOf(store, request.id))!, sessionAt: 0 }], now);
   is("(control) no opening kept: from its own date", refundsAsked, String(Math.floor(now / 1000) - 60));
+  await refreshRefunds(store, [{ ...(await requestOf(store, request.id))!, paidAt: opened - 3_600_000 }], now);
+  is("paid before its last opening: from the payment", refundsAsked, String(Math.floor(opened / 1000) - 3_600 - 60));
   done();
 }
 main().catch((error) => {

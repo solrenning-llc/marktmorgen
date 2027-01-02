@@ -455,7 +455,8 @@ async function readRefunds(account: string, since: number, currencyOf: Map<strin
 /**
  * Brings the studio's list up to date with refunds made on the creator's
  * Stripe (from its dashboard or anywhere else): one read of the account's
- * refunds since the oldest paid request shown, at most three pages. A
+ * refunds since the earliest opening or payment of the paid requests
+ * shown, at most three pages. A
  * request refunded in full is "refunded"; in part, it says how much.
  *
  * Each request comes back with `refundsChecked`: false for one paid on

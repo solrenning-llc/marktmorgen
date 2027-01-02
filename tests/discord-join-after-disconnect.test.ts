@@ -151,8 +151,20 @@ async function main(): Promise<void> {
   redis.run(["DEL", `nl:dc:srv:${room}`]);
   redis.run(["ZADD", "nl:dc:due", 1, due]);
   redis.run(["HSET", `nl:dc:mem:${room}`, USER, JSON.stringify({ e: EMAIL, n: "before", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
-  held((c) => c[0] === "GET" && c[1] === `nl:dc:srv:${room}`);
+  // A row asked for beside the server, not before it, would be read after they joined again: held back until then here.
+  let asked = false;
+  redis.pipeline = (async (commands: Command[]) => {
+    if (commands[0][0] === "GET" && commands[0][1] === `nl:dc:srv:${room}`) {
+      asked = true;
+      const out = await real(commands);
+      rejoin();
+      return out;
+    }
+    if (asked && commands[0][0] === "HGET") await new Promise((go) => setTimeout(go, 5));
+    return real(commands);
+  }) as typeof redis.pipeline;
   is("the store connects and they join again just after the check saw no server", [await checkMember(store.sid, USER), redis.run(["HGET", `nl:dc:mem:${room}`, USER]), left()], ["gone", anew(), kept]);
+  redis.pipeline = real;
   const SECOND = "123456789012345679";
   is("their address brought another account in meanwhile: its link is not touched", [await checkWhile(() => redis.run(["SET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`, SECOND])), left()], ["gone", [0, SECOND, false]]);
   redis.run(["DEL", `nl:dc:addr:${room}:${emailKey(EMAIL)}`]);
@@ -195,6 +207,10 @@ async function main(): Promise<void> {
     await checkMember(store.sid, USER);
     is("and the next check finishes it", left(), clean);
   }
+  again();
+  redis.run(["DEL", address]);
+  await forgetMemberIfSame(room, store.sid, USER, rows[1], EMAIL);
+  is("one whose link is gone already is forgotten all the same", left(), clean);
   again();
   redis.run(["SET", address, "not-a-discord-id"]);
   is("a link that is no Discord id is unknown: nothing goes", [await forgetMemberIfSame(room, store.sid, USER, rows[1], EMAIL).then(() => "done", (error: Error) => error.name), left()], ["UnknownReplyError", [1, "not-a-discord-id", true]]);

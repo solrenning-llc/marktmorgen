@@ -46,6 +46,9 @@ class DiscordForget(unittest.TestCase):
     def test_another_accounts_link_stays(self):
         self.assertEqual(self.forget("as read", BO), [1, None, None, BO])
 
+    def test_one_whose_link_is_gone_is_forgotten_all_the_same(self):
+        self.assertEqual(self.forget("as read", None), [1, None, None, None])
+
     def test_nothing_goes_with_another_row_or_none(self):
         self.assertEqual(self.forget(None, ANA), [0, None, "5", ANA])
         self.assertEqual(self.forget("written since", ANA), [0, "written since", "5", ANA])

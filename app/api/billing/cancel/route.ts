@@ -51,9 +51,11 @@ export async function POST(request: NextRequest) {
       const done = PLAN_BREAKS_ENABLED ? await undoPause(store) : "none";
       if (done !== "none") return away(origin, studio(done === "kept" ? "billing=resumed" : "billing=ended"));
     }
+    // Leaving outright: a break that was set has nothing left to start again. It goes first: when its removal is not
+    // confirmed (a throw), nothing is asked of Stripe and the creator is told to try again, never that the plan is
+    // canceled while a break is still there to start it and charge them (#4659).
+    if (intent === "cancel") await dropPause(store);
     const state = await setCancelAtPeriodEnd(store.subscriptionId, intent === "cancel");
-    // Leaving outright: a break that was set has nothing left to start again.
-    if (intent === "cancel") await dropPause(store).catch((error) => console.error("dropping a break failed", error));
     // The first payment after the trial failed: the plan is over here, but the
     // subscription is still past_due with its invoice open, and setting it to
     // stop at the period's end does not stop Stripe retrying that invoice. A

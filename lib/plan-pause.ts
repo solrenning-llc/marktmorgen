@@ -54,6 +54,7 @@ import {
   subscriptionRecord,
 } from "@/lib/billing";
 import { addPeriods } from "@/lib/plan-periods";
+import { repliesFor } from "@/lib/redis-reply";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SITE_URL } from "@/lib/site-url";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
@@ -438,8 +439,8 @@ async function markObservedNotice(ref: string, raw: string | null, record: Pause
   } catch { return false; }
 }
 
-async function forget(ref: string, andTheYear: boolean): Promise<void> {
-  await redisPipeline([
+async function forget(ref: string, andTheYear: boolean): Promise<unknown> {
+  return redisPipeline([
     ["DEL", recordKey(ref)],
     ["ZREM", DUE, ref],
     ...(andTheYear ? [["DEL", lastKey(ref)]] : []),
@@ -479,10 +480,14 @@ export async function undoPause(store: Store, nowSeconds = Math.floor(Date.now()
   return "stopped";
 }
 
-/** Called when the creator cancels outright, or starts a plan again by hand: there is no break left to run. */
+/**
+ * Called when the creator cancels outright, or starts a plan again by hand: there is no break left to run. Throws
+ * unless Redis confirms that the break and its place in the line are gone: one that stays starts the plan again (#4659).
+ */
 export async function dropPause(store: Pick<Store, "email" | "sid" | "extra">): Promise<void> {
   if (!isRedisConfigured()) return;
-  await forget(storeRef(store), false);
+  const gone = repliesFor(await forget(storeRef(store), false), 2);
+  if (!gone || gone.some((reply) => reply !== 0 && reply !== 1)) throw new Error("the break's removal could not be confirmed");
 }
 
 function day(seconds: number): string {

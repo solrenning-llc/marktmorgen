@@ -351,7 +351,8 @@ export default function DevelopersPage() {
         <p>
           Each period also includes <code className="font-mono">payments</code> and <code className="font-mono">renewals</code>.
           Gross receipts include initial purchases and renewals. The amount after refunds subtracts refunds recorded
-          in the same period, including refunds of older purchases, before fees and ad spend; it is not profit.
+          in the same period, including refunds of older purchases and
+          refunds still pending in Stripe, before fees and ad spend; it is not profit.
           Each group has its own completeness flag. Unavailable values are null, while confirmed empty readings are zero.
           Complete gross receipts remain available when only refunds are unavailable. Initial sales and revenue also
           remain null when the purchase reading is incomplete, even if the provider answered successfully.

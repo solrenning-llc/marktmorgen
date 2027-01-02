@@ -1,6 +1,6 @@
 /**
  * A refund that Stripe lists as pending is counted in the numbers, and some panels did not say so (#4369): the money
- * kept by currency, the sales with a discount and the table of products. The real reading of the sales, with a stand-in
+ * kept by currency, the sales with a discount, the table of channels and the table of products. The real reading of the sales, with a stand-in
  * for Stripe, and the real panels. Synthetic only.
  */
 import { createElement } from "react";
@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { DiscountImpact } from "@/components/discount-impact";
 import { KeptByCurrency } from "@/components/kept-by-currency";
 import { StatsPanel } from "@/components/stats-panel";
+import { numbersContext } from "@/lib/numbers-ask";
 import { readSales, readStats, studioStats, type StatsData } from "@/lib/stats";
 import { claimHandle, ensureStatsId, setStripeAccount, storeForEmail } from "@/lib/store";
 import { done, is, part } from "./check";
@@ -15,7 +16,7 @@ import { find, mount, texts } from "./client-hooks";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_cashflow_stand_in";
 const OWNER = "pending-refund@example.com", NOW = Date.parse("2026-10-13T12:00:00Z"), INTENT = "pi_pendingrefund01";
-const SAID = "A refund that Stripe has not finished yet is counted too. If it fails, it is left out.";
+const SAID = "A refund still pending in Stripe is counted too. If it fails, it is left out.";
 let status = "pending";
 globalThis.fetch = (async (input: string | URL | Request) => {
   const url = new URL(String(input)), list = (data: unknown[]) => Response.json({ object: "list", data, has_more: false });
@@ -59,9 +60,14 @@ async function main(): Promise<void> {
   is("the money kept by currency", renderToStaticMarkup(createElement(KeptByCurrency, { data: waiting, range: "d90" })).includes(SAID), true);
   is("the sales with a discount", discounts(true).includes(SAID), true);
   is("not when their refunds are not shown", discounts(false).includes(SAID), false);
+  const channels = (words: string) => words.slice(words.indexOf("Read from your own Stripe account"), words.indexOf("Page views are the times"));
+  is("the table of channels", channels(await panel(waiting)).includes(SAID), true);
+  is("not without its refunds", [channels(await panel(failed)).includes("the money that actually arrived"), channels(await panel(failed)).includes(SAID)], [true, false]);
   const table = (words: string) => words.slice(words.indexOf("Page views are the times"), words.indexOf("Take your numbers with you"));
   is("the table of products", table(await panel(waiting)).includes(SAID), true);
   is("not without its refunds", [table(await panel(failed)).includes("it has no sales."), table(await panel(failed)).includes(SAID)], [true, false]);
+  const told = (data: StatsData) => (numbersContext(data).discounts_last_90_days as Record<string, unknown>[]).map((row) => row.refunded_sales_including_pending_refunds);
+  is("and what the AI is given about discounts", [told(waiting), told(failed)], [[1], [0]]);
   done();
 }
 

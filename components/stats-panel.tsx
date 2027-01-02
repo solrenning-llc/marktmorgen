@@ -1023,6 +1023,7 @@ export function StatsPanel({
             {refunds90.get("unrecorded")?.cents
               ? ` Refunds of renewals, or of sales from before the last 180 days, are not under any channel: ${money(refunds90.get("unrecorded")!.cents)} in these 90 days.`
               : ""}
+            {withRefundColumn ? ` ${PENDING_REFUND_NOTE}` : ""}
           </p>
         </div>
       ) : null}

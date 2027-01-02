@@ -126,7 +126,7 @@ export const ATTRIBUTION_NOTE =
   "A channel says where the buyer came from before buying. It does not show that the channel caused the sale, and it is not a measure of lift.";
 
 /** A refund Stripe lists as pending is in the readings (readRefunds in lib/stats.ts), so every panel that takes refunds off says it. */
-export const PENDING_REFUND_NOTE = "A refund that Stripe has not finished yet is counted too. If it fails, it is left out.";
+export const PENDING_REFUND_NOTE = "A refund still pending in Stripe is counted too. If it fails, it is left out.";
 
 export const DISPUTE_NOTE =
   "Disputed is the amount of each dispute the bank is holding or gave back to the buyer, before Stripe's dispute fee. A dispute you win gives it back and it leaves this column.";

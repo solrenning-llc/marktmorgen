@@ -38,6 +38,25 @@ export async function setWhileStoreLive(store: Pick<Store, "email" | "sid" | "ex
 }
 
 /**
+ * Whether `store` is live by the same identity rule (lib/live-fence.ts), read on its own: for a write another module makes
+ * with a script of its own (lib/store-checkout.ts notReady), asked right before it, after a slow provider call. False when
+ * its erasure has begun or its record is gone, and for an answer that cannot be read. Two commands.
+ */
+export async function storeIsLive(store: Pick<Store, "email" | "sid" | "extra" | "statsId">): Promise<boolean> {
+  const fence = await storeLiveFence(store);
+  if (fence.statsId === null || !isRedisConfigured()) return false;
+  const replies = repliesFor(await redisPipeline([["HGET", fence.erasing, fence.field], ["GET", fence.live]]), 2);
+  const kept = replies?.[1];
+  if (replies?.[0] !== null || typeof kept !== "string") return false;
+  if (fence.statsId === "") return kept === fence.ref;
+  try {
+    return (JSON.parse(kept) as { statsId?: unknown } | null)?.statsId === fence.statsId;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Pushes `value` onto the list under `key`, kept to its newest `most` lines for `seconds`, while `store` is live
  * (lib/live-fence.ts pushIfStoreLive): "kept"; "gone" when its erasure has begun or its record is gone, and then nothing
  * is written; "unknown" for any other answer.

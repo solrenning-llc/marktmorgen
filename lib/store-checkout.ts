@@ -27,6 +27,7 @@ import { currencyRule } from "@/lib/money";
 import { introCoupon } from "@/lib/intro-coupon";
 import { takeBuyerRead } from "@/lib/buyer-actions";
 import { COUPON_TRY_REQUEST_UNITS, beforeCheckout } from "@/lib/coupon-terms";
+import { storeIsLive } from "@/lib/store-live-cache";
 import { activeIntro } from "@/lib/intro-price";
 import { activeYearly } from "@/lib/yearly-price";
 import { shippingNow, shipsNowhere } from "@/lib/physical-legal-ship";
@@ -606,10 +607,12 @@ export async function createCheckout(
   // A coupon of ours (an introductory, a member's or a country's price) made again when its creator deleted it at Stripe.
   let couponAgain: (() => Promise<string>) | null = null;
   // Such a coupon, or the member's customer, not had stops the buyer here: Stripe was asked for no checkout, so the
-  // place goes back, once the try is counted among the store's public requests. With none left, or no answer, it stays
-  // held as before, so nobody can press for ever.
+  // place goes back, once the try is counted among the store's public requests. With none left, of the store's or of
+  // what one connection may take of them in a day, or no answer, it stays held as before, so nobody can press for ever.
+  // A store deleted while Stripe was asked is counted nothing: the count would come back after it was erased.
   const notReady = async (error: unknown): Promise<never> => {
-    if (await takeBuyerRead(store, COUPON_TRY_REQUEST_UNITS).catch(() => false)) await settleAdmitted(store, admitted.hour, places, items);
+    const counted = await storeIsLive(store).then((live) => live && takeBuyerRead(store, COUPON_TRY_REQUEST_UNITS)).catch(() => false);
+    if (counted) await settleAdmitted(store, admitted.hour, places, items);
     throw beforeCheckout(error);
   };
   if (extras.coupon && !pwyw && extras.welcome) {

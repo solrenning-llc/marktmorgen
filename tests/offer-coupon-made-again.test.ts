@@ -12,8 +12,9 @@ import { readProduct } from "@/lib/catalog";
 import { stockLeft, withStockHold } from "@/lib/stock";
 import { createCheckout } from "@/lib/store-checkout";
 import { StripeError } from "@/lib/stripe-account";
-import { wasBeforeCheckout } from "@/lib/coupon-terms";
-import { NEXT_OFFER_COMMANDS, NEXT_OFFER_REQUEST_UNITS } from "@/lib/next-offer-rules";
+import { COUPON_TRY_COMMANDS, COUPON_TRY_REQUEST_UNITS, wasBeforeCheckout } from "@/lib/coupon-terms";
+import { storeIsLive } from "@/lib/store-live-cache";
+import { ERASING_KEY, erasingField, ownerKey, storeRef } from "@/lib/store";
 import { givePublicRequests, holdPublicRequests } from "@/lib/traffic";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -31,6 +32,8 @@ let missing: (id: string) => { status: number; code?: string; message: string };
 let refuseMaking = false;
 let refuseCustomer = false;
 let deleteAtOnce = false;
+/** What happens to the store while Stripe is asked for a coupon. */
+let meanwhile = () => {};
 const noSuch = (id: string) => ({ status: 400, code: "resource_missing", message: `No such coupon: '${id}'` });
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -49,6 +52,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return answer({ id: `cs_test_${"o".repeat(24)}`, url: "https://checkout.stripe.com/c/pay/test" });
   }
   if (path === "/coupons" && method === "POST") {
+    meanwhile();
     const id = body.get("id") ?? "";
     if (refuseMaking) return answer({ error: { type: "api_error", message: "synthetic refusal" } }, 500);
     if (live.has(id)) return answer({ error: { code: "resource_already_exists", message: "Coupon already exists." } }, 400);
@@ -194,28 +198,67 @@ async function main(): Promise<void> {
     let commands = 0;
     /** One try, and how many commands Redis is asked for at the most: each one sent, and every call in the text of each
      * script sent (lib/redis-memory.ts does not count those of the admission). An old hour taken off is two more, once. */
-    const billed = async () => {
+    const billed = async (attempt: () => Promise<string>) => {
       commands = 0;
       redis.pipeline = (async (all: (string | number)[][]) => {
         for (const command of all) commands += 1 + (command[0] === "EVAL" ? String(command[1]).split("redis.call(").length - 1 : 0);
         return real(all);
       }) as typeof redis.pipeline;
       try {
-        return await open(planner.product.id, { country: "MX" });
+        return await attempt();
       } finally {
         redis.pipeline = real;
       }
     };
+    const tries = () => open(planner.product.id, { country: "MX" });
     redis.run(["SET", fairNote, "1"]);
     const start = places();
-    is("a try that stops: its place goes back", [await billed(), sent.length, places()], ["refused", 0, start]);
+    is("a try that stops: its place goes back", [await billed(tries), sent.length, places()], ["refused", 0, start]);
     console.log(`        a try that stops: ${commands} commands`);
-    is("its commands are inside what those units pay for", commands > 0 && commands <= NEXT_OFFER_COMMANDS, true);
     const store = (await storeForEmail(OWNER))!;
+    await setProductExtras(OWNER, planner.product.id, { stock: 1 });
+    const limited = (await readProduct(store, planner.product.id))!;
+    const quiet = console.error;
+    console.error = () => {};
+    const holding = () => withStockHold(store, limited, () => createCheckout(store, limited, "https://marktmorgen.com", "", { country: "MX", digitalConsent: TEST_CONSENT })).then(() => "opened", () => "refused");
+    is("a limited product's: refused, its unit and its place back", [await billed(holding), await stockLeft(store, limited), places()], ["refused", 1, start]);
+    console.error = quiet;
+    console.log(`        the same for a limited product: ${commands} commands`);
+    is("its commands, with a limited product's unit, are inside what those units pay for", commands > 30 && commands <= COUPON_TRY_COMMANDS, true);
+    await setProductExtras(OWNER, planner.product.id, { stock: null });
+    const counted = () => redis.keys().filter((key) => key.startsWith("nl:traffic:r:"));
+    const before = counted();
+    for (const [what, erased, back] of [
+      ["being erased", ["HSET", ERASING_KEY, await erasingField(storeRef(store)), "1"], ["HDEL", ERASING_KEY, await erasingField(storeRef(store))]],
+      ["erased", ["DEL", `nl:store:id:${store.sid}`], ["SET", `nl:store:id:${store.sid}`, storeRef(store)]],
+      ["moved to another account", ["SET", `nl:store:id:${store.sid}`, "another@example.com"], ["SET", `nl:store:id:${store.sid}`, storeRef(store)]],
+    ]) {
+      for (const key of before) redis.run(["DEL", key]);
+      meanwhile = () => void redis.run(erased as string[]);
+      is(`the store ${what} while Stripe is asked: refused`, await tries(), "refused");
+      meanwhile = () => {};
+      redis.run(back as string[]);
+      is("and its count of requests does not come back", [before.length > 0, counted()], [true, []]);
+    }
+    const held = places();
+    await tries();
+    is("control: the store live, it is counted, and its place goes back", [counted().length, places()], [1, held]);
+    const legacy = { ...store, sid: "", extra: undefined } as never as typeof store;
+    const record = await ownerKey(storeRef(legacy));
+    const was = redis.run(["GET", record]);
+    const answers: unknown[] = [];
+    for (const kept of [JSON.stringify({ statsId: store.statsId }), JSON.stringify({ statsId: "another" }), "null", "not json", null]) {
+      redis.run(kept === null ? ["DEL", record] : ["SET", record, kept]);
+      answers.push(await storeIsLive(legacy));
+    }
+    redis.run(["SET", record, JSON.stringify({ statsId: null })]);
+    is("and never when nothing tells it from another", await storeIsLive({ ...legacy, statsId: null } as never), false);
+    redis.run(was === null ? ["DEL", record] : ["SET", record, String(was)]);
+    is("a store from before ids: live only while its owner's record is its own", answers, [true, false, false, false, false]);
     for (let size = 1 << 22; size >= 1; size /= 2) while (await holdPublicRequests(store, size, Date.now(), "buyer", { shared: true }));
     is("control: none is left", await holdPublicRequests(store, 1, Date.now(), "buyer", { shared: true }), false);
-    await givePublicRequests(store, NEXT_OFFER_REQUEST_UNITS, Date.now());
-    const stops = async () => [await open(planner.product.id, { country: "MX" }), sent.length, String(places()) === String(start)];
+    await givePublicRequests(store, COUPON_TRY_REQUEST_UNITS, Date.now());
+    const stops = async () => [await open(planner.product.id, { country: "MX" }), sent.length, String(places()) === String(held)];
     is("with one try's left, the place goes back", await stops(), ["refused", 0, true]);
     is("and that try took them all", await holdPublicRequests(store, 1, Date.now(), "buyer", { shared: true }), false);
     is("then it stays held", await stops(), ["refused", 0, false]);

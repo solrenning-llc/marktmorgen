@@ -265,7 +265,7 @@ export async function releaseLockStrict(held: Held): Promise<StrictLockReleaseRe
  * value and its seconds). Every change is read before any is made. 1 done; 0 the lock is not the walk's any more,
  * nothing done; -1 a change it does not make, nothing done.
  */
-const CLOSING_FENCED = `-- marktmorgen:closing-fenced:v1
+export const CLOSING_FENCED = `-- marktmorgen:closing-fenced:v1
 local i, plan = 2, {}
 while i <= #ARGV do
   local op, at, n = ARGV[i], tonumber(ARGV[i + 1]), tonumber(ARGV[i + 2])

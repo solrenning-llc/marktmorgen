@@ -1,11 +1,13 @@
 /**
  * A plan on a break whose store is being erased. The daily job read the store, and then started the plan again with no
- * look at the erasure: the creator was charged, the store refused the new plan, and nothing ended it (#5150). Now no
+ * look at the erasure: the creator was charged, the store refused the new plan, and nothing ended it until the daily sync found it (#5150). Now no
  * plan is started once the erasure began, and one that Stripe was already starting is ended and its payment returned.
  *
  * The real job, with a stand-in for Stripe and the in-memory Redis. Synthetic only.
  */
 import { runBreaks } from "@/lib/plan-pause";
+import { FINAL_INDEX } from "@/lib/closing-holds";
+import { UNDO_KEY, markShut } from "@/lib/closing-plan-guard";
 import { PLAN_PRICES } from "@/lib/plan";
 import { ERASING_KEY, claimHandle, erasingField, setSubscription, storeForEmail } from "@/lib/store";
 import { done, is, part } from "./check";
@@ -46,6 +48,7 @@ async function main(): Promise<void> {
   /** The day after the break, for a store whose plan stopped for it: what the job did. */
   const run = async (during: () => Promise<unknown>, until = now - 60) => {
     redis.run(["DEL", ERASING_KEY]);
+    redis.run(["DEL", UNDO_KEY]);
     await setSubscription(OWNER, { customerId: CUSTOMER, subscriptionId: OLD, active: true, tier: "creator", cycle: "month" });
     await setSubscription(OWNER, { active: false });
     await setPlanEndedAt(OWNER, (until - 30 * DAY) * 1000);
@@ -60,6 +63,13 @@ async function main(): Promise<void> {
 
   part("Control: a store that stays gets its plan back");
   is("started, kept and not refunded", await run(nothing), { started: true, ended: false, refunded: 0, restarted: 1, failed: 0, active: true, kept: false });
+
+  part("The store is in its closing day, with its erasure not begun");
+  {
+    redis.run(["ZADD", FINAL_INDEX, Date.now(), OWNER]);
+    is("no plan is started", await run(nothing), { started: false, ended: false, refunded: 0, restarted: 0, failed: 1, active: false, kept: true });
+    redis.run(["ZREM", FINAL_INDEX, OWNER]);
+  }
 
   part("The erasure began before Stripe is asked");
   {
@@ -87,13 +97,32 @@ async function main(): Promise<void> {
   is("the plan is ended and its payment returned", await run(erasing), { started: true, ended: true, refunded: PRICE, restarted: 0, failed: 1, active: false, kept: true });
 
   part("The store's write fails");
-  const failing = (alsoErasing: boolean) => async () => {
+  const failing = (alsoErasing: boolean, times = 1) => async () => {
     if (alsoErasing) await erasing();
-    let failed = false;
-    redis.pipeline = (async (list: (string | number)[][]) => { if (!failed && list.length === 1 && list[0][0] === "GET" && String(list[0][1]).startsWith("nl:store:owner:")) { failed = true; throw new Error("synthetic"); } return real(list); }) as typeof redis.pipeline;
+    let failed = 0;
+    redis.pipeline = (async (list: (string | number)[][]) => { if (failed < times && list.length === 1 && list[0][0] === "GET" && String(list[0][1]).startsWith("nl:store:owner:")) { failed += 1; throw new Error("synthetic"); } return real(list); }) as typeof redis.pipeline;
   };
   is("in a store being erased: the plan is ended and its payment returned", await run(failing(true)), { started: true, ended: true, refunded: PRICE, restarted: 0, failed: 1, active: false, kept: true });
+  is("and the store does not read again either: the same", await run(failing(true, 2)), { started: true, ended: true, refunded: PRICE, restarted: 0, failed: 1, active: false, kept: true });
   is("in a store that stays: the plan goes on, and the break is kept for the next run", await run(failing(false)), { started: true, ended: false, refunded: 0, restarted: 0, failed: 1, active: false, kept: true });
+
+  part("The plan could not be put in the line of those to return");
+  const errors: string[] = [];
+  const say = console.error;
+  console.error = (...words: unknown[]) => { errors.push(String(words[0])); };
+  const unlined = await run(async () => {
+    await erasing();
+    redis.pipeline = (async (list: (string | number)[][]) => (list[0]?.[0] === "HSETNX" ? [null] : real(list))) as typeof redis.pipeline;
+  });
+  console.error = say;
+  is("it goes on for now, and the log says so", [unlined.ended, unlined.refunded, errors.filter((one) => one.includes("is not settled")).length], [false, 0, 1]);
+
+  part("The erasure ends while Stripe starts the plan");
+  const gone = await run(async () => {
+    await markShut((await storeForEmail(OWNER))!, Date.now());
+    for (const key of redis.keys().filter((one) => one.startsWith("nl:store:owner:"))) redis.run(["DEL", key]);
+  });
+  is("the plan is ended and its payment returned", [gone.started, gone.ended, gone.refunded, gone.active], [true, true, PRICE, undefined]);
   done();
 }
 

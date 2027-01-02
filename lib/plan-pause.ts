@@ -756,8 +756,13 @@ export async function runBreaks(nowSeconds = Math.floor(Date.now() / 1000)): Pro
       // When the store's erasure began while Stripe answered, the plan just started is ended and its payment returned.
       if (!saved) {
         counts.failed += 1;
-        await refusePlanIfClosing({ store, handle: store.handle, subscriptionId: started.subscriptionId, customerId: record.customer })
-          .catch((error) => console.error("returning a plan started for a store being erased failed", started.subscriptionId, error));
+        try {
+          // The erasure may have ended by now too: with no store left, its address says so.
+          const undone = await refusePlanIfClosing({ store: await storeForEmail(ref).catch(() => store), handle: store.handle, subscriptionId: started.subscriptionId, customerId: record.customer });
+          if (undone === "returning") console.error("a plan started for a store being erased is not settled", started.subscriptionId);
+        } catch (error) {
+          console.error("returning a plan started for a store being erased failed", started.subscriptionId, error);
+        }
         continue;
       }
       if (!(await forgetObserved(ref, stored.raw))) { counts.failed += 1; continue; }

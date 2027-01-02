@@ -18,7 +18,7 @@ import { LANGUAGES, type LanguageCode } from "@/lib/store-language";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, setPayPalSeller, setProductBundle, setProductLink, setSubscription, storeForEmail } from "@/lib/store";
 import { channelCookieName, nextChannelCookie } from "@/lib/visit-channel";
 import { productIds } from "@/lib/catalog";
-import { PAYPAL_CAPTURE_WATCH } from "./plan-cost-registry";
+import { COMMAND, ORDER_COMPUTE, PAYPAL_CAPTURE_WATCH } from "./plan-cost-registry";
 import { FAMILIES } from "./store-data-registry";
 import { paidPeriod } from "./billing-period-fixture";
 import { done, is, part } from "./check";
@@ -180,6 +180,21 @@ async function main(): Promise<void> {
   is("the other took the payment", other, { said: "thanks", asked: 1, given: [a, b] });
   await hold([a, b]);
   order = await press(pack);
+  await hold([a, c]);
+  let unmarked = 0;
+  const unmarkFails = redis.pipeline;
+  is("the same, and the mark does not go: paid all the same", await meanwhile(order, ["SET", `nl:ppsell:o:${order}`], async () => {
+    await hold([a, b]);
+    other = await back(order);
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[0] === "SET" && String(commands[0][1]) === `nl:ppsell:o:${order}` && (unmarked += 1) > 0) throw new TypeError("fetch failed");
+      return plain(commands);
+    }) as typeof redis.pipeline;
+  }), { said: "thanks", asked: 1, given: [a, b] });
+  redis.pipeline = unmarkFails;
+  is("control: it was tried once", unmarked, 1);
+  await hold([a, b]);
+  order = await press(pack);
   is("this one read the bundle as it was offered, and takes the payment while the other finds the change", await meanwhile(order, ["ZADD", "nl:ppsell:pending:"], async () => {
     await hold([a, c]);
     other = await back(order);
@@ -279,6 +294,7 @@ async function main(): Promise<void> {
 
   part("The notice, and the record's weight");
   is("the notice is there in every language", (Object.keys(LANGUAGES) as LanguageCode[]).every((lang) => Boolean(wordsIn(lang).notices["paypal-changed"]?.title)), true);
+  is("and each speaks of the buyer's PayPal account", (Object.keys(LANGUAGES) as LanguageCode[]).filter((lang) => (wordsIn(lang).notices["paypal-changed"]?.body ?? "").split("PayPal").length !== 3), []);
   is("and it does not say that nothing was charged, which one return cannot know", wordsIn("en").notices["paypal-changed"]?.body.includes("Nothing was charged"), false);
   const key = `nl:ppsell:o:${await press(pack)}`;
   const bytes = ORDER_KEY_BYTES + Buffer.byteLength(key) + Buffer.byteLength(await record(key.slice("nl:ppsell:o:".length)));
@@ -309,6 +325,9 @@ async function main(): Promise<void> {
     // Read again by the hand-over, which has rules of its own for what does not read.
     is(`its record answers ${JSON.stringify(wrong)}: PayPal is asked, as before`, (await back(order, far)).asked, 1);
   }
+  order = await press(far);
+  wrong = null;
+  is("its record is gone, deleted: PayPal is not asked", await back(order, far), refused);
   wrong = undefined;
   order = await press(far);
   sent = [];
@@ -323,10 +342,27 @@ async function main(): Promise<void> {
     return plain(commands);
   }) as typeof redis.pipeline;
   sent = [];
+  const first = order;
   is("it changed", await back(order, far), refused);
   redis.pipeline = plain;
   const ofOrder = () => sent.filter((one) => one === "the bundle" || one.includes(" nl:ppsell:"));
   is("the order's commands: whether it is paid, its record and count, the try counted, the bundle, where it stands, the mark, and where it stands", ofOrder(), ["GET nl:ppsell:paid", "GET nl:ppsell:o", "GET nl:ppsell:try", "INCR nl:ppsell:try", "EXPIREAT nl:ppsell:try", "the bundle", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid", "SET nl:ppsell:o", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid"]);
+  await sell([a, b]);
+  order = await press(far);
+  await sell([a, c]);
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    sent.push(...commands.map((command) => (away(command) ? "the bundle" : `${command[0]} ${String(command[1]).split(":").slice(0, 3).join(":")}`)));
+    return commands[0]?.[0] === "SET" && String(commands[0][2]).includes('"x":1') ? [null] : plain(commands);
+  }) as typeof redis.pipeline;
+  const beyond: number[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    sent = [];
+    await back(order, far);
+    beyond.push(ofOrder().length - 3);
+  }
+  is("the mark never confirmed: what each of its three tries sends besides those reads, which the registry prices with one more for a mark that goes", beyond, Array(3).fill(PAYPAL_CAPTURE_WATCH.refusedCommandsPerTryAtMost - 1));
+  is("the three together inside a fifth of the order's own work", PAYPAL_CAPTURE_WATCH.capturesAskedPerOrderAtMost * PAYPAL_CAPTURE_WATCH.refusedCommandsPerTryAtMost * COMMAND < ORDER_COMPUTE / 5, true);
+  order = first;
   const each: number[] = [];
   redis.pipeline = (async (commands: (string | number)[][]) => {
     sent.push(...commands.map((command) => (away(command) ? "the bundle" : `${command[0]} ${String(command[1]).split(":").slice(0, 3).join(":")}`)));

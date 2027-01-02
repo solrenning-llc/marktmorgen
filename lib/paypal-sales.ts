@@ -1149,7 +1149,9 @@ async function standing(order: string, opened: Opened): Promise<CaptureResult> {
 /**
  * Whether the product's bundle was given other products since this order was opened, or became one: the hand-over gives
  * what it holds by then (lib/paypal-delivery.ts), so the buyer would pay for one thing and get another (#4351, #6349).
- * At most one command. An order from before the print, and a product that does not read now, are taken as before.
+ * At most one command. An order from before the print, and a product whose record does not read now, are taken as
+ * before. A record that is not there any more (the product was deleted) is of no bundle: the order of a bundle is
+ * refused, for nothing of it would be handed over, and that of an ordinary product is taken as before.
  */
 async function bundleChanged(store: Store, opened: Opened): Promise<boolean> {
   if (typeof opened.b !== "string") return false;
@@ -1180,7 +1182,7 @@ async function refuseChanged(order: string, opened: Opened): Promise<CaptureResu
     const marked = await note({ ...opened, x: 1 });
     const now = await standing(order, opened);
     if (open(now)) return { ok: false, reason: marked ? "changed" : "unknown" };
-    await note(opened);
+    await note(opened).catch((error) => console.error("a PayPal order that was paid, or waits on PayPal, keeps the mark that its bundle changed", order, error));
     return now;
   } catch (error) {
     console.error("a PayPal order whose bundle changed could not be marked", order, error);

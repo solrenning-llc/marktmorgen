@@ -111,6 +111,7 @@ Unit 2b fixed 1, 2 and 5, unit 2c fixed 3 and 6, units 2d and 2e fixed 4 and 2f 
 | `lib/segments.ts` | TOTALS | 79: the buyer ledger skips every sale not in the store's currency | partly: other-currency sales count as purchases (order, date, channel), their money is left out (fixed in unit 2c) |
 | `lib/stats.ts` | TOTALS | 1396–1460: sales, the rest in "elsewhere"; 1489–1535 refunds and disputes in another currency dropped | partly: refunds and disputes are not counted apart |
 | `lib/store-alerts.ts` | TOTALS | 205/209: daily alerts against the goal in the store's currency | partly |
+| `lib/store-readings.ts` | TOTALS | 342: a kept copy of the sales' numbers is shown only in the currency it was counted in (#4707) | yes |
 | `lib/tax-threshold.ts` | TOTALS | 119: the text scan also matches `s.currency` inside `totals.currency`; this is the supplied tax ledger's currency, not the store setting | yes: the ledger is totalled in its own currency, the threshold requires its rule currency, and incomplete or mismatched evidence stays unknown; no conversion or sales approval |
 | `app/studio/people/page.tsx` | PAST-SALE | 200: a buyer's sale in the sale's own currency | yes |
 | `lib/ad-context.ts` | SETTING | 49: an ad's price is checked against the product's price in the store's currency (632 [AA2] (m)) | no |

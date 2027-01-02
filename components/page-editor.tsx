@@ -444,7 +444,7 @@ export function PageEditor({
     if (open) box.querySelector(`[data-block="${CSS.escape(open)}"]`)?.classList.add("sp-editing");
   });
   useEffect(() => {
-    const wideScreen = window.matchMedia("(min-width: 1280px)");
+    const wideScreen = window.matchMedia("(min-width: 1520px)");
     const read = () => setSideBySide(wideScreen.matches);
     const first = window.setTimeout(read, 0);
     wideScreen.addEventListener("change", read);
@@ -2253,10 +2253,10 @@ export function PageEditor({
         // On a wide screen the page is drawn beside the blocks as they are edited, in one column it shares with
         // the side menu of blocks to add, switched at its top (375 [TB1]; two columns of their own left the
         // blocks 182 pixels at 1280, lib/side-panel.ts); on a narrow screen the gallery opens where a place is pressed.
-        // The two columns come from the style sheet at the same width the script reads (min-width: 1280px), so the
+        // The two columns come from the style sheet at the same width the script reads (1520px: 1280 and the menu), so the
         // first paint already has the narrow column of blocks; drawn by the script alone, the column went from 856
         // to 426 pixels once it ran, and what was under it moved (a layout shift of 0.0895 on a slow network).
-        <div className="min-[1280px]:grid min-[1280px]:grid-cols-[minmax(0,1fr)_25.5rem] min-[1280px]:items-start min-[1280px]:gap-5">
+        <div className="min-[1520px]:grid min-[1520px]:grid-cols-[minmax(0,1fr)_25.5rem] min-[1520px]:items-start min-[1520px]:gap-5">
         <div className="min-w-0">
           {drafts.length === 0 ? (
             <div className="mt-6 rounded-2xl bg-paper p-5 ring-1 ring-line sm:p-6">
@@ -2688,7 +2688,7 @@ export function PageEditor({
           </div>
 
           {/* On a wide screen the saved sections lead the side menu instead. */}
-          {sideBySide ? null : <div className="min-[1280px]:hidden">{savedSections}</div>}
+          {sideBySide ? null : <div className="min-[1520px]:hidden">{savedSections}</div>}
 
           <div className="mt-6 rounded-2xl bg-paper p-4 ring-1 ring-line sm:p-5">
             <p className="field-label">Page style</p>

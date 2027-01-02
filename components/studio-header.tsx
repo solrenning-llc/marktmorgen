@@ -4,11 +4,14 @@ import { Icon } from "@/components/icons";
 import type { Store } from "@/lib/store";
 import { MAX_STORES_PER_ACCOUNT } from "@/lib/store";
 import { type Role, ROLE_NAMES, can } from "@/lib/team-roles";
+import { StudioMenu } from "@/components/studio-menu";
 import { StudioSearch } from "@/components/studio-search";
 import { ScreenHelp } from "@/components/screen-help";
 import { StudioBell } from "@/components/studio-bell";
 import type { BellFacts } from "@/lib/bell-rules";
 import { type DrawnStore, offeredActions } from "@/lib/studio-actions-offered";
+import { menuFor } from "@/lib/studio-menu";
+import { studioPath } from "@/lib/studio-route";
 
 type Entry = { store: Pick<Store, "sid" | "name" | "handle">; role: Role };
 
@@ -45,10 +48,11 @@ export function StudioHeader({
   const room = owned > 0 && owned < MAX_STORES_PER_ACCOUNT;
   return (
     <>
+    <StudioMenu links={menuFor((permission) => can(role, permission), (segment) => studioPath(current, "", segment))} />
     <header className="sticky top-0 z-40 border-b border-line bg-white/90 backdrop-blur-xl">
       <div className="container-page flex h-16 items-center justify-between gap-2 sm:gap-3">
         {/* A 44 x 44 target (2.5.5 AAA): the full logo was 40 px tall, the mark alone on a phone 32 x 32 (tests/studio-header-targets.test.ts). */}
-        <Link href="/" className="inline-flex min-h-11 min-w-11 shrink-0 items-center rounded-[10px]" aria-label="Marktmorgen, home">
+        <Link href="/" className="inline-flex min-h-11 min-w-11 shrink-0 items-center rounded-[10px] md:hidden" aria-label="Marktmorgen, home">
           <span className="hidden sm:inline">
             <Logo />
           </span>
@@ -56,8 +60,8 @@ export function StudioHeader({
             <LogoMark />
           </span>
         </Link>
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <details className="group relative min-w-0 [&:not([open])>div]:hidden">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3 md:flex-1">
+          <details className="group relative min-w-0 md:mr-auto [&:not([open])>div]:hidden">
             <summary
               className="flex min-h-11 min-w-0 cursor-pointer list-none items-center gap-1 rounded-full bg-paper px-2 py-1.5 sm:gap-2 sm:px-3 ring-1 ring-line transition hover:ring-violet-brand/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-brand motion-reduce:transition-none [&::-webkit-details-marker]:hidden"
               aria-label={`Store: ${current.name}. Switch store`}
@@ -80,7 +84,7 @@ export function StudioHeader({
                 className="hidden shrink-0 text-ink-mute transition-transform sm:block group-open:rotate-180 motion-reduce:transition-none"
               />
             </summary>
-            <div className="fixed inset-x-4 top-[4.25rem] z-50 w-[calc(100vw-2rem)] rounded-2xl bg-white p-2 shadow-lg ring-1 ring-line sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80">
+            <div className="fixed inset-x-4 top-[4.25rem] z-50 w-[calc(100vw-2rem)] rounded-2xl bg-white p-2 shadow-lg ring-1 ring-line sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80 md:left-0 md:right-auto">
               <p className="px-3 pb-1 pt-2 text-xs font-bold uppercase tracking-[0.08em] text-ink-mute">Your stores</p>
               <ul>
                 {stores.map((entry) => {

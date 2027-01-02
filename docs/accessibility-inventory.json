@@ -1836,6 +1836,7 @@
     "components/studio-focus-clear.tsx",
     "components/studio-header.tsx",
     "components/studio-help.tsx",
+    "components/studio-menu.tsx",
     "components/studio-screens.tsx",
     "components/studio-search.tsx",
     "components/studio-start.tsx",

@@ -1,0 +1,197 @@
+/* The studio's menu (components/studio-menu.tsx, 795 [WB1]). The page makes room for it by the body's padding, so
+   nothing of the page is ever under it. Targets are 44 by 44 px or more (WCAG 2.5.5). */
+[data-studio-menu] {
+  --sm-text: #33447f; /* 8.6:1 on --sm-ground, 7.6:1 on --sm-tint */
+  --sm-strong: #12225c;
+  --sm-ground: #f5f8ff;
+  --sm-tint: #e2eaff;
+  --sm-line: #d5e0f6;
+  position: fixed;
+  z-index: 41;
+  background: var(--sm-ground);
+  color: var(--sm-text);
+}
+[data-studio-menu] ul {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sm-link {
+  display: flex;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  border-radius: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms, color 150ms;
+}
+.sm-link:hover {
+  background: var(--sm-tint);
+  color: var(--sm-strong);
+}
+.sm-link[aria-current] {
+  background: #ffc955;
+  color: var(--sm-strong);
+  font-weight: 700;
+}
+.sm-link:focus-visible,
+.sm-brand:focus-visible {
+  outline: 3px solid var(--sm-strong);
+  outline-offset: 2px;
+}
+.sm-more summary {
+  list-style: none;
+}
+.sm-more summary::-webkit-details-marker {
+  display: none;
+}
+
+/* A computer and a tablet: the column. */
+@media (min-width: 48rem) {
+  [data-studio-menu] {
+    inset: 0 auto 0 0;
+    width: 6.5rem;
+    overflow-y: auto;
+    padding: 0.625rem 0.5rem;
+    border-right: 1px solid var(--sm-line);
+  }
+  body:has([data-studio-menu]) {
+    padding-left: 6.5rem;
+  }
+  [data-studio-menu] ul {
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .sm-brand {
+    display: flex;
+    min-height: 44px;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 0.75rem;
+    border-radius: 12px;
+  }
+  .sm-full,
+  .sm-more {
+    display: none;
+  }
+  .sm-link {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.25rem;
+    padding: 0.5rem 0.25rem;
+    font-size: 0.875rem;
+    line-height: 1.25;
+  }
+}
+@media (min-width: 80rem) {
+  [data-studio-menu] {
+    width: 15rem;
+    padding: 0.625rem 0.875rem;
+  }
+  body:has([data-studio-menu]) {
+    padding-left: 15rem;
+  }
+  .sm-full {
+    display: block;
+  }
+  .sm-mark {
+    display: none;
+  }
+  .sm-brand {
+    justify-content: flex-start;
+    padding: 0 0.625rem;
+  }
+  .sm-link {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 0.875rem;
+    padding: 0.625rem 0.875rem;
+    font-size: 1rem;
+  }
+}
+
+/* A phone: the bar at the bottom. */
+@media (max-width: 47.999rem) {
+  [data-studio-menu] {
+    inset: auto 0 0;
+    padding: 0.375rem max(0.25rem, env(safe-area-inset-right)) max(0.375rem, env(safe-area-inset-bottom)) max(0.25rem, env(safe-area-inset-left));
+    border-top: 1px solid var(--sm-line);
+  }
+  body:has([data-studio-menu]) {
+    padding-bottom: calc(4.25rem + env(safe-area-inset-bottom));
+  }
+  html:has([data-studio-menu]) {
+    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+  }
+  body:has([data-studio-menu]) .nb-toast-region:not([data-place^="top"]) {
+    bottom: calc(5rem + env(safe-area-inset-bottom));
+  }
+  [data-studio-menu] > ul > li {
+    flex: 1 1 auto;
+  }
+  .sm-brand,
+  .sm-rest {
+    display: none;
+  }
+  .sm-link {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.125rem;
+    padding: 0.25rem;
+    font-size: 0.75rem;
+    line-height: 1.25;
+  }
+  .sm-more ul {
+    position: absolute;
+    right: 0.5rem;
+    bottom: calc(100% + 0.5rem);
+    width: min(16rem, calc(100vw - 1rem));
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.5rem;
+    border: 1px solid var(--sm-line);
+    border-radius: 20px;
+    background: var(--sm-ground);
+    box-shadow: 0 18px 40px -16px rgb(18 34 92 / 0.45);
+  }
+  .sm-more ul .sm-link {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 0.875rem;
+    padding: 0.5rem 0.875rem;
+    font-size: 1rem;
+  }
+}
+/* A phone on its side, or 400% zoom: the window is too low to give a strip away, so the menu scrolls with the page. */
+@media (max-width: 47.999rem) and (max-height: 30rem) {
+  [data-studio-menu] {
+    position: relative;
+  }
+  body:has([data-studio-menu]) {
+    padding-bottom: 0;
+  }
+  .sm-more ul {
+    top: calc(100% + 0.5rem);
+    bottom: auto;
+  }
+}
+@media (forced-colors: active) {
+  .sm-link[aria-current] {
+    border: 2px solid Highlight;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sm-link {
+    transition: none;
+  }
+}
+@media print {
+  body:has([data-studio-menu]) {
+    padding: 0;
+  }
+  [data-studio-menu] {
+    display: none;
+  }
+}

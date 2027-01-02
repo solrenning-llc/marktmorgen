@@ -137,7 +137,8 @@ async function main(): Promise<void> {
   await joinList(store, eve);
   await wrote(eve);
   fails = inboxDelete;
-  is("the team's deletion is not finished", [(await erasePerson(store, eve, { kind: "team", who: owner, role: "owner" })).ok, await found(eve)], [false, [false, true]]);
+  const team = await erasePerson(store, eve, { kind: "team", who: owner, role: "owner" });
+  is("the team's deletion is not finished, by the inbox alone", ["failed" in team && team.failed, await found(eve)], [["lib/inbox.ts"], [false, true]]);
   fails = null;
   const theirs = await ask(eve, HANDLE);
   is("their own link finishes it", [Boolean(theirs), (await confirmErasure(theirs)).state, await inbox(eve)], [true, "done", 0]);

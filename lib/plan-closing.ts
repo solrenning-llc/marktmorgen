@@ -1577,8 +1577,7 @@ async function closingSteps(store: Store, key: string, state: State, endedAt: nu
         const read = await readPeriods();
         if (!read) return unread;
         const periods = [...read];
-        // One whose refund is still on its way at Stripe, for a part, is told of the rest as "over" is (closing-refunds.ts).
-        const left = periods.filter(([, row]) => (row.r === r || (r === "over" && row.r === "pending")) && row.f === 1 && !row.m);
+        const left = periods.filter(([, row]) => row.r === r && row.f === 1 && !row.m);
         if (!left.length) continue;
         // An address already sent its follow-up (another subscription's letter) takes a credit for this one.
         const told = await tellRefundShort(store, left.map(([, row]) => ({ email: row.e, amount: unusedOfRow(row, next.day ?? day), cur: row.cur })), endedAt, why, 0, { followed: followedUp(periods.map(([, row]) => row)) });

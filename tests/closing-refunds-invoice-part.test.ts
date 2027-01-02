@@ -28,7 +28,6 @@ let made: Refund[] = [];
 let posts: [string, number][] = [];
 /** What Stripe says of a refund just asked for. */
 let answers = "succeeded";
-let lost = false;
 const refunded = (pi: string) => made.filter((r) => r.pi === pi && r.status !== "failed").reduce((sum, r) => sum + r.amount, 0);
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -58,7 +57,6 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     posts.push([pi, amount]);
     if (amount > charges.get(pi)!.amount - refunded(pi)) return Response.json({ error: { type: "invalid_request_error", code: "charge_exceeds_refundable", message: "too much" } }, { status: 400 });
     made.push({ pi, amount, inv: String(body.get("metadata[closing_refund]")), status: answers });
-    if (lost) throw new TypeError("synthetic: the answer is lost");
     return Response.json({ id: `re_closeshare${made.length}`, object: "refund", amount, currency: "usd", payment_intent: pi, status: answers, metadata: { closing_refund: body.get("metadata[closing_refund]") } });
   }
   if (path === "/refunds") {
@@ -71,7 +69,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 let shops = 0;
 /** One closing store with one member, owed half of `tot`, and what its refunds came to. */
-async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; final?: boolean; row?: Record<string, unknown> }) {
+async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; final?: boolean; calls?: number }) {
   redis.clear();
   charges = new Map(setup.charges);
   made = setup.made ?? [];
@@ -83,8 +81,8 @@ async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; to
   const shop = { ...(await storeForEmail(email))!, stripeAccountId: "acct_closeshare1" } as Store;
   const folder = await storeFolder(email);
   await redis.pipeline([
-    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com", ...setup.row })],
-    ["HSET", workKey(folder), "calls", 60, "rcalls", 60],
+    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
+    ["HSET", workKey(folder), "calls", setup.calls ?? 60, "rcalls", setup.calls ?? 60],
   ]);
   const out = await giveBackUnused(shop, DAY, { final: setup.final === true });
   if (typeof out === "string") throw new Error(out);
@@ -145,18 +143,24 @@ async function main() {
   is("on the closing day the member is told of the $40", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], [[[A, 1000]], "over", 4000, [4000]]);
 
   answers = "pending";
-  for (const [what, charge] of [["a payment that another invoice shares", SPLIT[0]], ["as on main, one that is all this invoice's", [A, { amount: 1000, share: 1000 }]]] as [string, [string, Charge]][]) {
-    run = await closing({ charges: [charge, held[1]], final: true });
-    is(`${what}: what is on its way is settled as waiting, and the $40 is kept to be told`, [posts, run.saved.r, run.saved.back, run.out.pending, run.saved.want, run.saved.f, run.out.unmade.map((u) => u.amount)], [[[A, 1000]], "pending", 1000, 1, 4000, 1, [4000]]);
-    run = await closing({ charges: [charge, held[1]] });
-    is("before the closing day nobody is told yet", [run.saved.r, run.saved.want ?? null, run.saved.f ?? null, run.out.unmade], ["pending", null, null, []]);
+  for (const [what, charge] of [["a payment that another invoice shares", SPLIT[0]], ["one that is all this invoice's", [A, { amount: 1000, share: 1000 }]]] as [string, [string, Charge]][]) {
+    for (const final of [false, true]) {
+      run = await closing({ charges: [charge, held[1]], final });
+      is(`${what}: while its $10 is on its way the member is not settled, and nobody is told yet`, [posts, run.saved.r ?? null, run.out.failed, run.out.pending, run.out.unmade], [[[A, 1000]], null, 1, 0, []]);
+      run = await closing({ charges: [charge, held[1]], final, made: [refund(A, 1000, INVOICE, "pending")] });
+      is("nor is it on the next day, and nothing more is sent", [posts, run.saved.r ?? null, run.out.failed, run.out.unmade], [[], null, 1, []]);
+    }
   }
-  run = await closing({ charges: SPLIT, final: true, made: [refund(A, 1000, INVOICE, "pending")], row: { r: "pending", back: 1000, want: 4000, f: 1 } });
-  is("tried again before the letter went, and B gives the $40 by then: no rest is left to be told", [posts, run.saved.r, run.saved.back, run.saved.want ?? null, run.saved.f ?? null, run.out.unmade], [[[B, 4000]], "pending", 5000, null, null, []]);
-  lost = true;
-  run = await closing({ charges: SPLIT, final: true, made: [refund(A, 1000, INVOICE, "pending")], row: { r: "pending", back: 1000, want: 4000, f: 1 } });
-  lost = false;
-  is("the same, and Stripe's answer is lost: not told either, and tried again", [posts, run.saved.r, run.saved.want ?? null, run.saved.f ?? null, run.out.failed], [[[B, 4000]], "pending", null, null, 1]);
+  run = await closing({ charges: held, final: true, calls: 9, made: [refund(A, 1000, INVOICE, "pending")] });
+  is("it is not waited for without end: with the closing's calls used up, the member is told, as on main", [posts, run.saved.r, run.saved.f, run.out.unmade.length], [[], "over", 1, 1]);
+  answers = "succeeded";
+  run = await closing({ charges: held, final: true, made: [refund(A, 1000, INVOICE)] });
+  is("once it is there, the member is told of the $40", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], [[], "over", 4000, [4000]]);
+  run = await closing({ charges: held, final: true, made: [refund(A, 1000, INVOICE, "failed")] });
+  is("had it failed, it is asked for again", [posts, run.saved.r, run.saved.want], [[[A, 1000]], "over", 4000]);
+  run = await closing({ charges: SPLIT, final: true, made: [refund(A, 1000, INVOICE, "pending")] });
+  is("and if B can give by then, it gives the $40, and nobody is told", [posts, run.saved.r, run.saved.back, run.out.unmade], [[[B, 4000]], "pending", 5000, []]);
+  answers = "pending";
   run = await closing({ charges: SPLIT });
   is("all of it on its way is settled as waiting, as before", [posts, run.saved.r, run.saved.back], [[[A, 1000], [B, 4000]], "pending", 5000]);
   answers = "succeeded";

@@ -436,7 +436,7 @@ export async function giveBackUnused(
       intents: string[],
       whole: boolean,
       shares: Map<string, number | null>,
-      ops: { settle: (r: PaidPeriod["r"], amount?: number, rest?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
+      ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
     ) => {
       type Read = { intent: string; charge: Record<string, unknown>; refunded: number; away: number; room: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
       const readAll = async (): Promise<Read[]> => {
@@ -534,8 +534,9 @@ export async function giveBackUnused(
       // Even a full payment list can leave an unpaid part: a partial dispute does not make the rest of its charge
       // refundable, and the other charges may not cover what is left. Keep trying before closing, then report only
       // the unpaid remainder through the existing notice for refunds that could not be made automatically.
-      if (left > 0 && !pending) {
-        if (ops.final) {
+      // Not while a part is still on its way (#6415): the closing waits for it, since one that fails is owed too.
+      if (left > 0) {
+        if (ops.final && !pending) {
           await ops.settle("over", left);
           out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
         } else {
@@ -552,9 +553,7 @@ export async function giveBackUnused(
         await ops.settle("none");
         out.none += 1;
       } else if (pending) {
-        // On the closing day, what no charge can give is told (#6415), and what is on its way is still looked at.
-        await ops.settle("pending", given, left);
-        if (left > 0 && ops.final) out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
+        await ops.settle("pending", given);
         out.pending += 1;
       } else {
         await ops.settle("done", given);
@@ -568,14 +567,8 @@ export async function giveBackUnused(
         out.left += 1;
         continue;
       }
-      // The rest that an earlier pass could not give, not told yet (`want`, `f`), is worked out again. Taken off before
-      // anything is asked, so one given now, its answer lost or not, is never told as not made.
-      if (row.paid.r === "pending" && row.paid.f) {
-        row.paid = { ...row.paid, want: undefined, f: undefined };
-        await savePaidPeriod(store, row.sub, row.paid);
-      }
-      const settle = async (r: PaidPeriod["r"], amount?: number, rest = 0) =>
-        savePaidPeriod(store, row.sub, { ...row.paid, r, ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}), ...(rest > 0 && options.final ? { want: rest, f: 1 as const } : {}) });
+      const settle = async (r: PaidPeriod["r"], amount?: number) =>
+        savePaidPeriod(store, row.sub, { ...row.paid, r, ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}) });
       const short = async (give: number) => {
         await settle("short", give);
         out.short.push({ sub: row.sub, amount: give, cur: row.paid.cur, email: row.paid.e });

@@ -1797,12 +1797,13 @@ export const NUMBERS_SUMMARY_RETRY_COMMANDS = NUMBERS_SUMMARY_RETRY.triesPerPeri
  * return already sends (the paid record's GET, then one MGET of the order's record and its count), under the
  * route's own limit per connection and store ("paypal-return", line orders). What the record and the count keep for
  * those thirty days is in tests/store-data-registry.ts (nl:ppsell:o:, nl:ppsell:try:).
- * Each return that finds the count under the bound also reads the product's record, for what its bundle holds
- * (bundleReadsPerReturnAtMost; none when the store's own record has it; #4351), before its try is counted: one that
- * finds the bundle changed, or does not read it, then reads where the order stands, two commands, and writes nothing. A cost per return too,
- * under the same limit, and no more commands than before it: the MGET was two GETs (tests/paypal-bundle-changed.test.ts).
+ * A try that is counted and admitted also reads the product's record, for what its bundle holds
+ * (bundleReadsPerTryAtMost; none when the store's own record has it; #4351), so at most three times an order, in the
+ * order's own work: one that finds the bundle changed, or does not read it, then reads where the order stands, two
+ * commands, in place of the two that put it in pending. Each other return sends one command less than before: the MGET
+ * was two GETs (tests/paypal-bundle-changed.test.ts).
  */
-export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCaptureAsked: 2, commandsPerCaptureAsked: 4, capturesAskedPerOrderAtMost: 3, commandsPerRefusedReturnAtMost: 2, bundleReadsPerReturnAtMost: 1 } as const;
+export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCaptureAsked: 2, commandsPerCaptureAsked: 4, capturesAskedPerOrderAtMost: 3, commandsPerRefusedReturnAtMost: 2, bundleReadsPerTryAtMost: 1 } as const;
 /**
  * The daily plans job (lib/plans.ts, settlePlans, from app/api/cron/plans/route.ts), per run, at the most:
  * - readCommandsPerRun: one pipeline reads both lines (SRANDMEMBER of the new plans, ZRANGEBYSCORE ... LIMIT of

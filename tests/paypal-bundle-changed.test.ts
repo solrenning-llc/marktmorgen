@@ -136,7 +136,8 @@ async function main(): Promise<void> {
     await hold(items === null ? null : [...items]);
     is(what, await back(order), refused);
     is(`${what}: nothing is left waiting on PayPal`, await waiting(), 0);
-    is(`${what}: four more returns`, [await back(order), await back(order), await back(order), await back(order)], [refused, refused, refused, refused]);
+    const over = { ...refused, said: "paypal-error" };
+    is(`${what}: four more returns, two of them within the order's three tries`, [await back(order), await back(order), await back(order), await back(order)], [refused, refused, over, over]);
   }
   await hold([a, b, c]);
   order = await press(pack);
@@ -261,12 +262,14 @@ async function main(): Promise<void> {
     sent.push(...commands.map((command) => (away(command) ? "the bundle" : String(command[1]).split(":").slice(0, 3).join(":"))));
     return replies.map((reply, i) => (wrong !== undefined && away(commands[i]) ? wrong : reply));
   }) as typeof redis.pipeline;
-  for (wrong of [7, "", "{}"]) is(`its record answers ${JSON.stringify(wrong)}`, await back(order, far), { said: "paypal-error", asked: 0, given: "nothing" });
-  is("none of the three counted as a try", sent.filter((key) => key === "nl:ppsell:try").length, 0);
+  for (wrong of [7, "", "{}"]) {
+    order = await press(far);
+    is(`its record answers ${JSON.stringify(wrong)}`, await back(order, far), { said: "paypal-error", asked: 0, given: "nothing" });
+  }
   wrong = undefined;
   sent = [];
   is("the next, which reads: paid", await back(order, far), { said: "thanks", asked: 1, given: [a, b] });
-  is("the bundle read once before its try was counted", sent.slice(0, sent.indexOf("nl:ppsell:try")).filter((key) => key === "the bundle").length, PAYPAL_CAPTURE_WATCH.bundleReadsPerReturnAtMost);
+  is("the bundle read once between counting the try and putting the order in pending", sent.slice(sent.indexOf("nl:ppsell:try"), sent.indexOf("nl:ppsell:pending")).filter((key) => key === "the bundle").length, PAYPAL_CAPTURE_WATCH.bundleReadsPerTryAtMost);
   order = await press(far);
   lost = true;
   await back(order, far);
@@ -291,7 +294,26 @@ async function main(): Promise<void> {
   sent = [];
   is("it changed", await back(order, far), refused);
   redis.pipeline = plain;
-  is("the order's commands: whether it is paid, its record and count, the bundle, and where it stands", sent.filter((one) => one === "the bundle" || one.includes(" nl:ppsell:")), ["GET nl:ppsell:paid", "MGET nl:ppsell:o", "the bundle", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid"]);
+  const ofOrder = () => sent.filter((one) => one === "the bundle" || one.includes(" nl:ppsell:"));
+  is("the order's commands: whether it is paid, its record and count, the try counted, the bundle, and where it stands", ofOrder(), ["GET nl:ppsell:paid", "MGET nl:ppsell:o", "INCR nl:ppsell:try", "EXPIREAT nl:ppsell:try", "the bundle", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid"]);
+  for (const what of ["changed", "does not read"]) {
+    await sell([a, b]);
+    order = await press(far);
+    if (what === "changed") await sell([a, c]);
+    const each: number[] = [];
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      sent.push(...commands.map((command) => (away(command) ? "the bundle" : `${command[0]} ${String(command[1]).split(":").slice(0, 3).join(":")}`)));
+      const replies = await plain(commands);
+      return replies.map((reply, i) => (what !== "changed" && away(commands[i]) ? 7 : reply));
+    }) as typeof redis.pipeline;
+    for (let i = 0; i < 8; i += 1) {
+      sent = [];
+      await back(order, far);
+      each.push(ofOrder().length);
+    }
+    redis.pipeline = plain;
+    is(`eight returns while it ${what}: the bundle is read for the order's three tries, and each one after them sends four commands, one less than before this was asked`, each, [7, 7, 7, 4, 4, 4, 4, 4]);
+  }
   done();
 }
 

@@ -1097,8 +1097,12 @@ async function watchLater(order: string, opened: Opened): Promise<void> {
  * work (ORDER_COMPUTE, line "orders"), and the count alone for a refused return, priced per return beside the reads
  * every return sends; the record's thirty days are in tests/store-data-registry.ts (nl:ppsell:o:), and the count's
  * (nl:ppsell:try:).
+ *
+ * Between the two steps, whether the bundle is still the one that the order was opened for (bundleChanged): "changed",
+ * or "unread" when that does not read. The try is counted by then, so returns that keep coming do this work at most
+ * CAPTURE_TRIES_PER_ORDER times an order, and nothing is put in pending for it.
  */
-async function watchFirst(order: string, opened: Opened): Promise<"added" | "there" | "gone" | "spent"> {
+async function watchFirst(store: Store, order: string, opened: Opened): Promise<"added" | "there" | "gone" | "spent" | "changed" | "unread"> {
   const until = keptUntil(opened);
   if (Math.floor(Date.now() / 1000) + CAPTURE_ROOM_SECONDS >= until) return "gone";
   const counted = repliesFor(
@@ -1112,6 +1116,12 @@ async function watchFirst(order: string, opened: Opened): Promise<"added" | "the
     throw new UnknownReplyError("counting a PayPal order's capture tries");
   }
   if (counted[0] > CAPTURE_TRIES_PER_ORDER) return "spent";
+  try {
+    if (await bundleChanged(store, opened)) return "changed";
+  } catch (error) {
+    console.error("whether a PayPal order's bundle changed could not be read", order, error);
+    return "unread";
+  }
   const replies = repliesFor(
     await redisPipeline([
       ["ZADD", pendingKey(opened.s), String(Math.floor(Date.now() / 1000)), order],
@@ -1227,26 +1237,18 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     return { ok: false, reason: "unknown" };
   };
   if (tries >= CAPTURE_TRIES_PER_ORDER) return standing(order, opened).catch((error) => unread(error, "standing"));
-  // Before a try is counted, so an answer that does not read spends none. An earlier try, or another return at this
-  // moment, may have taken the payment: paid, or waiting on PayPal, is said as it is, also when the product did not read.
-  const changed = await bundleChanged(store, opened).catch((error: unknown) => {
-    console.error("whether a PayPal order's bundle changed could not be read", order, error);
-    return "unread" as const;
-  });
-  if (changed) {
-    const now = await standing(order, opened).catch((error: unknown) => {
-      console.error("where a PayPal order stands could not be read", order, error);
-      return null;
-    });
-    if (now && (now.ok || now.reason !== "unknown")) return now;
-    return { ok: false, reason: now && changed === true ? "changed" : "unknown" };
-  }
   // Watched first: no capture is asked for an order the sweep could not find (watchFirst throws on anything unknown,
   // and a record ended since it was read, or less than a day from thirty past its opening, is no order to take a payment
   // for).
   let watched: Awaited<ReturnType<typeof watchFirst>>;
   try {
-    watched = await watchFirst(order, opened);
+    watched = await watchFirst(store, order, opened);
+    // An earlier try, or another return at this moment, may have taken the payment: paid, or waiting on PayPal, is said
+    // as it is, also when the product did not read.
+    if (watched === "changed" || watched === "unread") {
+      const now = await standing(order, opened);
+      return watched === "changed" && !now.ok && now.reason === "unknown" ? { ok: false, reason: "changed" } : now;
+    }
   } catch (error) {
     return unread(error, "watch");
   }

@@ -380,12 +380,13 @@ export async function roleIn(store: Store, email: string): Promise<Role | null> 
  * unknown shape, or whose record could not be found, is left out of the list
  * but kept in the index, since storeForId answers null for an unknown reply too.
  */
-export async function memberStores(email: string): Promise<{ store: Store; role: TeamRole }[]> {
+export async function memberStores(email: string, only?: "first"): Promise<{ store: Store; role: TeamRole }[]> {
   if (!isRedisConfigured()) return [];
   const address = normaliseEmail(email);
   const ids = stringList(repliesFor(await redisPipeline([["SMEMBERS", indexKey(address)]]), 1)?.[0]);
   if (!ids) throw new UnknownReplyError("a teammate's stores");
-  const list = ids.filter((id) => STORE_ID_PATTERN.test(id));
+  // In one order, so that "first" is the same store at every ask.
+  const list = ids.filter((id) => STORE_ID_PATTERN.test(id)).sort();
   const found: { store: Store; role: TeamRole }[] = [];
   const stale: string[] = [];
   for (const sid of list.slice(0, MEMBER_STORES_READ)) {
@@ -403,8 +404,10 @@ export async function memberStores(email: string): Promise<{ store: Store; role:
     }
     const store = await storeForId(sid);
     if (!store) continue;
-    if (normaliseEmail(store.email) !== address) found.push({ store, role: member.role });
-    else stale.push(sid);
+    if (normaliseEmail(store.email) !== address) {
+      found.push({ store, role: member.role });
+      if (only === "first") break;
+    } else stale.push(sid);
   }
   if (stale.length) await redisPipeline([["SREM", indexKey(address), ...stale]]).catch(() => {});
   return found.sort((a, b) => a.store.name.localeCompare(b.store.name));

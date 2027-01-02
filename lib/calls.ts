@@ -728,7 +728,8 @@ function groupOf(store: Store, product: { id: string; call: CallSetup }): { call
 /**
  * Takes the store owner's time for an ordinary weekly booking, or says why
  * not, under the store's lock. `keep` is the claim that a one-seat booking's
- * move takes at its new time. A group call's shared claim already kept for good is left as it is
+ * move takes at its new time, and `own` the one it has at its old time, which
+ * never refuses it. A group call's shared claim already kept for good is left as it is
  * (a hold never shortens a paid seat's); one still held is held on for this
  * seat as well. `fresh` says the claim did not exist before, so a checkout
  * that never opens may let it go.
@@ -742,6 +743,7 @@ async function claimOwner(
   claims: HostClaim[],
   now: number,
   keep?: string | null,
+  own?: string[],
 ): Promise<{ ok: true; claim: string; fresh: boolean } | { ok: false; reason: "taken" | "error" }> {
   const callsId = store.callsId as string;
   const group = product.call.seats > 1;
@@ -757,6 +759,7 @@ async function claimOwner(
       claim,
       until: lasts,
       ref: `${callsId}:${product.id}`,
+      own,
       now,
     });
     if (taken.ok) return { ok: true, claim, fresh: !had };
@@ -1808,15 +1811,21 @@ export async function moveBooking(input: {
       // not known kept that claim for good (Codex V's HIGH on #3490), and the same move asked again takes it as its own,
       // never as another store's time.
       const moveClaim = moveClaimId(callsId, session, start);
-      const others = against(product, busy.filter((b) => b.session !== session), sessions, [...blocked, ...elsewhere(claims.filter((c) => c.claim !== moveClaim), busy, groupOf(store, product))], ownerOf(store));
+      // The claims that earlier tries of a one-seat booking's moves kept (an answer lost). They stay, and never refuse it.
+      const tried = new Set(claims.filter((c) => c.claim === moveClaimId(callsId, session, c.start)).map((c) => c.claim));
+      // The booking's own claim at its old time never refuses it (#6320). Whether it is its own, or the one that a group
+      // call's seats share, is told by the claim's time, not the booking's: after a move whose answer was lost, the diary
+      // names the claim of the time before it, which the other seats still need (#6102).
+      const mine = busy.find((b) => b.session === session && b.own);
+      const kept = claims.find((c) => c.claim === mine?.own);
+      const alone = mine && kept && ownAlone(callsId, { ...mine, start: kept.start }) ? kept.claim : null;
+      const others = against(product, busy.filter((b) => b.session !== session), sessions, [...blocked, ...elsewhere(claims.filter((c) => !tried.has(c.claim)), busy, groupOf(store, product))], ownerOf(store));
       if (!isBookable(at, now, others, start, product.id)) return { ok: false, reason: "taken" };
       if (at.kind === "weekly") {
-        const mine = busy.find((b) => b.session === session && b.own);
-        const alone = mine && ownAlone(callsId, mine) ? (mine.own as string) : null;
         // The new time is claimed as a hold is, under a claim of its own (a group seat joins the claim of its new time),
         // kept for good before the move can be written, and the old one let go only after it is written. A move proved
         // not written gives its fresh destination claim back; an unknown move keeps both times protected (#3490).
-        const taken = await claimOwner(store, { id: product.id, call: at }, start, end, now + HOLD_SECONDS * 1000 + CLAIM_MARGIN_MS, claims, now, moveClaim);
+        const taken = await claimOwner(store, { id: product.id, call: at }, start, end, now + HOLD_SECONDS * 1000 + CLAIM_MARGIN_MS, claims, now, moveClaim, [...(alone ? [alone] : []), ...tried]);
         if (!taken.ok) return { ok: false, reason: taken.reason };
         ownMoved = taken.claim;
         ownFresh = taken.fresh;

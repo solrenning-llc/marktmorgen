@@ -135,23 +135,22 @@ async function main() {
   run = await closing({ charges: held });
   is("A gives its $10, and the member is tried again for the rest", [posts, run.saved.r ?? null, run.out.failed], [[[A, 1000]], null, 1]);
   run = await closing({ charges: held, final: true });
-  is("on the closing day the member is told of the $40", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], [[[A, 1000]], "over", 4000, [4000]]);
+  is("on the closing day the member is told of the $40", [posts, run.saved.r, run.saved.want, run.saved.back, run.out.unmade.map((u) => u.amount), run.out.pending], [[[A, 1000]], "over", 4000, 1000, [4000], 0]);
 
   answers = "pending";
   run = await closing({ charges: held });
   is("the same while Stripe still processes the $10: never settled as waiting for that alone", [posts, run.saved.r ?? null, run.out.failed, run.out.pending], [[[A, 1000]], null, 1, 0]);
   run = await closing({ charges: held, final: true });
-  is("nor on the closing day, which waits for it: it may still fail", [posts, run.saved.r ?? null, run.out.failed, run.out.pending, run.out.unmade], [[[A, 1000]], null, 1, 0, []]);
-  run = await closing({ charges: held, final: true, made: [refund(A, 1000, INVOICE)] });
-  is("once it is made, the member is told of the $40", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], [[], "over", 4000, [4000]]);
-  run = await closing({ charges: held, final: true, made: [refund(A, 1000, INVOICE, "failed")] });
-  is("and if it failed, it is asked again", [posts, run.out.failed], [[[A, 1000]], 1]);
+  is("on the closing day the member is told of the $40, and the $10 on its way is kept beside it", [run.saved.r, run.saved.want, run.saved.back, run.out.unmade.map((u) => u.amount), run.out.pending], ["over", 4000, 1000, [4000], 1]);
   run = await closing({ charges: SPLIT });
   is("all of it on its way is settled as waiting, as before", [posts, run.saved.r, run.saved.back], [[[A, 1000], [B, 4000]], "pending", 5000]);
   answers = "succeeded";
 
   part("What the studio says of them");
-  is("never that nothing was refunded while a member waits for the rest", [madeWords([], 1), madeWords([], 0), madeWords([{ amount: 5000, cur: "usd" }], 1)], ["No refund was finished.", "Nothing was refunded.", "Refunded: 1 member, $50 in all."]);
+  const reply = { given: [], short: [], failed: 0, pending: 0 };
+  const waiting = [{ short: [{ amount: 5000, cur: "usd" }] }, { failed: 1 }, { pending: 1 }].map((some) => madeWords({ ...reply, ...some }));
+  is("never that nothing was refunded while a member waits for theirs, or for the rest", waiting, Array(3).fill("No member has their full refund yet."));
+  is("with nobody waiting, or somebody refunded, as before", [madeWords(reply), madeWords({ ...reply, given: [{ amount: 5000, cur: "usd" }], failed: 1 })], ["Nothing was refunded.", "Refunded: 1 member, $50 in all."]);
 
   part("As before");
   run = await closing({ tot: 2000, charges: [[A, { amount: 8000, share: 2000 }]] });

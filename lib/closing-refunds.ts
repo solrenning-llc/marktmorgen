@@ -435,7 +435,7 @@ export async function giveBackUnused(
       intents: string[],
       whole: boolean,
       shares: Map<string, number>,
-      ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
+      ops: { settle: (r: PaidPeriod["r"], amount?: number, back?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
     ) => {
       type Read = { intent: string; charge: Record<string, unknown>; gone: number; room: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
       const readAll = async (): Promise<Read[]> => {
@@ -535,11 +535,12 @@ export async function giveBackUnused(
       if (left > 0 && !whole) throw new Error("part of an invoice's payments did not read, and the readable ones cannot give back all that is owed");
       // Even a full payment list can leave an unpaid part: a partial dispute does not make the rest of its charge
       // refundable, and the other charges may not cover what is left. Keep trying before closing, then report only
-      // the unpaid remainder through the existing notice for refunds that could not be made automatically. While Stripe
-      // still processes what was sent, nothing is final: it may fail, and the remainder with it, so the closing waits.
+      // the unpaid remainder through the existing notice for refunds that could not be made automatically. What was
+      // sent, made or still on its way, is kept beside it (`back`).
       if (left > 0) {
-        if (ops.final && !pending) {
-          await ops.settle("over", left);
+        if (ops.final) {
+          await ops.settle("over", left, given);
+          if (pending) out.pending += 1;
           out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
         } else {
           console.error("a closing refund could not give back the full unused amount; the member stays to be reconciled");
@@ -569,8 +570,8 @@ export async function giveBackUnused(
         out.left += 1;
         continue;
       }
-      const settle = async (r: PaidPeriod["r"], amount?: number) =>
-        savePaidPeriod(store, row.sub, { ...row.paid, r, ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}) });
+      const settle = async (r: PaidPeriod["r"], amount?: number, back?: number) =>
+        savePaidPeriod(store, row.sub, { ...row.paid, r, ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}), ...(back ? { back } : {}) });
       const short = async (give: number) => {
         await settle("short", give);
         out.short.push({ sub: row.sub, amount: give, cur: row.paid.cur, email: row.paid.e });

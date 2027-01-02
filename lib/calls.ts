@@ -79,6 +79,7 @@ import {
   KEEP_PAST_SESSION_DAYS,
   MAX_MOVES,
   isBookable,
+  isGroup,
   readCancelPromise,
   isTimeZone,
   lengthAt,
@@ -86,6 +87,7 @@ import {
   openSessions,
   openSlots,
   readableTime,
+  roomFor,
   seatsTaken,
   zoneName,
 } from "@/lib/call-setup";
@@ -95,7 +97,7 @@ import { calendarBusy } from "@/lib/calendar-sync";
 import { fold, icsText, icsTime } from "@/lib/ics-write";
 import { emitEvent } from "@/lib/webhooks";
 import { recordLead } from "@/lib/affiliate-leads";
-import { VIDEO_ROOM_NOTE, isVideoRoom, roomOf } from "@/lib/call-rooms";
+import { VIDEO_ROOM_NOTE, isVideoRoom, keepMovedRoom, roomOf } from "@/lib/call-rooms";
 import { alertCreator } from "@/lib/phone-alerts";
 import { callMeeting, callMoved, keepMeetStore, linkUpdates } from "@/lib/meet-links";
 import type { MeetRecord } from "@/lib/meet-records";
@@ -1900,6 +1902,8 @@ export async function moveBooking(input: {
   // new time's. An old reminder left in the queue is not sent: the reminder job sends only for the booking's start now.
   await unplanReminders(callsId, store.handle, session, from.start).catch((error) => console.error("dropping a moved booking's old reminders failed", error));
   if (writesAboutBookings(store)) await planReminders(callsId, store.handle, session, start).catch((error) => console.error("planning reminders after a move failed", error));
+  // Its video room is kept until after the new time, before the emails below carry its link.
+  await keepMovedRoom(callsId, session, end, isGroup(setup) && Boolean(setup.video || setup.meet || roomFor(setup, start))).catch((error) => console.error("keeping a moved booking's room failed", error));
   // A Google Meet or Zoom meeting moves with the booking (lib/meet-links.ts),
   // before anybody is told, so the emails carry the link of the new time.
   await callMoved({ store, product, session, from, start, end, email: input.booked.email }).catch((error) =>
@@ -2067,7 +2071,7 @@ export function callInvite(input: {
     `DTSTART:${icsTime(input.start)}`,
     `DTEND:${icsTime(input.end)}`,
     `SUMMARY:${icsText(words.icsSummary(input.title, input.storeName))}`,
-    `DESCRIPTION:${icsText(input.note)}`,
+    ...(input.note ? [`DESCRIPTION:${icsText(input.note)}`] : []),
     ...(input.place ? placeIcsLines(input.place) : input.room ? [`LOCATION:${icsText(input.room)}`, `URL:${input.room}`] : []),
     "STATUS:CONFIRMED",
     "BEGIN:VALARM",
@@ -2081,12 +2085,16 @@ export function callInvite(input: {
   return `${lines.map(fold).join("\r\n")}\r\n`;
 }
 
+/** Whether a call has ended: nobody is told any more that a link to join it will come. */
+export const callOver = (end: number, now = Date.now()): boolean => end <= now;
+
 /**
  * What a buyer's calendar file says about joining, in the store's language:
- * the link, and the note on a video room made here, or that the link will come.
+ * the link, and the note on a video room made here, or that the link will come; nothing of it once the call is `over`.
  */
-export function buyerNote(words: BookingWords, store: Store, room: string | null, place: CallPlace | null = null): string {
+export function buyerNote(words: BookingWords, store: Store, room: string | null, place: CallPlace | null = null, over = false): string {
   if (place) return words.whereAt(placeLine(place));
+  if (!room && over) return "";
   return room ? `${words.icsJoin(room)}${isVideoRoom(room) ? `\n\n${words.videoRoomNote}` : ""}` : words.icsWillSend(store.name);
 }
 
@@ -2375,8 +2383,8 @@ export async function confirmBooking(input: {
         "",
         b.titleLength(product.title, minutes),
         `${readableTime(start, buyerTz, locale)} (${zoneName(start, buyerTz, locale)})`,
-        "",
-        place ? b.whereAt(placeLine(place)) : room ? b.joinAtThatTime(room) : b.willSendLink(store.name),
+        // Confirmed only once it was over (the job caught up late), and with no room: no link will come.
+        ...(!place && !room && callOver(end) ? [] : ["", place ? b.whereAt(placeLine(place)) : room ? b.joinAtThatTime(room) : b.willSendLink(store.name)]),
         // The same sentences Stripe's page showed before paying: the code, and what is left to pay in person.
         // Their amounts only in the currency Stripe charged; not known, they are left out rather than said in the store's.
         ...(paidIn ? dueLines(b, due, { currency: paidIn, locale, storeName: store.name }) : []),
@@ -2396,7 +2404,7 @@ export async function confirmBooking(input: {
       // Replies reach the creator, which the studio tells them before they
       // offer a single call.
       replyTo: store.email,
-      attachments: [{ filename: "call.ics", content: invite(buyerNote(b, store, room, place), b) }],
+      attachments: [{ filename: "call.ics", content: invite(buyerNote(b, store, room, place, callOver(end)), b) }],
     });
     if (!(await markConfirmed(session, stage, "buyer"))) return;
     stage = "buyer";
@@ -2425,7 +2433,9 @@ export async function confirmBooking(input: {
         ? video
           ? `A private video room was made for ${setup.kind === "live" || setup.seats > 1 ? "this time" : "this booking"}, and they were given it: ${room}\n${VIDEO_ROOM_NOTE} Open it a few minutes early and sign in, so they are not left waiting.`
           : `They were given your meeting link: ${room}`
-        : `You have not set a meeting link, so send them one before the call${buyerEmail ? ` at ${buyerEmail}` : ""}.`,
+        : callOver(end)
+          ? "The call's time was over before this booking was confirmed, so there is no meeting link to send."
+          : `You have not set a meeting link, so send them one before the call${buyerEmail ? ` at ${buyerEmail}` : ""}.`,
       ...(meeting && !meeting.made && video ? [VIDEO_ROOM_NOTE] : []),
       // What is left to collect in person, whatever the booking is now, so the creator never misses it.
       ...(due ? [creatorDueLine(due, { paidCents: input.amountCents, currency: paidIn })] : []),

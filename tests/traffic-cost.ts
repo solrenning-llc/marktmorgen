@@ -14,6 +14,17 @@
  *                                                 the tier, so a picture
  *                                                 costs a request and no
  *                                                 more whatever it weighs)
+ *   Vercel, rate rules         $0.80 / million   (a request one of the
+ *                                                 Firewall's rate rules
+ *                                                 counts and lets through;
+ *                                                 $0.50 to $0.80 by region,
+ *                                                 taken at the dearest; page
+ *                                                 of September 14, 2026,
+ *                                                 read on December 26, 2026;
+ *                                                 a line of its own in
+ *                                                 tests/plan-cost-registry.ts,
+ *                                                 never in what a visit or a
+ *                                                 request costs below)
  *   Vercel, function calls     $0.60 / million
  *   Vercel, function CPU       $0.128 / hour
  *   Vercel, function memory    $0.0106 / GB-hour (2 GB for as long as a
@@ -68,8 +79,10 @@
 import { STORE_PAGE_SIZE } from "@/lib/catalog";
 import { TIERS } from "@/lib/plan";
 import { READ_SAMPLE } from "@/lib/page-read-sample";
+import { MAX_MAIL_PICTURES } from "@/lib/mail-picture-rules";
 import { INVITE_BADGE_LINK_ON } from "@/lib/badge-link";
-import { EXTRA_REQUESTS, REQUESTS_PER_VISIT, SETUP_EXTRA_REQUESTS, SETUP_VISITS, TRIAL_EXTRA_REQUESTS, TRIAL_VISITS, publicVisitLimit, visitsIncluded } from "@/lib/traffic-rules";
+import { IDLE_LOOKS, LIVE_LOOKS, ROOM_GRANT_MINUTES } from "@/lib/chat-pace";
+import { ROOM_IDLE_PARTS, ROOM_LIVE_PARTS, EXTRA_REQUESTS, REQUESTS_PER_VISIT, SETUP_EXTRA_REQUESTS, SETUP_VISITS, TRIAL_EXTRA_REQUESTS, TRIAL_VISITS, publicVisitLimit, visitsIncluded } from "@/lib/traffic-rules";
 
 export const CDN_PER_REQUEST = 2.0 / 1_000_000;
 export const COMMAND = 2.0 / 1_000_000;
@@ -207,6 +220,42 @@ export const READ_CEILINGS = new Set([
 export function readCeilingMarksCost(): number {
   return READ_CEILINGS * COMMAND;
 }
+
+/**
+ * A request one of the Firewall's rate rules counts and lets through: those to /api/image, /api/photo and /api/store
+ * (docs/security-audit-2026-10-18.md, MM-SA-11). The host's pages do not say whether a request its own cache answers is
+ * charged, so every one is.
+ */
+export const RULED_REQUEST = 0.8 / 1_000_000;
+
+/**
+ * The requests priced for one counted visit, the more of two: a visitor's own (the count of each page, the photo and the
+ * pictures of the products; those of the store's links are not in it, nor in a visit's cost: #6232), or a visit's worth of the live room, which asks far more often than a page does: its looks and the leave to
+ * look, over what those ten minutes count as (lib/traffic-rules.ts, ROOM_LIVE_PARTS and ROOM_IDLE_PARTS). A later page is
+ * taken at PICTURES_ON_A_LATER_PAGE, as a visit's cost takes it (visitCost): a catalog page can show up to STORE_PAGE_SIZE.
+ */
+export function ruledRequestsAVisit(): number {
+  const pages = PAGES_PER_VISIT + 1 + STORE_PAGE_SIZE + (PAGES_PER_VISIT - 1) * PICTURES_ON_A_LATER_PAGE;
+  return Math.max(pages, (LIVE_LOOKS + 1) / (ROOM_LIVE_PARTS / 100), (IDLE_LOOKS + 1) / (ROOM_IDLE_PARTS / 100));
+}
+
+/**
+ * The creator's own room, open and talking, asks as often as a member's and is counted as no visit (lib/chat-grant.ts):
+ * a working day of it, eight hours, on every day of the month's window.
+ */
+export const OWNER_ROOM_HOURS_A_DAY = 8;
+export function ruledOwnerRoomRequests(days: number): number {
+  return (days * OWNER_ROOM_HOURS_A_DAY * 60 * (LIVE_LOOKS + 1)) / ROOM_GRANT_MINUTES;
+}
+/** What one public request is priced at: itself, and the count and the pictures of the page it may be, taken as a later page. */
+export const RULED_A_PUBLIC_REQUEST = 1 + 1 + PICTURES_ON_A_LATER_PAGE;
+
+/**
+ * What one of the month's list, sequence and workflow emails asks for when it is read: the most pictures its text may
+ * hold (lib/mail-picture-rules.ts), at /api/image, each once, since a mail app keeps what it showed. No email draws a
+ * product block (lib/mail-product-block.ts) yet: whoever makes one draw it counts its pictures here.
+ */
+export const RULED_AN_EMAIL = MAX_MAIL_PICTURES;
 
 /** What one visit costs at the most this is worked out for, in dollars. */
 export function visitCost(): number {

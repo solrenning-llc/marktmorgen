@@ -26,7 +26,7 @@ import { unpaidNotice } from "@/lib/checkout-return";
 import { noteKept } from "@/lib/move-members";
 import { lookStyle } from "@/lib/store-look";
 import { canManage } from "@/lib/membership-manage";
-import { canMove, chargedIn, confirmBooking, moveLink, packageOf, paidCall } from "@/lib/calls";
+import { callOver, canMove, chargedIn, confirmBooking, moveLink, packageOf, paidCall } from "@/lib/calls";
 import { type DueInPerson, dueLines } from "@/lib/call-deposit";
 import type { CancelPromise } from "@/lib/call-setup";
 import { readableTime, zoneName } from "@/lib/call-setup";
@@ -995,13 +995,13 @@ export default async function ThanksPage({ params, searchParams }: Params) {
                   {isHouseStore(store) && booked.room ? (
                     // The demo writes to nobody, so it promises no email (lib/house-store.ts).
                     <p className="st-muted mt-5 text-sm">{DEMO_BOOKED_NOTE}</p>
-                  ) : booked.setup.place && !order.email ? null : (
+                  ) : !order.email && (booked.setup.place || (!booked.room && callOver(booked.end))) ? null : (
                     <p className="st-muted mt-5 text-sm">
                       {booked.setup.place
                         ? ""
                         : booked.room
                           ? t.joinWithLink
-                          : t.willSendLink(store.name)}
+                          : callOver(booked.end) ? "" : t.willSendLink(store.name)}
                       {isVideoRoom(booked.room) ? ` ${videoRoomNote(store.language)}` : ""}
                       {order.email ? ` ${t.confirmationOnWay(order.email, reminderWords(store, booked.start), store.name)}` : ""}
                     </p>

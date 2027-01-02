@@ -1,7 +1,7 @@
 import { storeForHandle } from "@/lib/store";
 import { listForNaming } from "@/lib/store-readings";
 import { paidCalls } from "@/lib/calls";
-import { FeedGone, bookedCalendar, bookedCalendarFeed, ensureFeedToken, slotRooms, storeIdForToken, withoutErasedBookers } from "@/lib/calendar-sync";
+import { CALENDAR_PAST_MS, FeedGone, bookedCalendar, bookedCalendarFeed, ensureFeedToken, slotRooms, storeIdForToken, withoutErasedBookers } from "@/lib/calendar-sync";
 import { readKind } from "@/lib/catalog";
 
 /**
@@ -49,7 +49,10 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
       }
       const calls = store.listId ? await withoutErasedBookers(store, paid) : paid.map((c) => (c.email || c.name ? { ...c, email: null, name: null, unnamed: true } : c));
       const listings = await readKind(store, "call");
-      const ics = bookedCalendar(store, calls, Date.now(), listings, await slotRooms(store, calls, listings));
+      // Only the rooms of the calls the file still shows (slotRooms): the others would be made anew at every making.
+      const now = Date.now();
+      const rooms = await slotRooms(store, calls.filter((c) => c.end > now - CALENDAR_PAST_MS), listings);
+      const ics = bookedCalendar(store, calls, now, listings, rooms);
       // Who the file may name, checked again where its copy is kept: a deletion meanwhile is not undone by it.
       return { ics, listId: store.listId, named: calls.map((c) => c.email).filter((e): e is string => Boolean(e)) };
     });

@@ -422,7 +422,7 @@ export class HandInChangedError extends Error {
 }
 
 /**
- * The student's erasure began before this hand-in's write (#4271): their print is on the store's list of the deleted,
+ * The student's erasure may still be running at this hand-in's write (#4271): their print is on the store's list of the deleted,
  * so nothing of this one was written. A HandInChangedError, so the route lets its file go as one never written.
  */
 export class HandInErasedError extends HandInChangedError {
@@ -442,15 +442,16 @@ export class HandInClosedError extends Error {
 }
 
 /**
- * The work written only over the one it was read as, and only while the student's erasure has not begun (KEYS: the
- * work, the lesson's files, the course's waiting list, its list of all work, the store's list of the deleted; ARGV: the
- * work as read or "" for none, the new work, the file's path or "", its bytes, "1" when a person reads it, when, the
- * lists' member, the student's print on that list, for how many seconds a deletion may still be running). 1 when
+ * The work written only over the one it was read as, and never while the student's erasure may still be running (KEYS:
+ * the work, the lesson's files, the course's waiting list, its list of all work, the store's list of the deleted; ARGV:
+ * the work as read or "" for none, the new work, the file's path or "", its bytes, "1" when a person reads it, when, the
+ * lists' member, the student's print on that list, for how many seconds an erasure may still be running). 1 when
  * written; 0 when the work changed since; -1 when they were deleted that recently, or -2 when the print is not whole
- * seconds: nothing written in any. An older deletion stops nobody (#6016): the print stays for good. So the file it replaced is answered, deleted and given back by one hand-in only,
- * and a hand-in never writes an erased student's work back (#4271). The erasure puts the print first, before any
+ * seconds: nothing written in any. So the file it replaced is answered, deleted and given back by one hand-in only, and
+ * a hand-in never writes back the work of a student being erased (#4271). The erasure puts the print first, before any
  * eraser runs (lib/person-erasure.ts): a write that lands before the print is deleted by forgetTasksPerson after it,
- * and one that lands after it is refused here, whenever the hand-in read and whatever it read.
+ * and one that lands within those seconds after it is refused here. An older print stops nobody: it stays for good, and
+ * a student who came back hands in like any other (#6016).
  */
 export const HAND_IN_WRITE_IF = `-- marktmorgen:hand-in-write-if:v3
 local gone = redis.call('HGET', KEYS[5], ARGV[8])

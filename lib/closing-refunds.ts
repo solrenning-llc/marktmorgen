@@ -289,7 +289,7 @@ const CURRENCY = /^[a-z]{3}$/;
 export async function available(account: string): Promise<Map<string, number>> {
   const balance = objectOf(await onAccount("GET", account, "/balance"));
   if (!balance || balance.object !== "balance" || !Array.isArray(balance.available)) throw new Error("the account's balance did not read");
-  const out = new Map<string, number | null>();
+  const out = new Map<string, number>();
   for (const item of balance.available) {
     const row = objectOf(item);
     if (!row || !Number.isSafeInteger(row.amount) || typeof row.currency !== "string" || !CURRENCY.test(row.currency) || out.has(row.currency)) {

@@ -1,5 +1,6 @@
 """Execute contract cash admission against disposable loopback CI Redis only."""
 import concurrent.futures
+import hashlib
 import os
 import json
 from pathlib import Path
@@ -110,9 +111,14 @@ def main():
         return sorted(zip(fields[::2], fields[1::2]))
     def seed(key, carried=0):
         redis.command('HSET', key, 'review', 'review', 'policy', 'binding', 'reserved', carried, 'carried', carried, 'slots:creator_month', 2, 'slots:creator_year', 2)
-    def take(client, key, store='one', nonce='ctr_one', choice='creator_month', charge=50, limit=100, carry=0, binding='binding', action='checkout', source_subscription='', now=1800000001, submission=300):
+    terms_text = '{"schemaVersion":1,"words":"ação — | ' + 'x' * 20000 + '"}'
+    terms_digest = 'v1:sha256:' + hashlib.sha256(terms_text.encode()).hexdigest()
+    # lib/commercial-terms-digest.ts citedBy
+    def cited(nonce, digest):
+        return digest + ' ' + hashlib.sha256((nonce + ' ' + digest).encode()).hexdigest()
+    def take(client, key, store='one', nonce='ctr_one', choice='creator_month', charge=50, limit=100, carry=0, binding='binding', action='checkout', source_subscription='', now=1800000001, submission=300, digest=terms_digest, terms=terms_text, versions=64, most=500, cite=None):
         receipt = '|'.join(map(str, ['review', store, choice, action, charge, 1800000300, 1800003600, 1800086400, 2000000000000]))
-        return client.command('EVAL', script, 1, key, binding, 'review', store, choice, charge, limit, carry, 2, nonce, receipt, action, source_subscription, now, *([submission] if action == 'restart' else []))
+        return client.command('EVAL', script, 1, key, binding, 'review', store, choice, charge, limit, carry, 2, nonce, receipt, action, source_subscription, now, submission if action == 'restart' else '', digest, terms, versions, most, cited(nonce, digest) if cite is None else cite)
     def parallel(key, store, nonce):
         client = Redis()
         try:
@@ -126,6 +132,9 @@ def main():
             results = list(pool.map(lambda i: parallel(keys[0], 'store' + str(i), 'ctr_' + str(i)), range(64)))
         assert sum(results) == 2
         assert redis.command('HGET', keys[0], 'reserved') == '100'
+        assert redis.command('HGET', keys[0], 'terms:' + terms_digest) == terms_text
+        assert redis.command('HGET', keys[0], 'terms') == terms_digest + ' '
+        assert redis.command('TTL', keys[0]) == -1
         assert redis.command('HGET', keys[0], 'slots:creator_month') == '0'
         print('PASS: 64 concurrent contracts cannot reuse two funded grant slots')
         seed(keys[1])
@@ -179,6 +188,77 @@ def main():
             assert take(redis, keys[11], charge=charge) == 0
             assert snapshot(keys[11]) == before
         print('PASS: zero, fractional, noncanonical and unsafe charges cannot create a grant')
+        # The terms text goes in with the first contract that cites it, in the same step, and never again.
+        redis.command('DEL', keys[11])
+        seed(keys[11])
+        field = 'terms:' + terms_digest
+        assert take(redis, keys[11], limit=49) == 0
+        assert redis.command('HGET', keys[11], field) is None and redis.command('HGET', keys[11], 'terms') is None
+        assert take(redis, keys[11], limit=150) == 1
+        other_digest, other_text = 'v2:sha256:' + 'b' * 64, 'the next version'
+        assert take(redis, keys[11], 'other', 'ctr_other', digest=other_digest, terms=other_text, limit=150) == 1
+        assert redis.command('HGET', keys[11], 'terms') == terms_digest + ' ' + other_digest + ' '
+        assert redis.command('HGET', keys[11], field) == terms_text
+        assert redis.command('HGET', keys[11], 'terms:' + other_digest) == other_text
+        assert redis.command('HMGET', keys[11], 'cites:ctr_one', 'cites:ctr_other') == [cited('ctr_one', terms_digest), cited('ctr_other', other_digest)]
+        redis.command('HSET', keys[11], 'slots:creator_month', 2)
+        third = dict(store='third', nonce='ctr_third', limit=150)
+        changes_to_refuse = [('HSET', field, terms_text + ' '), ('HSET', field, ''), ('HDEL', field), ('HDEL', 'terms'),
+                             ('HSET', 'terms', other_digest + ' ')]
+        redis.command('HSET', keys[11], 'review', 'another')
+        before = snapshot(keys[11])
+        assert take(redis, keys[11], **third) == 0
+        assert snapshot(keys[11]) == before
+        redis.command('HSET', keys[11], 'review', 'review')
+        for name, *change in changes_to_refuse:
+            redis.command(name, keys[11], *change)
+            before = snapshot(keys[11])
+            assert take(redis, keys[11], **third) == -1, change
+            assert snapshot(keys[11]) == before
+            redis.command('HSET', keys[11], field, terms_text, 'terms', terms_digest + ' ' + other_digest + ' ')
+        before = snapshot(keys[11])
+        assert take(redis, keys[11], **third, digest='v3:sha256:' + 'c' * 64, terms='one more', versions=2) == -2
+        assert snapshot(keys[11]) == before
+        # Two contracts are kept there and counted: no third one past two, nor over a count that does not read.
+        assert redis.command('HGET', keys[11], 'contracts') == '2'
+        assert take(redis, keys[11], **third, most=2) == -3
+        assert snapshot(keys[11]) == before
+        for odd in ('', 'many', '02', '-1', '1e1'):
+            redis.command('HSET', keys[11], 'contracts', odd)
+            odd_before = snapshot(keys[11])
+            assert take(redis, keys[11], **third) == 0, odd
+            assert snapshot(keys[11]) == odd_before
+        # A count that was lost, or is zero, over the money of the contracts admitted, or beside the terms they cite once all of it is carried.
+        for lost in (('HDEL', 'contracts'), ('HSET', 'contracts', 0)):
+            redis.command(lost[0], keys[11], *lost[1:])
+            lost_before = snapshot(keys[11])
+            assert take(redis, keys[11], **third) == 0, lost
+            assert snapshot(keys[11]) == lost_before
+            redis.command('HSET', keys[11], 'carried', redis.command('HGET', keys[11], 'reserved'))
+            lost_before = snapshot(keys[11])
+            assert take(redis, keys[11], **{**third, 'carry': redis.command('HGET', keys[11], 'carried')}) == 0, lost
+            assert snapshot(keys[11]) == lost_before
+            redis.command('HSET', keys[11], 'carried', 0)
+        # The list and the text lost as well: the money over what was carried still says that there were contracts.
+        redis.command('HDEL', keys[11], 'terms', field, 'terms:' + other_digest)
+        lost_before = snapshot(keys[11])
+        assert take(redis, keys[11], **third) == 0
+        assert snapshot(keys[11]) == lost_before
+        redis.command('HSET', keys[11], 'terms', terms_digest + ' ' + other_digest + ' ', field, terms_text, 'terms:' + other_digest, other_text)
+        redis.command('HSET', keys[11], 'contracts', 2)
+        for wrong in ('', terms_digest, other_digest + ' ' + 'a' * 64):
+            assert take(redis, keys[11], **third, cite=wrong) == 0, wrong
+        assert snapshot(keys[11]) == before
+        kept = snapshot(keys[11])
+        measured_ack, changes = measured_command(redis, lambda: take(redis, keys[11], **third, versions=2, most=3))
+        assert measured_ack == 1 and sum(changes.values()) == 14, changes
+        after = dict(snapshot(keys[11]))
+        assert all(after[name] == value for name, value in kept if name.startswith('terms'))
+        # A count over no money of theirs is one carried with them: the next contract is admitted, and counted after it.
+        redis.command('HSET', keys[11], 'carried', redis.command('HGET', keys[11], 'reserved'), 'slots:creator_month', 2)
+        assert take(redis, keys[11], 'four', 'ctr_four', carry=redis.command('HGET', keys[11], 'carried'), limit=10000) == 1
+        assert redis.command('HGET', keys[11], 'contracts') == '4'
+        print('PASS: each version of the terms is kept once with its first contract; each contract names its own; a changed or missing text, or one version too many, refuses')
         # Activation runs the actual application Lua, not the TypeScript double.
         instant = 1800000000
         def funded_activation(key, action='checkout'):
@@ -225,8 +305,8 @@ def main():
         assert measured_ack == 1
         assert all(value >= 0 for value in switch_changes.values()), switch_changes
         switch_changes = {name: value for name, value in switch_changes.items() if value}
-        assert switch_changes.get('eval') == 1 and sum(switch_changes.values()) == 17, switch_changes
-        print('MEASURED source-bound switch reservation commands:', 17, sorted(switch_changes.items()))
+        assert switch_changes.get('eval') == 1 and sum(switch_changes.values()) == 16, switch_changes
+        print('MEASURED source-bound switch reservation commands:', 16, sorted(switch_changes.items()))
         assert redis.command('HGET', keys[12], 'grant:ctr_switch_after_active').split('|')[-1] == 'ctr_one'
         assert redis.command('HGET', keys[12], 'active:one') == active
         assert redis.command('HGET', keys[12], 'reserved') == '100'
@@ -269,14 +349,14 @@ def main():
         seed(keys[20])
         before = snapshot(keys[20])
         forged_receipt = 'review|one|creator_month|checkout|50|1800000300|1800003600|1800086400|2000000000000'
-        assert redis.command('EVAL', script, 1, keys[20], 'binding', 'review', 'one', 'creator_month', 50, 100, 0, 2, 'ctr_wrong_action', forged_receipt, 'switch') == 0
+        assert redis.command('EVAL', script, 1, keys[20], 'binding', 'review', 'one', 'creator_month', 50, 100, 0, 2, 'ctr_wrong_action', forged_receipt, 'switch', '', 0, '', terms_digest, terms_text, 64, 500) == 0
         assert snapshot(keys[20]) == before
         measured_ack, changes = measured_command(redis, lambda: take(redis, keys[20]))
         assert measured_ack == 1
         assert all(value >= 0 for value in changes.values()), changes
         changes = {name: value for name, value in changes.items() if value}
-        assert changes.get('eval') == 1 and sum(changes.values()) == 15, changes
-        print('MEASURED checkout reservation commands:', 15, sorted(changes.items()))
+        assert changes.get('eval') == 1 and sum(changes.values()) == 14, changes
+        print('MEASURED checkout reservation commands:', 14, sorted(changes.items()))
 
 
         seed(keys[21])
@@ -497,7 +577,7 @@ def main():
             seed(key)
             binding = 'ctr_restart_source|sub_RestartSource01|creator_month|1799999000|paid|1799999000|1800000000'
             receipt = 'review|restart-store|creator_month|checkout|40|1799999300|1800000000|1800000200|2000000000000'
-            redis.command('HSET', key, 'reserved', 40, 'active:restart-store', binding,
+            redis.command('HSET', key, 'reserved', 40, 'contracts', 1, 'active:restart-store', binding,
                           'activated:ctr_restart_source', binding, 'grant:ctr_restart_source', receipt)
             return binding, receipt
         def take_restart(client, key, nonce='ctr_restart_new', **over):
@@ -1535,7 +1615,6 @@ def main():
 
 
         # Actual joint publisher uses canonical app key names only on this disposable CI Redis.
-        import hashlib
         from datetime import datetime, timezone
         joint_ledger='nl:contract-reserve:v1'
         joint_indexes=['nl:plan:ended','nl:plan:paying','nl:share:stores']

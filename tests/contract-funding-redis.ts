@@ -72,10 +72,15 @@ export async function redisPipeline(commands:(string|number)[][]):Promise<unknow
   if(commands.length!==1||commands[0][0]!=='EVAL'||commands[0][2]!==1)throw Error('Expected one activation');
   return activate(commands[0].slice(3));
  }
- const [op,,keys,key,binding,review,store,choice,rawCharge,rawLimit,rawCarry,rawFunded,nonce,receipt,action,sourceSubscription,rawNow]=commands[0];
+ const [op,,keys,key,binding,review,store,choice,rawCharge,rawLimit,rawCarry,rawFunded,nonce,receipt,action,sourceSubscription,rawNow,,digest,terms,versions,most,cite]=commands[0];
  if(op!=='EVAL'||keys!==1||commands.length!==1)throw Error('Expected one contract reservation');
  const h=ledger.get(String(key));
  if(!h||h.get('policy')!==binding||h.get('review')!==review)return[0];
+ if(!String(cite).startsWith(digest+' '))return[0];
+ const listed=h.get('terms')??'',kept=listed.includes(digest+' '),found=h.get('terms:'+digest);
+ if(kept?found!==terms:found!==undefined)return[-1];
+ if(!kept&&listed.split(' ').length-1>=Number(versions))return[-2];
+ const contracts=h.get('contracts')??'0';if(!/^(0|[1-9][0-9]*)$/.test(contracts)||Number(contracts)>1e12)return[0];if(Number(contracts)>=Number(most))return[-3];
  if(!['checkout','switch'].includes(String(action))||!String(receipt).startsWith([review,store,choice,action,''].join('|'))||action==='checkout'&&h.has('active:'+store))return[0];
  const parse=(n:unknown)=>typeof n==='string'&&/^(0|[1-9][0-9]*)$/.test(n)&&Number(n)<=1e12?Number(n):NaN;
  let sourceGrant:string|undefined,sourceCharge:number|undefined;
@@ -94,7 +99,8 @@ export async function redisPipeline(commands:(string|number)[][]):Promise<unknow
   sourceGrant=source[0];
  }
  const reserved=parse(h.get('reserved')),carried=parse(h.get('carried')),charge=parse(String(rawCharge)),limit=parse(String(rawLimit)),carry=parse(String(rawCarry)),funded=parse(String(rawFunded)),slots=parse(h.get('slots:'+choice));
- if(![reserved,carried,charge,limit,carry,funded,slots].every(Number.isSafeInteger)||charge<=0||carried!==carry||reserved<carried||reserved>limit||funded<=0||slots>funded||slots<=0||h.has('pending:'+store)||h.has('grant:'+nonce)||charge>limit-reserved||sourceCharge!==undefined&&sourceCharge>reserved-carried)return[0];
- h.set('slots:'+choice,String(slots-1));h.set('reserved',String(reserved+charge));h.set('pending:'+store,String(nonce));h.set('grant:'+nonce,String(receipt)+(sourceGrant?'|'+sourceGrant:''));
+ if(![reserved,carried,charge,limit,carry,funded,slots].every(Number.isSafeInteger)||charge<=0||carried!==carry||reserved<carried||reserved>limit||funded<=0||slots>funded||slots<=0||h.has('pending:'+store)||h.has('grant:'+nonce)||charge>limit-reserved||sourceCharge!==undefined&&sourceCharge>reserved-carried||Number(contracts)===0&&(reserved>carried||listed!==''))return[0];
+ if(!kept){h.set('terms:'+digest,String(terms));h.set('terms',listed+digest+' ');}
+ h.set('slots:'+choice,String(slots-1));h.set('reserved',String(reserved+charge));h.set('pending:'+store,String(nonce));h.set('cites:'+nonce,String(cite));h.set('contracts',String(Number(contracts)+1));h.set('grant:'+nonce,String(receipt)+(sourceGrant?'|'+sourceGrant:''));
  return lostAck?[]:[1];
 }

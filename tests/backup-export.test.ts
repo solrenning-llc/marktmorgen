@@ -10,6 +10,7 @@
  *   - a snapshot handed back when the command budget or the row cap ran out
  *     (never a partial copy that looks whole);
  *   - a restore that writes over a key the target already has;
+ *   - a restored contract ledger whose terms are missing, changed or not read taken as good, or one told as another;
  *   - the commands spent not counted (each SCAN, and a DUMP and a PEXPIRETIME
  *     per key), or a DUMP sent when the budget was already short;
  *   - a walk that stops at its first page, or loops on a cursor that does not
@@ -19,7 +20,8 @@
  * SCAN can be made to answer in small pages (independent review, 31/10/2026).
  */
 import { MemoryRedis } from "@/lib/redis-memory";
-import { exportSnapshot, restoreSnapshot, type RestoreTarget } from "@/lib/backup-export";
+import { BACKUP_MAX_BYTES, exportSnapshot, restoreSnapshot, type RestoreTarget } from "@/lib/backup-export";
+import { COMMERCIAL_TERMS_LEDGER, LEDGER_COPY_BYTES_MOST, citedBy, commercialTermsDigest } from "@/lib/commercial-terms-digest";
 import { openBackup, sealBackup } from "@/lib/backup-codec";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -43,6 +45,7 @@ function into(db: MemoryRedis): RestoreTarget {
   return {
     exists: async (keys) => keys.map((key) => Number(db.run(["EXISTS", key]))),
     restore: async (key, expiresAt, dump) => db.run(["RESTORE", key, expiresAt ?? 0, Buffer.from(dump, "base64").toString("utf8"), ...(expiresAt ? ["ABSTTL"] : [])]) === "OK",
+    read: async (command) => db.run(command),
   };
 }
 
@@ -160,7 +163,52 @@ async function main(): Promise<void> {
   redis.now = () => T0 + 5;
   const later = await exportSnapshot({ maxRows: 1_000, maxCommands: 10_000, batch: 16, maxBytes: 4_000_000, now: T0 + 5 });
   is("gone, so not in the copy, which is still made", [later.ok, later.ok && later.snapshot.rows.some((r) => r.key === "nl:many:00")], [true, false]);
-  is("a restore of nothing writes nothing and asks nothing", await restoreSnapshot({ version: 1, capturedAt: T0, rows: [] }, { exists: async () => { throw new Error("asked"); }, restore: async () => false }, T0), { ok: true, keys: 0 });
+  is("a restore of nothing writes nothing and asks nothing", await restoreSnapshot({ version: 1, capturedAt: T0, rows: [] }, { exists: async () => { throw new Error("asked"); }, restore: async () => false, read: async () => null }, T0), { ok: true, keys: 0 });
+
+  part("The commercial terms the contract ledger keeps are read back after a restore, each digest recomputed");
+  const terms = JSON.stringify({ schemaVersion: 7, words: "ação — | ".repeat(2_000) });
+  const digest = commercialTermsDigest(terms)!;
+  /** The ledger of one contract, with these fields over it, copied, sealed, opened and restored. */
+  const drill = async (fields: Record<string, string | null>, read?: RestoreTarget["read"]) => {
+    redis.clear();
+    const ledger = { reserved: "50", carried: "0", "pending:one": "ctr_one", "grant:ctr_one": "receipt", "cites:ctr_one": citedBy("ctr_one", digest), terms: `${digest} `, [`terms:${digest}`]: terms, ...fields };
+    redis.run(["HSET", COMMERCIAL_TERMS_LEDGER, ...Object.entries(ledger).filter(([, value]) => value !== null).flat() as string[]]);
+    const copy = await exportSnapshot({ maxRows: 10, maxCommands: 100, batch: 1, maxBytes: 4_000_000, now: T0 + 5 });
+    if (!copy.ok) throw new Error(copy.reason);
+    const empty = new MemoryRedis();
+    empty.now = () => T0 + 5;
+    const target = into(empty);
+    return restoreSnapshot(openBackup(sealBackup(copy.snapshot, key), key), read ? { ...target, read } : target, T0 + 5);
+  };
+  const refused = (reason: string, cited = true) => ({ ok: false, reason, ...(cited ? { digest } : {}), keys: 1 });
+  is("the text whole: restored", await drill({}), { ok: true, keys: 1 });
+  is("a citation that is another contract's: refused", await drill({ "cites:ctr_one": citedBy("ctr_two", digest) }), refused("terms_digest_mismatch"));
+  is("a full ledger is over what one run copies while its review sets neither maxRunBytes nor maxParts, as the registry says", LEDGER_COPY_BYTES_MOST > BACKUP_MAX_BYTES, true);
+  let asked = 0;
+  const gone = { version: 1 as const, capturedAt: T0, rows: [{ key: COMMERCIAL_TERMS_LEDGER, expiresAt: T0 + 10, dump: "AA==" }] };
+  is("a ledger whose end passed while the restore ran: skipped as any other key, and not read", [await restoreSnapshot(gone, { exists: async () => [0], restore: async () => "skipped", read: async () => { asked += 1; return null; } }, T0), asked], [{ ok: true, keys: 0, skipped: 1 }, 0]);
+  for (const [what, ends, answer] of [
+    ["a ledger whose end passed after it was written and before it was read: counted as skipped", T0 + 10, { ok: true, keys: 0, skipped: 1 }],
+    ["one with no end, not there any more: refused", null, { ok: false, reason: "terms_unknown", keys: 1 }],
+  ] as const) {
+    is(what, await restoreSnapshot({ ...gone, rows: [{ ...gone.rows[0], expiresAt: ends }] }, { exists: async () => [0], restore: async () => true, read: async () => ["0", []] }, T0), answer);
+  }
+  is("one with an end, still there without its terms: refused", await restoreSnapshot(gone, { exists: async () => [(asked += 1) > 1 ? 1 : 0], restore: async () => true, read: async () => ["0", []] }, T0), { ok: false, reason: "terms_unknown", keys: 1 });
+  asked = 0;
+  is("and when the database does not say whether it is there: refused", await restoreSnapshot(gone, { exists: async () => { if ((asked += 1) > 1) throw new Error("no answer"); return [0]; }, restore: async () => true, read: async () => ["0", []] }, T0), { ok: false, reason: "terms_unknown", keys: 1 });
+  is("a ledger with no contract yet, so no terms: restored", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "0" }), { ok: true, keys: 1 });
+  is("only money carried from before, so no contract and no terms: restored", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "100", carried: "100" }), { ok: true, keys: 1 });
+  is("carried money and one contract over it, no terms: refused", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "150", carried: "100" }), refused("terms_unknown", false));
+  is("one letter of the text changed: refused", await drill({ [`terms:${digest}`]: terms.replace("ação", "acão") }), refused("terms_digest_mismatch"));
+  is("the same with only money carried from before: a listed text is still checked", await drill({ [`terms:${digest}`]: terms.replace("ação", "acão"), reserved: "100", carried: "100" }), refused("terms_digest_mismatch"));
+  is("the text missing: refused", await drill({ [`terms:${digest}`]: null }), refused("terms_unknown"));
+  is("the text and its place in the list missing, with a contract: refused", await drill({ [`terms:${digest}`]: null, terms: null }), refused("terms_unknown", false));
+  is("a version lost whole while another is kept, and a contract cites it: refused", await drill({ "cites:ctr_two": digest.replace("v7", "v6") }), { ...refused("terms_unknown"), digest: digest.replace("v7", "v6") });
+  is("the list cut short: refused", await drill({ terms: digest }), refused("terms_digest_invalid", false));
+  is("the list holds words, not a digest: refused, and the words are not repeated", await drill({ terms: "words " }), refused("terms_digest_invalid", false));
+  is("the database gives no answer to the read: refused as not read, not as changed", await drill({}, async () => { throw new Error("no answer"); }), refused("terms_unread", false));
+  let reads = 0;
+  is("no answer to the second read: the same", await drill({}, async () => { if (reads++) throw new Error("no answer"); return ["7", ["terms", `${digest} `]]; }), refused("terms_unread", false));
   done();
 }
 

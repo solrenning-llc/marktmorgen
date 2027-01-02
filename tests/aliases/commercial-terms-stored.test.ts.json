@@ -1,0 +1,5 @@
+{
+  "@/lib/redis": "contract-funding-redis.ts",
+  "@/lib/commercial-margin": "commercial-terms-stored-margin.ts",
+  "@/lib/llc-fixed-costs": "llc-fixed-approved-policy.ts"
+}

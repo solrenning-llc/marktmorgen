@@ -28,10 +28,10 @@ test('every published line is a well-formed digest of its own version, and the v
   assert.equal(Math.max(...versions), CURRENT_COMMERCIAL_TERMS.schemaVersion);
 });
 
-test('no contract may be admitted until the terms are stored by digest: the code refuses a policy in force', () => {
-  assert.equal(COMMERCIAL_TERMS_STORED, false);
+test('a contract funding policy may be in force only while the terms are stored by digest, and none is', () => {
+  assert.equal(COMMERCIAL_TERMS_STORED, true);
   assert.equal(CURRENT_CONTRACT_FUNDING_POLICY, null);
   assert.doesNotThrow(() => assertContractAdmissionAllowed(null));
-  assert.throws(() => assertContractAdmissionAllowed(contractFixture().policy), /OWNER-20261121-0000/);
-  assert.doesNotThrow(() => assertContractAdmissionAllowed(contractFixture().policy, true));
+  assert.throws(() => assertContractAdmissionAllowed(contractFixture().policy, false), /OWNER-20261121-0000/);
+  assert.doesNotThrow(() => assertContractAdmissionAllowed(contractFixture().policy));
 });

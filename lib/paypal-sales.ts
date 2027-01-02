@@ -1246,7 +1246,8 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   }
   if (watched === "gone") return { ok: false, reason: "unknown" };
   // PayPal is not asked. An earlier try, or another return at this moment, may have taken the payment: paid or waiting on
-  // PayPal is said as it is, and the notice for the rest says where a receipt would be, never that nothing was charged.
+  // PayPal is said as it is, a look that fails is said as one, and the notice
+  // for the rest says where a receipt would be, never that nothing was charged.
   if (watched === "changed") {
     try {
       const now = await standing(order, opened);

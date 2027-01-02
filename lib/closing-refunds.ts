@@ -476,6 +476,11 @@ export async function giveBackUnused(
         disputed = charges.some((c) => c.charge.disputed === true);
         const gone = charges.reduce((sum, c) => sum + c.refunded + c.away, 0);
         left = Math.min(stillToGive(row.unused, gone), Math.max(0, (row.paid.tot ?? row.paid.amt) - gone));
+        // What an earlier day took as given, one since failed among it, is never what the member is told by.
+        if ((row.paid.back ?? 0) > row.unused - left) {
+          row.paid = { ...row.paid, back: row.unused - left || undefined };
+          await ops.settle(row.paid.r);
+        }
         const next = left > 0 && round < intents.length ? charges.find((c) => c.room > 0) : undefined;
         if (!next) break;
         const give = Math.min(left, next.room);

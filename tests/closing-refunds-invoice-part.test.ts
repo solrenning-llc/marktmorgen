@@ -28,6 +28,8 @@ let made: Refund[] = [];
 let posts: [string, number][] = [];
 /** What Stripe says of a refund just asked for. */
 let answers = "succeeded";
+/** Stripe makes no refund, and says so with a 500. */
+let down = false;
 const refunded = (pi: string) => made.filter((r) => r.pi === pi && r.status !== "failed").reduce((sum, r) => sum + r.amount, 0);
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -56,6 +58,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     const amount = Number(body.get("amount"));
     posts.push([pi, amount]);
     if (amount > charges.get(pi)!.amount - refunded(pi)) return Response.json({ error: { type: "invalid_request_error", code: "charge_exceeds_refundable", message: "too much" } }, { status: 400 });
+    if (down) return Response.json({ error: { type: "api_error", message: "synthetic" } }, { status: 500 });
     made.push({ pi, amount, inv: String(body.get("metadata[closing_refund]")), status: answers });
     return Response.json({ id: `re_closeshare${made.length}`, object: "refund", amount, currency: "usd", payment_intent: pi, status: answers, metadata: { closing_refund: body.get("metadata[closing_refund]") } });
   }
@@ -155,6 +158,10 @@ async function main() {
   is("with the closing's calls used up before any wait, the member is told of the whole, as on main", [posts, run.saved.r, run.saved.f, run.out.unmade.map((u) => u.amount)], [[], "over", 1, [5000]]);
   run = await closing({ charges: held, final: true, calls: 9, back: 1000, made: [refund(A, 1000, INVOICE, "pending")] });
   is("and after one, of the $40", [posts, run.saved.r, run.saved.f, run.out.unmade.map((u) => u.amount)], [[], "over", 1, [4000]]);
+  down = true;
+  run = await closing({ charges: held, final: true, back: 1000, made: [refund(A, 1000, INVOICE, "failed")] });
+  down = false;
+  is("and the $10 that failed since is not taken as given any more, also when Stripe does not answer a new one", [posts, run.saved.r ?? null, run.saved.back ?? null, run.out.failed], [[[A, 1000]], null, null, 1]);
   const failed = (times: number) => Array.from({ length: times }, () => refund(A, 1000, INVOICE, "failed"));
   run = await closing({ charges: held, final: true, made: [...failed(2), refund(A, 1000, INVOICE, "pending")] });
   is("one that failed twice is still waited for", [posts, run.saved.r ?? null], [[], null]);

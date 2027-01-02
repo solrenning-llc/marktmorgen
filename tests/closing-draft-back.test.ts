@@ -171,12 +171,35 @@ async function main() {
   }
 
   for (const how of ["busy", "outage"] as const) {
-    part(`A draft that fails every day (${how}) is asked for in three runs, and then holds nobody, on its page or after it`);
+    part(`A draft that fails every day (${how}) holds nobody from its third failure on, on its page or after it`);
     const { daily, told } = await setup([DRAFT, SECOND]);
     later = [{ ...sub, id: "sub_ClosingMember03", metadata: { ...sub.metadata }, pause_collection: PAUSED }];
     refusals.set(DRAFT, [how, how, how, how]);
-    is("the first and the second", [await daily(0), calls, await daily(1), calls, later[0].pause_collection, told], [HELD, [ON], HELD, [ON], PAUSED, []]);
-    is("the third lets everyone go, and the other draft on", [await daily(2), calls, advancing(), mark(), later[0].pause_collection, told], [FREE, [ON, ON2, SAYS, "POST /subscriptions/sub_ClosingMember03"], [false, true], null, null, [HANDLE]]);
+    is("the first and the second", [await daily(0), calls, await daily(1), calls, later[0].pause_collection, told], [HELD, [ON, ON2], HELD, [ON, ON2], PAUSED, []]);
+    is("the third lets everyone go", [await daily(2), calls, advancing(), mark(), later[0].pause_collection, told], [FREE, [ON, ON2, SAYS, "POST /subscriptions/sub_ClosingMember03"], [false, true], null, null, [HANDLE]]);
+  }
+
+  part("Two drafts of one member that fail every day: each has its own count, and both reach it the same day");
+  {
+    const { daily } = await setup([DRAFT, SECOND]);
+    for (const id of [DRAFT, SECOND]) refusals.set(id, ["busy", "busy", "busy", "busy"]);
+    is("held twice", [await daily(0), calls, await daily(1), calls], [HELD, [ON, ON2], HELD, [ON, ON2]]);
+    is("then let go", [await daily(2), calls, mark()], [FREE, [ON, ON2, SAYS], null]);
+  }
+
+  part("A count that does not read lets nobody go");
+  {
+    const { daily } = await setup();
+    refusals.set(DRAFT, ["busy", "busy", "busy", "busy"]);
+    const real = redis.pipeline;
+    for (const [day, count] of [null, "many", undefined].entries()) {
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const out = await real.call(redis, commands);
+        return commands[0]?.[0] === "HINCRBY" && String(commands[0][2]).startsWith("t:") ? [count] : out;
+      }) as typeof redis.pipeline;
+      is(`${count}`, [await daily(day), mark()], [HELD, ENDED_AT]);
+    }
+    redis.pipeline = real;
   }
 
   part("The draft goes on and the member's own write then fails: the next day both again");

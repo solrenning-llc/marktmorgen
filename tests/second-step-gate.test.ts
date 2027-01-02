@@ -1421,6 +1421,8 @@ async function main(): Promise<void> {
   is("no session cookie while the reset could not be called off", riaIn, "");
   is("and the session it opened is closed again, with the one from the recovery address", [await riaSessions(), await emailForSession(riaLocked)], [openBefore - 1, null]);
   is("the browser's earlier session stays", await emailForSession(riaEarlier), RIA4355);
+  const riaTold = mails.filter((m) => m.to === RIA4355 && m.subject === "What your recovery address opened was closed").map((m) => m.text);
+  is("the account is told what was used, never that it was logged in", [riaTold.length, riaTold.every((text) => text.includes("a code or a passkey was just used to log in to your account") && !text.includes("logged in with"))], [1, true]);
   is("the reset still waits, for a later login to call off", (JSON.parse(String((await redis.pipeline([["GET", riaRecord]]))[0])) as { reset?: number }).reset, riaDue);
   const riaWrite = (c: (string | number)[]) => (c[0] === "SET" || c[0] === "EVAL" || c[0] === "EVALSHA") && c.includes(riaRecord);
   const riaFaulty = async (answer: (commands: (string | number)[][], run: typeof realPipeline) => Promise<unknown[]>) => {

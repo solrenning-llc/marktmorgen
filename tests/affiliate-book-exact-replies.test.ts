@@ -219,6 +219,28 @@ for (const [label, alter] of STATE_SHAPES) {
   });
 }
 
+// #4741, then 51LL on it: the replies exact, only what is stored out of shape (a mark missing or not "0"/"1" beside a
+// time, a time missing beside a mark). Never the "not kept" or "a day" a valid mark says, and never null either: null
+// refuses every affiliate's page of the store until the book's keep runs out, with nothing to rewrite it. It is a book
+// to work out again, paid as any refresh is, which writes it whole.
+const STORED_OUT_OF_SHAPE: [string, Alter][] = [
+  ["the kept mark stored as text not 0 or 1", meta([String(NOW - 60), "?", "0"])],
+  ["the kept mark missing from an existing book", meta([String(NOW - 60), null, "0"])],
+  ["the retry mark stored as text not 0 or 1", meta([String(NOW - 60), "1", "?"])],
+  ["the retry mark missing from an existing book", meta([String(NOW - 60), "1", null])],
+  ["the time missing while the book is present", meta([null, "1", "0"])],
+  ["the time stored as 0 beside both marks", meta(["0", "1", "0"])],
+];
+for (const [label, alter] of STORED_OUT_OF_SHAPE) {
+  test(`state, ${label}: a book to work out again, not kept, never null`, async () => {
+    await seedBook();
+    const result = await withReplies(alter, () => snapshotState(SHOP, AFF));
+    assert.ok("value" in result && result.value !== null, `${label}: a state`);
+    const state = (result as { value: NonNullable<Awaited<ReturnType<typeof snapshotState>>> }).value;
+    assert.deepEqual([state.at, state.kept, needsRefresh(state, NOW)], [0, false, true], `${label}: out of date, nothing kept read from it`);
+  });
+}
+
 test("state: the approved affiliate's load is refused on a null state, before anything is taken", () => {
   const admission = readFileSync("lib/affiliate-page-admission.ts", "utf8");
   const read = admission.lastIndexOf("const state = await snapshotState(store, affiliate.id);");

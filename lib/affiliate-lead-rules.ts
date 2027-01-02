@@ -256,7 +256,7 @@ export function parseLead(raw: unknown): LeadRecord | null {
  * with, so nothing that settles the caps, the budget or a booking's readiness (its time, amount, currency, terms,
  * state, call's end, payment) and nothing a person's copy reads (the address) is ever filled in with a default.
  * parseLead fills a field of another type with 0, "usd" or "open", which can take a lead out of the month's budget
- * or the day's cap; it is what the book shows, never what a decision, a credit or a deletion is made from.
+ * or the day's cap: nothing is decided, credited, copied or paid from it (the book reads its leads exactly too).
  */
 export function parseLeadExact(raw: unknown): LeadRecord | null {
   const lead = parseLead(raw);

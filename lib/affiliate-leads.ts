@@ -149,16 +149,20 @@ export async function contactFor(store: Store, email: string, before: number, ch
   if (!affiliatesOn(store) || !creditsContacts(store.affiliates) || !store.statsId || !email || !isRedisConfigured()) return "";
   const address = normaliseEmail(email);
   if (!EMAIL_PATTERN.test(address)) return "";
-  const reply = repliesFor(await redisPipeline([["HGET", leadsKey(store.statsId), leadId(store.statsId, address)]]), 1);
+  const id = leadId(store.statsId, address);
+  const reply = repliesFor(await redisPipeline([["HGET", leadsKey(store.statsId), id]]), 1);
   if (!reply) throw new UnknownReplyError("an affiliate's contact");
   const [raw] = reply;
   if (raw === null) return "";
   const lead = parseLeadExact(raw);
-  if (!lead) throw new UnknownReplyError("an affiliate's contact");
+  // A readable record under this buyer's field whose id is another field's is not this buyer's lead (Codex
+  // P-20261119-0458): it does not read exactly, so it throws like any other, never credits and is never "no lead".
+  // Nor is one that carries another person's address: the fingerprint is of the address written any way.
+  if (!lead || lead.id !== id || (lead.email !== "" && canonicalEmail(lead.email) !== canonicalEmail(address))) {
+    throw new UnknownReplyError("an affiliate's contact");
+  }
   if (!lead.email || lead.state === "reversed") return "";
   if (!(lead.at > 0 && lead.at < before) || (checkout && lead.ref === checkout)) return "";
-  // The fingerprint is of the address written any way; the address kept must be the same person's.
-  if (canonicalEmail(lead.email) !== canonicalEmail(address)) return "";
   return lead.aff;
 }
 
@@ -264,7 +268,9 @@ export async function readLeads(store: Pick<Store, "statsId">): Promise<LeadReco
   const out: LeadRecord[] = [];
   for (let i = 0; i < list.length; i += 2) {
     const lead = parseLeadExact(list[i + 1]);
-    if (!lead) throw new UnknownReplyError("an affiliate program's lead");
+    // A readable record under another field is not this lead: deciding it by its embedded id would write a
+    // second field and leave the original behind, so the program's money would no longer have one lead a person.
+    if (!lead || lead.id !== list[i]) throw new UnknownReplyError("an affiliate program's lead");
     out.push(lead);
   }
   return out;
@@ -280,12 +286,17 @@ export async function readLeads(store: Pick<Store, "statsId">): Promise<LeadReco
  */
 export async function leadOf(store: Pick<Store, "statsId">, email: string): Promise<LeadRecord | null> {
   if (!store.statsId || !isRedisConfigured() || !email) return null;
-  const replies = repliesFor(await redisPipeline([["HGET", leadsKey(store.statsId), leadId(store.statsId, email)]]), 1);
+  const id = leadId(store.statsId, email);
+  const replies = repliesFor(await redisPipeline([["HGET", leadsKey(store.statsId), id]]), 1);
   if (!replies) throw new UnknownReplyError("a person's affiliate lead");
   const [raw] = replies;
   if (raw === null) return null;
   const lead = parseLeadExact(raw);
-  if (!lead) throw new UnknownReplyError("a person's affiliate lead");
+  // An already anonymised address is valid; any other identity must be the person whose field was read.
+  // Otherwise the copier could mistake an inconsistent record for this person having no lead at all.
+  if (!lead || lead.id !== id || (lead.email !== "" && canonicalEmail(lead.email) !== canonicalEmail(email))) {
+    throw new UnknownReplyError("a person's affiliate lead");
+  }
   return lead;
 }
 
@@ -314,7 +325,9 @@ export type DecisionResult = { ok: true; changed: number } | { ok: false; reason
  *   reopen   a reversal taken back.
  *
  * Asked for leads that are not in a state for it, nothing is changed and the
- * answer says why. When the program's leads cannot be read exactly, it throws
+ * answer says why. A lead that already is as asked (part of a decision whose
+ * answers were lost, asked again) is left as it is and counted as decided, so
+ * the rest can be; for a reversal, only with the same reason. When the program's leads cannot be read exactly, it throws
  * UnknownReplyError (readLeads) and nothing is written.
  */
 export async function decideLeads(store: Store, ids: string[], decision: LeadDecision, why: string = ""): Promise<DecisionResult> {
@@ -331,21 +344,29 @@ export async function decideLeads(store: Store, ids: string[], decision: LeadDec
       const chosen = wanted.map((id) => byId.get(id)).filter((l): l is LeadRecord => Boolean(l));
       if (chosen.length !== wanted.length) return { ok: false, reason: "unknown" };
       const now = Math.floor(Date.now() / 1000);
+      const made = (l: LeadRecord) => (decision === "approve" ? l.state === "approved" : decision === "reverse" ? l.state === "reversed" && l.why === why : l.state === "open");
+      const left = chosen.filter((l) => !made(l));
+      if (!left.length) return { ok: true, changed: chosen.length };
       let next: LeadRecord[];
       if (decision === "approve") {
         // Judged as the book judges them: the caps, the budget and a booking's call where its buyer moved it.
-        const status = new Map(settleLeads(all, now, () => 0, await bookingEnds(chosen)).map((s) => [s.lead.id, s.status]));
-        if (chosen.some((l) => status.get(l.id) !== "needs approval")) return { ok: false, reason: "not_ready" };
-        next = chosen.map((l) => ({ ...l, state: "approved", d: now, why: "" }));
+        const status = new Map(settleLeads(all, now, () => 0, await bookingEnds(left)).map((s) => [s.lead.id, s.status]));
+        if (left.some((l) => status.get(l.id) !== "needs approval")) return { ok: false, reason: "not_ready" };
+        next = left.map((l) => ({ ...l, state: "approved", d: now, why: "" }));
       } else if (decision === "reverse") {
-        if (chosen.some((l) => l.state === "reversed")) return { ok: false, reason: "not_ready" };
-        next = chosen.map((l) => ({ ...l, state: "reversed", d: now, why: why as LeadReason }));
+        if (left.some((l) => l.state === "reversed")) return { ok: false, reason: "not_ready" };
+        next = left.map((l) => ({ ...l, state: "reversed", d: now, why: why as LeadReason }));
       } else {
-        if (chosen.some((l) => l.state !== "reversed")) return { ok: false, reason: "not_ready" };
-        next = chosen.map((l) => ({ ...l, state: "open", d: 0, why: "" }));
+        if (left.some((l) => l.state !== "reversed")) return { ok: false, reason: "not_ready" };
+        next = left.map((l) => ({ ...l, state: "open", d: 0, why: "" }));
       }
-      await redisPipeline(next.map((l) => ["HSET", leadsKey(statsId), l.id, JSON.stringify(l)]));
-      return { ok: true, changed: next.length };
+      // Each lead's write read exactly (#4753, rule 24): one reply of its own per HSET, the integer 0 or 1 (the field was
+      // there, so 0 when it is rewritten). Anything else, a short, missing, null, text or out-of-range reply, is a write
+      // not known to have landed: thrown, so the studio says it could not save and the creator can decide again (the
+      // ones that landed are as asked by then, and only the rest is written), never "approved" or "reversed" over an unchanged record.
+      const written = repliesFor(await redisPipeline(next.map((l) => ["HSET", leadsKey(statsId), l.id, JSON.stringify(l)])), next.length);
+      if (!written || written.some((reply) => reply !== 0 && reply !== 1)) throw new UnknownReplyError("a decision on affiliate leads");
+      return { ok: true, changed: chosen.length };
     });
   } catch (error) {
     if (error instanceof LockBusyError) return { ok: false, reason: "busy" };
@@ -375,7 +396,11 @@ export async function forgetLeadPerson(store: Store, email: string): Promise<num
     // again (rule 24).
     if (raw === null) return 0;
     const kept = typeof raw === "string" && parseLead(raw) ? (JSON.parse(raw) as Record<string, unknown>) : null;
-    if (!kept || typeof kept.email !== "string") throw new UnknownReplyError("a person's affiliate lead");
+    // Under this person's field, only their own address or none: another's is not theirs to take off. The id inside is
+    // not asked here: a record that names another id and holds this person's address must still lose the address.
+    if (!kept || typeof kept.email !== "string" || (kept.email !== "" && canonicalEmail(kept.email) !== canonicalEmail(email))) {
+      throw new UnknownReplyError("a person's affiliate lead");
+    }
     // The program's kept book shows the address masked (lib/affiliate-book-snapshot.ts): deleted whole, worked out again at the next load.
     // After the address comes off the lead, so a refresh that read the lead before is thrown away by the raised version and one that
     // reads it after never sees the address; and again when the address is already off, so a deletion tried again after this step

@@ -411,7 +411,8 @@ export async function POST(request: NextRequest) {
     if (error instanceof StoreFullError) return fail("store_full", 409);
     // The studio requests a read of the whole program needs were not taken: nothing was read or saved.
     if (error instanceof StudioNotPaidError) return fail("studio_used", 429);
-    // A reply that could not be read exactly (the program's people, for the partner-share cap): nothing was saved.
+    // A reply that could not be read exactly: nothing was saved (the program's people, for the partner-share cap), or
+    // part of a decision on leads may have been (decideLeads).
     if (error instanceof UnknownReplyError) {
       console.error("changing the affiliate programme stopped on an unknown reply", error);
       return fail("unavailable", 503);

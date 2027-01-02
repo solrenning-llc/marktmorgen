@@ -191,6 +191,13 @@ export async function snapshotState(store: Store, id: string): Promise<SnapshotS
     const counts = [wholeText(meta[0]), countOf(replies[1]), wholeText(replies[2]), wholeText(replies[3])];
     if (kept === undefined || short === undefined || counts.some((n) => n === null)) return null;
     const [when, bytes, triedAt, count] = counts as number[];
+    // A book kept says when it was worked out and both marks, each "0" or "1". With no book, or with anything else stored
+    // (a mark missing or not "0"/"1" beside a time, a time missing beside a mark or a part), nothing of it is read: never
+    // "a day" or "not kept" (#4741), and never null either: the replies were exact, and null would refuse every
+    // affiliate's page of the store until the book's keep ran out, with nothing to rewrite it (51LL). The next load pays
+    // for the refresh, which writes it whole. Null stays for a reply of unknown shape.
+    const mark = (value: string | null) => value === "0" || value === "1";
+    if (!when || !mark(kept) || !mark(short)) return { at: 0, kept: false, freshFor: BOOK_FRESH_SECONDS, sliceBytes: 0, triedAt, tries: count };
     return { at: when, kept: kept === "1", freshFor: short === "1" ? BOOK_SHORT_SECONDS : BOOK_FRESH_SECONDS, sliceBytes: bytes, triedAt, tries: count };
   } catch {
     return null;

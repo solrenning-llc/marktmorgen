@@ -139,7 +139,7 @@ import { plainAmount } from "@/lib/money";
 import { alertCreator } from "@/lib/phone-alerts";
 import { bumpsFromMeta } from "@/lib/bundle-rules";
 import { affiliatesWords } from "@/lib/buyer-words/affiliates";
-import { type LeadKind, type LeadReason, type LeadStatus, type SettledLead, leadsKey, parseLead, readRefundMark, settleLeads } from "@/lib/affiliate-lead-rules";
+import { type LeadKind, type LeadReason, type LeadRecord, type LeadStatus, type SettledLead, leadsKey, parseLeadExact as parseLead, readRefundMark, settleLeads } from "@/lib/affiliate-lead-rules";
 import { readMoves } from "@/lib/call-records";
 import { leadWords } from "@/lib/buyer-words/affiliate-leads";
 import { formatMoney } from "@/lib/money";
@@ -5380,6 +5380,18 @@ function bookRecords<T>(reply: unknown, parse: (raw: string) => T | null, what: 
   });
 }
 
+/**
+ * The leads of the book, each read whole (parseLeadExact, the only reading this file has, as readLeads does: an amount kept as text is no reading, never
+ * a commission of 0) and under its own field, which is its id also after its address is anonymised: never pay or judge
+ * another record.
+ */
+function bookLeadRecords(reply: unknown, seen?: (record: LeadRecord, field: string, raw: string) => void): LeadRecord[] {
+  return bookRecords(reply, parseLead, "the leads in the book", (record, field, raw) => {
+    if (record.id !== field) throw new UnknownReplyError("the identity of a lead in the book");
+    seen?.(record, field, raw);
+  });
+}
+
 /** A hash of counts (HINCRBY): each a whole number as Redis writes it, or UnknownReplyError, never a zero. */
 function bookCounts(reply: unknown, what: string): Map<string, number> {
   return new Map(
@@ -5535,7 +5547,7 @@ export async function readBook(store: Store, only?: string, limits: { deadline?:
   const written = new Set(referrals.map((r) => r.ref));
   const everything = [...referrals, ...partnerLines, ...recurringLines.filter((r) => !written.has(r.ref))];
   // All of them, read whole: the caps and the budget are counted across the program.
-  const leads = bookRecords(leadsReply, parseLead, "the leads in the book", from(leadsKey(statsId)));
+  const leads = bookLeadRecords(leadsReply, from(leadsKey(statsId)));
   // A booking's lead is reversed by a refund in full of its booking, read with the sales' refunds.
   const bookings = leads.filter((l) => l.kind === "booking" && l.pi);
   let refunds = new Map<string, number>();
@@ -7005,6 +7017,8 @@ export async function idleSweep(store: Store, nowMs: number = Date.now(), deadli
   if (!replies) throw new UnknownReplyError("the affiliate book");
   const [peopleReply, salesReply, leadsReply, payoutsReply] = replies;
   const everyone = bookRecords(peopleReply, parseAffiliate, "the affiliates in the book");
+  // A lead kept under another one's place stops it here, before anybody is judged by one.
+  bookLeadRecords(leadsReply);
   const inviter = new Map(everyone.filter((a) => a.by).map((a) => [a.id, a.by as { id: string; percent: number }]));
   const lastActive = new Map<string, number>();
   const owedHigh = new Map<string, number>();

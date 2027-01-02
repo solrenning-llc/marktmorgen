@@ -47,7 +47,7 @@ import type { CallPackage } from "@/lib/call-package-rules";
 import type { PodcastRef } from "@/lib/podcast-rules";
 import { cache } from "react";
 import { pointDomain } from "@/lib/domains";
-import { rememberListing } from "@/lib/directory-index";
+import { dropWhenSalesStop, rememberListing } from "@/lib/directory-index";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type FencedChange, type Held, LockBusyError, applyIfHeld, deleteIfHeldOnly, holdLock, releaseLock, releaseLockStrict, setIfHeld, takeLock } from "@/lib/redis-lock";
@@ -2209,7 +2209,15 @@ async function withStore<T>(email: string, work: (store: Store, save: Save, held
     if (!store.catalog.id) store = await moveToRecords(owner, store, raw as string, held);
     let current = store;
     const save: Save = async (next, change = {}) => {
-      current = await commit(owner, held, current, next, change);
+      const before = current;
+      try {
+        current = await commit(owner, held, current, next, change);
+      } catch (error) {
+        // The write may have landed with its answer lost: a retry would then find a store that already sells nothing.
+        await dropWhenSalesStop(before, next);
+        throw error;
+      }
+      await dropWhenSalesStop(before, current);
       return current;
     };
     return await work(store, save, held);

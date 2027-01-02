@@ -13,6 +13,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   DIRECTORY_CACHE,
+  DIRECTORY_SAVES,
   INDEX_DIRECTORY_AT,
   forgetListing,
   listedCount,
@@ -106,6 +107,12 @@ test("a save drops the directory's kept rows, so taking a store out is immediate
   await rememberListing(store("s6", { directory: false }));
   const [kept] = await redisPipeline([["GET", DIRECTORY_CACHE]]);
   assert.equal(kept, null);
+  // Rows being built meanwhile are never shown either: the count they were read under has moved (#5200).
+  const count = async () => Number((await redisPipeline([["GET", DIRECTORY_SAVES]]))[0]) || 0;
+  const before = await count();
+  await rememberListing(store("s6"));
+  await forgetListing("s6");
+  assert.equal(await count(), before + 2);
 });
 
 test("search engines are asked to show it only once there is a catalog", () => {

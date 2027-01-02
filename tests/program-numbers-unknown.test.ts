@@ -244,7 +244,7 @@ async function main(): Promise<void> {
   const overflowRow = (await readDirectory()).find((r) => r.handle === "breadhouse");
   is("the directory shows the row with an overflowing sale without numbers, never $∞", overflowRow?.numbers, null);
   const [keptOverflow] = await redisPipeline([["GET", "nl:dir:page"]]);
-  const keptOverflowRow = typeof keptOverflow === "string" ? (JSON.parse(keptOverflow) as { handle: string; numbers: unknown }[]).find((r) => r.handle === "breadhouse") : undefined;
+  const keptOverflowRow = typeof keptOverflow === "string" ? (JSON.parse(keptOverflow) as { rows: { handle: string; numbers: unknown }[] }).rows.find((r) => r.handle === "breadhouse") : undefined;
   is("and the page kept for the next visitors holds no $0 for it", keptOverflowRow === undefined || keptOverflowRow.numbers === null, true);
   await redisPipeline([["DEL", "nl:dir:page"], ["HDEL", `nl:aff:${sid}:sales`, "cs_bad"]]);
 
@@ -261,7 +261,7 @@ async function main(): Promise<void> {
   is("the program is still listed", row?.handle, "breadhouse");
   is("with no numbers rather than 0 affiliates and $0 paid", row?.numbers, null);
   const [kept] = await redisPipeline([["GET", "nl:dir:page"]]);
-  const keptRow = typeof kept === "string" ? (JSON.parse(kept) as { handle: string; numbers: unknown }[]).find((r) => r.handle === "breadhouse") : undefined;
+  const keptRow = typeof kept === "string" ? (JSON.parse(kept) as { rows: { handle: string; numbers: unknown }[] }).rows.find((r) => r.handle === "breadhouse") : undefined;
   is("and any page kept for the next visitors holds no zeros for it", keptRow === undefined || keptRow.numbers === null, true);
   await redisPipeline([["DEL", "nl:dir:page"]]);
   is("read exactly again, the directory shows the real numbers", (await readDirectory()).find((r) => r.handle === "breadhouse")?.numbers?.paidCents, 300);

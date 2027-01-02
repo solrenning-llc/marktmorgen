@@ -97,7 +97,7 @@ export type Seller = { name: string; address: string | null; handles: Set<string
 /** An amount Stripe gives: a whole number of the currency's smallest unit, never negative. */
 const amount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 /** The last second a Date can hold (8.64e15 ms): a later charge date cannot be written, so it is not a date. */
-const LAST_SECOND = 8_640_000_000_000;
+export const LAST_SECOND = 8_640_000_000_000;
 const CURRENCY = /^[a-z]{3}$/;
 const CHARGE_ID = /^(ch|py)_[A-Za-z0-9]{6,255}$/;
 const LINE_ID = /^li_[A-Za-z0-9]{6,255}$/;

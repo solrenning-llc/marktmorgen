@@ -126,7 +126,7 @@ export function notIncludedText(label: string, skipped: { reference: string; why
   const lines = [
     "Receipts not in this download",
     "",
-    `Sales paid from ${label} (UTC).`,
+    `Days asked for: ${label} (UTC).`,
     `${included} ${included === 1 ? "receipt is" : "receipts are"} in this download. ${skipped.length === 1 ? "This sale has" : `These ${skipped.length} sales have`} no receipt in it, each with its Stripe reference and the reason:`,
     "",
     ...skipped.map((s) => `${s.reference}: ${SKIP_WORDS[s.why]}`),

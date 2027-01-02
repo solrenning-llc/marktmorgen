@@ -304,6 +304,16 @@ async function main(): Promise<void> {
   const aloneEntries = alone.status === 200 ? unzip(new Uint8Array(await alone.arrayBuffer())) : [];
   is("alone, it is still named: a file with no receipt that says so", [alone.status, aloneEntries.map((e) => e.name), new TextDecoder().decode(aloneEntries[0]?.data).includes("0 receipts are in this download")], [200, [LEFT_OUT_FILE], true]);
 
+  const words = new TextDecoder().decode(aloneEntries[0]?.data);
+  is("the file names the days asked, and does not say that the sale was paid in them", [words.split("\n")[2], words.includes("it may not be from these days"), /paid (from|in) October/.test(words)], ["Days asked for: October 1, 2026 to October 31, 2026 (UTC).", true, false]);
+  for (const created of [-1, 0, 8_640_000_000_001]) {
+    await refill();
+    listed = [sale(ref("dayodd"), OCT(9), {}, { created })];
+    const odd = await get(`store=${store.sid}&month=2026-10`);
+    const oddEntries = odd.status === 200 ? unzip(new Uint8Array(await odd.arrayBuffer())) : [];
+    is(`a charge time of ${created} is no day: the sale is named, never passed over`, [odd.status, new TextDecoder().decode(oddEntries.find((e) => e.name === LEFT_OUT_FILE)?.data).includes(`${ref("dayodd")}: the day it was paid could not be read`)], [200, true]);
+  }
+
   part("Over the cap: refused with the count, before anything is read or numbered");
   await refill();
   listed = Array.from({ length: RECEIPT_BATCH_MAX + 1 }, (_, i) => sale(ref(`many${String(i).padStart(4, "0")}`), OCT(1 + (i % 28))));

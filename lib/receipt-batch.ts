@@ -37,6 +37,7 @@ import {
   type Receipt,
   type ReceiptRead,
   type Seller,
+  LAST_SECOND,
   ownCharge,
   receiptDrawable,
   receiptFrom,
@@ -116,7 +117,8 @@ function saleIn(row: Record<string, unknown>, handles: Set<string>, range: { fro
   if (typeof store !== "string" || !handles.has(store)) return false;
   if (mode !== "payment" || paid !== "paid" || ownField(row, "amount_total") === 0) return false;
   const at = field(ownCharge(ownField(row, "payment_intent")), "created");
-  if (typeof at === "number" && Number.isSafeInteger(at)) return at >= range.from && at < range.to;
+  // A time no charge can have proves no day, so it keeps no sale out either.
+  if (typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= LAST_SECOND) return at >= range.from && at < range.to;
   return "undated";
 }
 

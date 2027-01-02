@@ -175,17 +175,21 @@ export async function readJoinToken(token: string): Promise<Grant | null> {
   }
 }
 
-export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok: false; reason: "expired" | "full" };
+export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok: false; reason: "expired" | "full" | "busy" };
 
 /**
  * Presses the button: the address joins the list as someone who asked to
  * hear from the creator. The link is used up, so a forwarded email cannot
  * sign anybody else up. `read` is the link as the route has just read it, which is not read again: the write below looks
- * at the link itself.
+ * at the link itself. "busy" is a press that the store has no public request left for: nothing is written, and the
+ * link still works later.
  */
 export async function confirmJoin(token: string, store: Store | null, read?: Grant): Promise<ConfirmResult> {
   const grant = read ?? (await readJoinToken(token));
   if (!grant || !store || store.statsId !== grant.s || !store.listId) return { ok: false, reason: "expired" };
+  // Paid before it spends, as a waitlist's press (lib/waitlist.ts confirmSpot): however many presses read the link
+  // before one used it up, each takes one of the store's public requests for its write, or writes nothing.
+  if (!(await takePublicRequest(store, "public"))) return { ok: false, reason: "busy" };
   // The list's room in the store's data room is its room too: past it, the address is not added, as on a full list.
   // Fenced by its own link (#4268, as lib/waitlist.ts confirmSpot): the person's erasure deletes the link (its erasure
   // note) and writes the erasure print, so a confirmation whose link was read before the erasure and whose write lands
@@ -197,7 +201,8 @@ export async function confirmJoin(token: string, store: Store | null, read?: Gra
   // The link went while it was being used (an erasure, its seven days, or another press that used it up), or the
   // person is being deleted: this press wrote nothing, so it says what a link already gone says.
   if (added.gone) return { ok: false, reason: "expired" };
-  if (added.full) return { ok: false, reason: "full" };
+  // A full list answers before the link is looked at, so it is looked at here: a link that went is never said as "full".
+  if (added.full) return { ok: false, reason: (await readJoinToken(token)) ? "full" : "expired" };
   await redisPipeline([["DEL", tokenKey(token)]]);
   // A confirmed sign-up: they came back on their own, so the CRM may keep fields about them again (lib/crm.ts, personReturned; C3-125).
   // When they asked to join, not when the link was used: an old link used again is not a return (Codex D, #2287).

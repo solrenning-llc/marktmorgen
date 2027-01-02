@@ -1670,7 +1670,7 @@ try {
     await Promise.all([person.waitForURL(/status=joined/), person.getByRole("button", { name: "Yes, join the list" }).click()]);
     is("pressed, they are on the list", await words(person.locator("h1")), "Welcome to Harbor Kitchen Local's list");
     await open(person, local(link));
-    is("and the link is used up", await words(person.locator("h1")), "This link does not work");
+    is("and the link is used up", await words(person.locator("h1")), "This link has expired");
     await person.close();
   }
 

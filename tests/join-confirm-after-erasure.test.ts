@@ -19,6 +19,11 @@ import { leadsKey, parseContact, upsertContact } from "@/lib/contacts";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { erasePerson } from "@/lib/person-erasure";
 import { askToJoin, confirmJoin } from "@/lib/store-join";
+import { dataUsed, noteData } from "@/lib/store-data";
+import { contentRoomFor } from "@/lib/store-data-rules";
+import { givePublicRequests, takePublicRequest } from "@/lib/traffic";
+import { givingWords } from "@/lib/buyer-words/giving";
+import { joinWords } from "@/lib/buyer-words/join";
 import { ERASURE_SECONDS } from "@/lib/waitlist";
 import { paidPeriod } from "./billing-period-fixture";
 import { ROOM } from "./data-room";
@@ -244,6 +249,54 @@ async function main(): Promise<void> {
   redis.pipeline = line as typeof redis.pipeline;
   is("each reads the link once, and looks at it again in its write alone; before, each read it twice", [reads, fenced], [3, 3]);
   is("the first to write joins, and the others are told that the link does not work", answers.map((at) => at?.split("status=")[1]), ["joined", "expired", "expired"]);
+  const at = Date.now();
+  part("Each press pays for its write first: with no public request left it writes nothing, and the link works later");
+  const taken = async (run: () => Promise<unknown>) => {
+    let n = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands.some((c) => c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:contact-fenced-write-if:"))) n += 1;
+      return line(commands);
+    }) as typeof redis.pipeline;
+    const said = await run();
+    redis.pipeline = line as typeof redis.pipeline;
+    return [said, n];
+  };
+  redis.run(["HDEL", leads, PERSON]);
+  token = await ask();
+  let held = 0;
+  while (await takePublicRequest(store, "public", at)) held += 1;
+  is("(control) there were requests to take", held > 0, true);
+  const location = async () => (await button()).headers.get("location")?.split("status=")[1];
+  is("the page says to press the link again later, and nothing is written", [await taken(location), redis.run(["HGET", leads, PERSON])], [["busy", 0], null]);
+  // A take that is refused stays counted, so more than one goes back.
+  await givePublicRequests(store, 10, at);
+  is("with requests back, the same link joins", [await taken(location), typeof redis.run(["HGET", leads, PERSON])], [["joined", 1], "string"]);
+  await givePublicRequests(store, held, at);
+
+  part("A store with no room left: a link that stands is told that the list is full, and one that went is not");
+  redis.run(["HDEL", leads, PERSON]);
+  token = await ask();
+  await noteData(store, [{ slot: "test:full", bytes: contentRoomFor(store) - (await dataUsed(store))!.used }]);
+  is("the link stands: full", await location(), "full");
+  const wentAfter = async () => {
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const replies = await line(commands);
+      if (isLink(commands)) {
+        redis.pipeline = line as typeof redis.pipeline;
+        redis.run(["DEL", String(commands[0][1])]);
+      }
+      return replies;
+    }) as typeof redis.pipeline;
+    return location();
+  };
+  is("the link went while it was used: as one already gone", await wentAfter(), "expired");
+
+  part("The words, in each language");
+  for (const code of ["en", "es", "fr", "de", "it", "nl", "pt"]) {
+    const { expired, error } = joinWords(code).notices;
+    const { busy } = givingWords(code).waitNotices;
+    is(`${code}: three different things said`, new Set([expired.title, error.title, busy.title]).size, 3);
+  }
   is("(control) and still is, after every move of the clocks above", lead(), true);
   globalThis.Date = RealDate;
   done();

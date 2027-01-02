@@ -2,9 +2,9 @@ import type { NextRequest } from "next/server";
 import { lockRead } from "@/lib/two-step-unknown";
 import { headFile as head } from "@/lib/file-store";
 import { deleteOrSweep } from "@/lib/file-drop";
-import { setProductFile, storeForEmail, storeFolder } from "@/lib/store";
+import { setProductFile, storeFolder } from "@/lib/store";
 import { guardStoreWrite, text } from "@/lib/store-request";
-import { ownsPath, safeFileName, type ProductFile } from "@/lib/product-file";
+import { FILE_ATTACH_UNITS, ownsPath, safeFileName, type ProductFile } from "@/lib/product-file";
 import { dropStamped } from "@/lib/pdf-stamp";
 import { deliveredFile, readDelivery } from "@/lib/catalog";
 import { audioPlayedBy } from "@/lib/podcast";
@@ -26,10 +26,12 @@ import { forgetFreshUpload, retireFreshUpload } from "@/lib/vault";
  * exists if the write failed in between.
  */
 export async function POST(request: NextRequest) {
-  // Taking the file off deletes it and the buyers' stamped copies: named apart (lib/two-step.ts).
-  const guarded = await guardStoreWrite(request, "products", 4_000, (sent) => (sent.detach === true ? "detach" : ""));
+  // Taking the file off deletes it and the buyers' stamped copies: named apart (lib/two-step.ts). Counted as
+  // FILE_ATTACH_UNITS studio requests, all taken first (issue #5884).
+  const guarded = await guardStoreWrite(request, "products", 4_000, (sent) => (sent.detach === true ? "detach" : ""), FILE_ATTACH_UNITS);
   if (!guarded.ok) return guarded.response;
-  const { ref, body } = guarded;
+  // The store its access was checked on, read once in this request (issue #5884: it was read again here).
+  const { ref, body, store } = guarded;
 
   const id = text(body.id, 40);
   const pathname = text(body.pathname, 400);
@@ -39,11 +41,6 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const store = await storeForEmail(ref);
-    if (!store) {
-      return Response.json({ ok: false, error: "none" }, { status: 400 });
-    }
-
     // A new file deletes the one there, with the buyers' stamped copies: not from a session let in
     // without its second step (lib/two-step.ts). The id may name a price option, whose file is its
     // own, so the file is read where the id points (readDelivery), not on a product only.

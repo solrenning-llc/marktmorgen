@@ -19,7 +19,8 @@ import { CLOSING_DAYS, ENDED_STORE_EXPORTS, ERASE_WITHIN_DAYS, KEEP_NOTHING_FROM
 import { RELEASE_QUARANTINE_DAYS } from "@/lib/store";
 import { CALL_ORDER_UNITS, ORDERS_INCLUDED, TRIAL_ORDERS } from "@/lib/order-rules";
 import { API_SALES_UNITS, API_WRITE_UNITS, allowanceListWords } from "@/lib/store-allowance-rules";
-import { STUDIO_PAGE_UNITS, STUDIO_SEARCH_UNITS } from "@/lib/studio-allowance-rules";
+import { META_ACCOUNT_UNITS, STUDIO_PAGE_UNITS, STUDIO_SEARCH_UNITS } from "@/lib/studio-allowance-rules";
+import { FILE_ATTACH_UNITS } from "@/lib/product-file";
 import { FREE_POOL_BASE_STORES, PAID_STORES_PER_FREE_STORE } from "@/lib/free-pool-rules";
 import { BUYER_RESERVE_BPS, EXTRA_REQUESTS, REQUESTS_PER_VISIT, ROOM_IDLE_PARTS, ROOM_LIVE_PARTS, SETUP_VISITS, TRIAL_VISITS, VISITS_INCLUDED, countWords, partsWords } from "@/lib/traffic-rules";
 import { ROOM_GRANT_MINUTES } from "@/lib/chat-pace";
@@ -41,7 +42,7 @@ export const metadata: Metadata = {
 export default function TermsPage() {
   const domains = isDomainsConfigured();
   return (
-    <LegalPage title="Terms of Service" lastUpdated="November 10, 2026">
+    <LegalPage title="Terms of Service" lastUpdated="December 28, 2026">
       <p>
         These Terms of Service (“Terms”) govern your access to and use of the
         websites, products, and subscription services operated by Solrenning
@@ -480,7 +481,10 @@ export default function TermsPage() {
           {allowanceListWords("scale")}. A studio request is any page of your
           studio you open (each counts as {STUDIO_PAGE_UNITS}), any save, and
           the studio&apos;s own refreshing, and a search in the studio counts as{" "}
-          {STUDIO_SEARCH_UNITS}; an API request is one made with
+          {STUDIO_SEARCH_UNITS}, putting an uploaded file on a product, or
+          taking a file off, as {FILE_ATTACH_UNITS} besides the upload itself,
+          and choosing a Meta ad account as{" "}
+          {META_ACCOUNT_UNITS}; an API request is one made with
           one of your store&apos;s keys (a contact added or a product given
           counts as {API_WRITE_UNITS}, and a page of sales read counts as{" "}
           {API_SALES_UNITS}); store emails are the emails your

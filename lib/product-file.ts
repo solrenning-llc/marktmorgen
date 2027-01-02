@@ -72,6 +72,20 @@ export function isEpub(file: Pick<ProductFile, "contentType" | "name">): boolean
   return file.contentType === "application/epub+zip" || (!file.contentType && /\.epub$/i.test(file.name));
 }
 
+/**
+ * Studio requests a file put on a product or a price option, or taken off, is counted as, all taken with the first
+ * before anything is read (guardStoreWrite's `units`; issue #5884). At its worst it replaces or removes a stamped file
+ * whose deletion and whose copies' deletion both fail, with two folders of copies already waiting to be deleted: 44
+ * commands, sent and run inside its scripts, with the take and lockedUntil a studio request carries.
+ * The wait for the store's lock is inside: held by another write for the longest a studio write waits
+ * (STUDIO_STORE_LOCK_WAIT_MS), its taking sends 7 tries, 6 more, so 50, measured with the lock free only at the last
+ * try. Pressed by someone on the team it bills up to 62, with the line it writes in the activity log. All are held in
+ * tests/studio-route-units.test.ts. One studio request prices 27 commands (tests/plan-cost-registry.ts
+ * UNIT_COST.studio), and 8 more for that log (teamLogFenceUsd): two price 54, or 70 with the log. Its bytes are not
+ * held here: like every studio write, it reads the store's record, which in a full store is heavy (issue #6060).
+ */
+export const FILE_ATTACH_UNITS = 2;
+
 /** Whether a stored file is one stamping applies to: a PDF, or an EPUB. */
 export function isStampable(file: Pick<ProductFile, "contentType" | "name">): boolean {
   return isPdf(file) || isEpub(file);

@@ -4,8 +4,8 @@
  * addKeys read the pool's length once (LLEN), worked out the room left, and pushed that many keys several round trips
  * later. Two uploads of the same product at once (two tabs, a double click) both read the same length, both took the
  * same room, and both pushed: the pool ended past its bound by up to one upload. The room is now read and taken in the
- * same script as the push, so the second upload finds it gone and its keys are left out (overflow), given back to the
- * key record and the store's data room as before.
+ * same script as the push, so the second upload finds it gone and its keys are left out (overflow), in neither
+ * place, and give their room in the store's data back.
  *
  * Real MemoryRedis; the pool is filled to one short of the bound with synthetic keys.
  */

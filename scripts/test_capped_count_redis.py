@@ -79,6 +79,9 @@ def inside_calls(redis):
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_license_pool_redis import main as license_pool_main
+    license_pool_main()
     root = Path(__file__).resolve().parents[1]
     count = script(root / "lib/capped-count.ts", "CAPPED_COUNT")
     prefix = "marktmorgen:integration:capped:" + uuid.uuid4().hex + ":"

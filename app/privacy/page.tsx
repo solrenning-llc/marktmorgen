@@ -32,7 +32,7 @@ export default function PrivacyPage() {
   // Named only while the files creators sell are kept there (lib/vault.ts).
   const cloudflare = isVaultConfigured();
   return (
-    <LegalPage title="Privacy Policy" lastUpdated="December 21, 2026">
+    <LegalPage title="Privacy Policy" lastUpdated="January 2, 2027">
       <p>
         Marktmorgen (“Marktmorgen,” “we,” “us,” or “our”) is operated by
         Solrenning, an independent software studio. This Privacy Policy
@@ -2415,7 +2415,13 @@ export default function PrivacyPage() {
             they run on, gifts and group places,
             pre-orders, packages of calls, your place on a booked group
             call&apos;s guest list until 60 days after it, and when a physical
-            order shipped. The links emailed to you before stop working. A few
+            order shipped. While a deletion could not finish, we also keep the
+            note of which stores you bought from or signed up with (the
+            store&apos;s id only, under a one-way hash of your address), so that
+            we can email you a new link when you ask again. It goes with the
+            deletion that finishes, or by itself, at most 39 months after you
+            last bought or signed up. The links emailed to you before stop
+            working. A few
             records are not kept by your address and run out by themselves: a
             link that opens a page for a day or less; the list of addresses an
             email already going out is sent down, which passes a deleted address

@@ -13,6 +13,9 @@ import { rememberBuyers, storesKnownFor } from "@/lib/buyer-library";
 import { importContacts, leadsKey } from "@/lib/contacts";
 import { fileContact } from "@/lib/inbox";
 import { confirmErasure, requestErasureLink } from "@/lib/erasure-request";
+import { readFileSync } from "node:fs";
+import { PERSON_RECORD_MONTHS } from "@/lib/joined-stores";
+import { keptLines } from "@/lib/person-data";
 import { erasePerson } from "@/lib/person-erasure";
 import { ownErasureCommand } from "@/lib/suppression";
 import { paidPeriod } from "./billing-period-fixture";
@@ -186,6 +189,11 @@ async function main(): Promise<void> {
   is("and the next link finishes it", [Boolean(again), (await confirmErasure(again)).state, await inLibrary(store, ivy)], [true, "done", false]);
 
   console.error = quiet;
+  part("What is kept until then is said, with its end");
+  const said = (door: "team" | "person") => keptLines(door).filter((line) => line.what.includes("the note that they bought from your store or joined your list") && line.why.includes(`at most ${PERSON_RECORD_MONTHS} months`)).length;
+  is("to the store's team, and to the person", [said("team"), said("person")], [1, 1]);
+  is("and by the privacy policy", readFileSync("app/privacy/page.tsx", "utf8").replace(/\s+/g, " ").includes(`or by itself, at most ${PERSON_RECORD_MONTHS} months after you last bought or signed up`), true);
+
   done();
 }
 

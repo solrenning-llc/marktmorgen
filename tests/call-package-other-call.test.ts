@@ -15,7 +15,7 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/book/route";
 import { addProduct, claimHandle, ensureStatsId, setCallPackage, setProductCall, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { readListing } from "@/lib/catalog";
-import { recordPackage } from "@/lib/call-packages";
+import { boughtByToken, recordPackage } from "@/lib/call-packages";
 import type { CallListing } from "@/lib/calls";
 import type { CallSetup } from "@/lib/call-setup";
 import { store as redis } from "./redis-stub";
@@ -94,20 +94,31 @@ async function main(): Promise<void> {
   is("refused as a package this call does not have", location.includes(`/book/${b.product.id}?status=pkg-gone`), true);
 
   // The same package, sent with call A's id: its free session still opens. Its own slot (another weekday) and only the
-  // checkouts opened from here on, with any coupon, so this check holds whether or not call B's booking above was refused
-  //.
-  const before = opened.length;
-  const own = new URLSearchParams({ handle, product: a.product.id, start: String(weekdayAt(4, 600)), tz: NY, pkg: bought.token });
-  let ownLocation = "";
-  try {
-    const response = await POST(new NextRequest("https://marktmorgen.com/api/store/book", { method: "POST", headers: { host: "marktmorgen.com", origin: "https://marktmorgen.com", "content-type": "application/x-www-form-urlencoded" }, body: own.toString() }));
-    ownLocation = response.headers.get("location") ?? "";
-  } catch (error) {
-    if (!/outside a request scope/.test(String(error))) throw error;
-    ownLocation = "https://checkout.stripe.com/(reached after())";
-  }
-  const freeA = opened.slice(before).find((body) => body.get("metadata[product]") === a.product.id && Boolean(body.get("discounts[0][coupon]")));
-  is("the package still pays for a session of its own call", { checkoutForA: Boolean(freeA), toStripe: ownLocation.startsWith("https://checkout.stripe.com/") }, { checkoutForA: true, toStripe: true });
+  // checkouts opened from here on, with any coupon, so this check holds whether or not call B's booking above was refused.
+  const bookA = async (weekday: number) => {
+    const before = opened.length;
+    const own = new URLSearchParams({ handle, product: a.product.id, start: String(weekdayAt(weekday, 600)), tz: NY, pkg: bought.token });
+    let to = "";
+    try {
+      const response = await POST(new NextRequest("https://marktmorgen.com/api/store/book", { method: "POST", headers: { host: "marktmorgen.com", origin: "https://marktmorgen.com", "content-type": "application/x-www-form-urlencoded" }, body: own.toString() }));
+      to = response.headers.get("location") ?? "";
+    } catch (error) {
+      if (!/outside a request scope/.test(String(error))) throw error;
+      to = "https://checkout.stripe.com/(reached after())";
+    }
+    const free = opened.slice(before).find((body) => body.get("metadata[product]") === a.product.id && Boolean(body.get("discounts[0][coupon]")));
+    return { checkoutForA: Boolean(free), toStripe: to.startsWith("https://checkout.stripe.com/") };
+  };
+  is("the package still pays for a session of its own call", await bookA(4), { checkoutForA: true, toStripe: true });
+
+  // What the studio says beside "Stop selling it as a call" (components/call-editor.tsx).
+  const lastDay = async () => (await boughtByToken(bought.token))!.bought.until;
+  const until = await lastDay();
+  await setProductCall(owner, a.product.id, null);
+  is("with the call turned off, its paid sessions cannot be booked", await bookA(5), { checkoutForA: false, toStripe: false });
+  await setProductCall(owner, a.product.id, weekly);
+  is("with it back on, they have the same last day", await lastDay(), until);
+  is("and can be booked again", await bookA(5), { checkoutForA: true, toStripe: true });
   done();
 }
 

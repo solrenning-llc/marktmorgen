@@ -3,7 +3,8 @@
  * they took all of the job's time, the courses at the end were reached on no day, and after three days their students'
  * emails were skipped for good; what the job does after the emails never ran (#4584).
  *
- * Synthetic stores and people, the in-memory Redis and a stand-in sender; time moves only when an email is asked for.
+ * Synthetic stores and people, the in-memory Redis and a stand-in sender; time moves only when an email is asked for, and,
+ * in the last part, when the job reads its list.
  */
 import { NextRequest } from "next/server";
 import { GET as cron, maxDuration } from "@/app/api/cron/courses/route";
@@ -20,7 +21,8 @@ const real = Date.now;
 let ahead = 0;
 Date.now = () => real() + ahead;
 const mail = installSesMailFixture({ onSes: () => { ahead += 1_000; return undefined; } });
-console.warn = () => {};
+const warned: string[] = [];
+console.warn = (...said: unknown[]) => void warned.push(said.join(" "));
 const DAY = 86_400;
 /** The first of three days in a row whose number is a multiple of three, near today. */
 const START = Math.floor(real() / 1000 / DAY / 3) * 3 * DAY + 11 * 3_600;
@@ -79,7 +81,9 @@ async function main(): Promise<void> {
   part("Time is over inside a course");
   fresh();
   const long = await shop("d", 5);
+  warned.length = 0;
   is("it stops at the next student", [(await run(0, 2)).sent, got(long)], [2, [1, 1, 0, 0, 0]]);
+  is("and says so in the log, once", warned.filter((line) => line.startsWith("the drip emails' time is over")).length, 1);
   is("and goes on the next day, nobody twice", [(await run(1, 9)).sent, got(long)], [3, [1, 1, 1, 1, 1]]);
 
   part("With time for all");

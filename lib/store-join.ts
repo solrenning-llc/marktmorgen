@@ -175,21 +175,16 @@ export async function readJoinToken(token: string): Promise<Grant | null> {
   }
 }
 
-export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok: false; reason: "expired" | "full" | "busy" };
+export type ConfirmResult = { ok: true; grant: Grant; added: AddResult } | { ok: false; reason: "expired" | "full" };
 
 /**
  * Presses the button: the address joins the list as someone who asked to
  * hear from the creator. The link is used up, so a forwarded email cannot
- * sign anybody else up. `read` is the link as the route has just read it, which is not read again: the write below looks
- * at the link itself. "busy" is a press that the store has no public request left for: nothing is written, and the
- * link still works later.
+ * sign anybody else up.
  */
-export async function confirmJoin(token: string, store: Store | null, read?: Grant): Promise<ConfirmResult> {
-  const grant = read ?? (await readJoinToken(token));
+export async function confirmJoin(token: string, store: Store | null): Promise<ConfirmResult> {
+  const grant = await readJoinToken(token);
   if (!grant || !store || store.statsId !== grant.s || !store.listId) return { ok: false, reason: "expired" };
-  // Paid before it spends, as a waitlist's press (lib/waitlist.ts confirmSpot): however many presses read the link
-  // before one used it up, each takes one of the store's public requests for its write, or writes nothing.
-  if (!(await takePublicRequest(store, "public"))) return { ok: false, reason: "busy" };
   // The list's room in the store's data room is its room too: past it, the address is not added, as on a full list.
   // Fenced by its own link (#4268, as lib/waitlist.ts confirmSpot): the person's erasure deletes the link (its erasure
   // note) and writes the erasure print, so a confirmation whose link was read before the erasure and whose write lands

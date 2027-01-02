@@ -7,7 +7,6 @@ import { StoreResting } from "@/components/store-resting";
 import { StoreTracking } from "@/components/store-tracking";
 import { JOIN_TOKEN, readJoinToken } from "@/lib/store-join";
 import { speech } from "@/lib/buyer-words";
-import { givingWords } from "@/lib/buyer-words/giving";
 import { joinWords } from "@/lib/buyer-words/join";
 import { leadIdOf } from "@/lib/ad-consent";
 
@@ -85,8 +84,7 @@ export default async function JoinPage({ params, searchParams }: Params) {
       </>
     );
   } else {
-    // A press that the store had no request left for says what a waitlist's does: the link works again later.
-    const notice = status === "busy" ? givingWords(store.language).waitNotices.busy : (w.notices[status] ?? w.notices.error);
+    const notice = w.notices[status] ?? w.notices.error;
     body = (
       <>
         <h1 className={title}>{notice.title}</h1>

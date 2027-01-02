@@ -60,8 +60,9 @@ async function main(): Promise<void> {
   part("A store with more invoices than the ten pages that are read");
   const many = (perDay: number) => Array.from({ length: 152 * perDay }, (_, n) => invoice(`in_many${n}`, daysAgo(0.05 + n / perDay), daysAgo(0.05 + n / perDay), 1));
   const readMany = async (perDay: number) => { held = many(perDay); calls = 0; const it = (await readSales(store, NOW))!.renewals!; return [it.d90.payments, it.partial, calls]; };
-  is("the 90 days fit: whole, in ten calls and no more", await readMany(9), [810, false, 10]);
-  is("the 90 days do not: partial", await readMany(12), [1000, true, 10]);
+  is("control: the 152 days fit: whole", await readMany(6), [540, false, 10]);
+  is("the 90 days fit, and one made before them may be left: partial", await readMany(9), [810, true, 10]);
+  is("the 90 days do not: partial, in ten calls and no more", await readMany(12), [1000, true, 10]);
   done();
 }
 void main();

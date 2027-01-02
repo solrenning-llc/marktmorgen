@@ -1548,8 +1548,7 @@ async function readRenewals(store: Store, since: number, now: number, pages: num
     const last = rows[rows.length - 1];
     after = typeof last.id === "string" ? last.id : "";
     if (!after) break;
-    // Newest first: past the window's start, only ones made before it are left, looked for as far as the pages go.
-    if (page === pages - 1 && !(typeof last.created === "number" && last.created < since)) partial = true;
+    if (page === pages - 1) partial = true;
   }
   const entries = renewalEntries(store, invoices);
   // A renewal in a currency the answer does not name is in no total: the reading is incomplete.

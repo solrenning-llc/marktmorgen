@@ -57,7 +57,7 @@ async function main(): Promise<void> {
   is("unknown refunds are said in words, under the section's heading", UNREAD.test(unread) && /Refunds for AI captions not confirmed yet/.test(unread), true);
   is("control: none owed shows nothing", render([]), "");
   const known = render([{ id: GOOD, cents: 3500, stuck: true }]);
-  is("control: a stuck refund still says to write to support", /A refund of \$35\.00 for AI captions was not confirmed by Stripe/.test(known) && !UNREAD.test(known), true);
+  is("control: a stuck refund still says to write to support", /A refund of \$35\.00 for AI captions was not confirmed in full by Stripe/.test(known) && !UNREAD.test(known), true);
 
   const page = readFileSync("app/studio/course/[product]/page.tsx", "utf8");
   // #3346 merge: the page reads refunds owed and charges kept for a person in one exact read (autoCaptionsMoney).

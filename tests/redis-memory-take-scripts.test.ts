@@ -40,6 +40,11 @@ const CASES: Record<string, Case[]> = {
     { what: "as read", setup: [["HSET", "k:h", "a", "old"]], keys: ["k:h"], argv: ["a", "old", "new"] },
     { what: "changed meanwhile", setup: [["HSET", "k:h", "a", "other"]], keys: ["k:h"], argv: ["a", "old", "new"] },
   ],
+  "hash-swap-zrem-if:v1": [
+    { what: "as read, in line", setup: [["HSET", "k:h", "a", "old"], ["ZADD", "k:z", 1, "a", 2, "b"]], keys: ["k:h", "k:z"], argv: ["a", "old", "new", "a"] },
+    { what: "as read, in no line", setup: [["HSET", "k:h", "a", "old"]], keys: ["k:h", "k:z"], argv: ["a", "old", "new", "a"] },
+    { what: "changed meanwhile", setup: [["HSET", "k:h", "a", "other"], ["ZADD", "k:z", 1, "a"]], keys: ["k:h", "k:z"], argv: ["a", "old", "new", "a"] },
+  ],
   "hash-del-if:v1": [
     { what: "as read", setup: [["HSET", "k:h", "a", "old", "b", "2"]], keys: ["k:h"], argv: ["a", "old"] },
     { what: "changed meanwhile", setup: [["HSET", "k:h", "a", "other"]], keys: ["k:h"], argv: ["a", "old"] },

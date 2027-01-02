@@ -24,6 +24,12 @@ export const TAKE_SCRIPTS: Readonly<Record<string, TakeScript>> = {
     run(["HSET", hash, field, next]);
     return 1;
   },
+  "hash-swap-zrem-if:v1": (run, [hash, line], [field, was, next, member]) => {
+    if (run(["HGET", hash, field]) !== was) return 0;
+    run(["HSET", hash, field, next]);
+    run(["ZREM", line, member]);
+    return 1;
+  },
   "hash-take-all:v1": (run, [hash]) => {
     const held = run(["HGETALL", hash]) as string[];
     // Deleted either way: reading a missing hash in the stand-in leaves an empty one behind, which Redis never has.

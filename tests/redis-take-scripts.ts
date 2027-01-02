@@ -46,6 +46,12 @@ const SCRIPTS: Record<string, Script> = {
     run(["HSET", hash, field, next]);
     return 1;
   },
+  "hash-swap-zrem-if:v1": (run, [hash, line], [field, was, next, member]) => {
+    if (run(["HGET", hash, field]) !== was) return 0;
+    run(["HSET", hash, field, next]);
+    run(["ZREM", line, member]);
+    return 1;
+  },
   "hash-del-if:v1": (run, [hash], [field, was]) => (run(["HGET", hash, field]) !== was ? 0 : run(["HDEL", hash, field])),
   // lib/podcast-access.ts FORGET_FEEDS: a person's feed indexes, their grants and cached answers deleted together, only
   // while each index still holds what was read; -1 one changed, nothing deleted.

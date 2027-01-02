@@ -123,13 +123,17 @@ async function main() {
   run = await closing({ charges: SPLIT, made: [refund(A, 5000, INVOICE)] });
   is("one made before this fix, past its part, counts whole", [posts, run.saved.r, run.saved.back], [[], "done", 5000]);
 
-  part("What a shared payment gave back for either invoice takes no more than its part");
-  run = await closing({ charges: SPLIT, made: [refund(A, 6000, OTHER)] });
-  is("$60 given back for the other invoice: A has nothing left to ask, and B gives the other $40", [posts, run.saved.r, run.saved.back], [[[B, 4000]], "done", 4000]);
+  part("What a shared payment gave back comes off whole, as on main: it may have been for this time");
+  run = await closing({ charges: SPLIT, made: [refund(A, 5000, null)] });
+  is("$50 given back by hand: nothing is owed", [posts, run.saved.r], [[], "none"]);
+  run = await closing({ charges: SPLIT, made: [refund(A, 2000, OTHER)] });
+  is("$20 given back: A has no part left to give, and B gives the $30", [posts, run.saved.r, run.saved.back], [[[B, 3000]], "done", 3000]);
   run = await closing({ charges: SPLIT, made: [refund(A, 500, null)] });
   is("$5 given back: A is asked for the $5 left of its part", [posts, run.saved.r, run.saved.back], [[[A, 500], [B, 4000]], "done", 4500]);
-  run = await closing({ charges: [[A, { amount: 8000, share: 1000, dispute: { amount: 8000, status: "lost" } }], SPLIT[1]] });
-  is("lost whole to a dispute: the same as given back", [posts, run.saved.r, run.saved.back], [[[B, 4000]], "done", 4000]);
+  run = await closing({ charges: [[A, { amount: 8000, share: 1000, dispute: { amount: 2000, status: "lost" } }], SPLIT[1]] });
+  is("$20 lost to a dispute: the same as given back", [posts, run.saved.r, run.saved.back], [[[B, 3000]], "done", 3000]);
+  run = await closing({ charges: [[A, { amount: 8000, share: 0 }], SPLIT[1]] });
+  is("a payment that paid none of this invoice is asked for nothing", [posts, run.saved.r], [[[B, 5000]], "done"]);
 
   part("B cannot give back: what A paid for the other invoice is not asked for in its place");
   const held: [string, Charge][] = [SPLIT[0], [B, { amount: 9000, share: 9000, dispute: { amount: 9000, status: "warning_needs_response" } }]];

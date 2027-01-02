@@ -428,8 +428,8 @@ export async function giveBackUnused(
      * #4480; Claude 1 on #4428), so a retry is never Stripe replaying an earlier answer. Any answer that does not read
      * throws, and the member is tried again.
      *
-     * A charge that also paid another invoice (#4451) counts here as its part of this one: it is asked for no more, and
-     * what it gave back or lost to a dispute, for whichever of the two, takes no more than that off what is owed.
+     * A charge that also paid another invoice (#4451) is asked for no more than its part of this one. What it gave back or
+     * lost to a dispute comes off whole, for whichever of the two it was: it may have been given for this time.
      */
     const giveSplit = async (
       row: UnusedRow,
@@ -438,7 +438,7 @@ export async function giveBackUnused(
       shares: Map<string, number | null>,
       ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
     ) => {
-      type Read = { intent: string; charge: Record<string, unknown>; gone: number; room: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
+      type Read = { intent: string; charge: Record<string, unknown>; refunded: number; away: number; room: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
       const readAll = async (): Promise<Read[]> => {
         const reads: Read[] = [];
         for (const intent of intents) {
@@ -451,14 +451,11 @@ export async function giveBackUnused(
           // Confirmed failures under this invoice on this charge, counted only when none of ours stands (#4480).
           const failures = prior === null ? failedRefunds(list, intent, row.paid.inv, row.paid.cur) : 0;
           // Never less than ours already made on it, whether or not the charge counts a pending refund yet.
-          const own = prior?.amount ?? 0;
+          const refunded = Math.max(charge.amount_refunded as number, prior?.amount ?? 0);
           const amount = charge.amount as number;
-          const refunded = Math.max(charge.amount_refunded as number, own);
-          const share = Math.min(shares.get(intent) ?? amount, amount);
-          const gone = share < amount ? Math.max(own, Math.min(share, refunded + away)) : refunded + away;
           // One refund of ours per charge under this invoice, and none on a disputed charge (Stripe refuses it).
-          const room = prior || charge.disputed === true ? 0 : share - gone;
-          reads.push({ intent, charge, gone, room, prior, failures });
+          const room = prior || charge.disputed === true ? 0 : Math.min(shares.get(intent) ?? amount, amount) - refunded;
+          reads.push({ intent, charge, refunded, away, room, prior, failures });
         }
         return reads;
       };
@@ -472,7 +469,7 @@ export async function giveBackUnused(
         given = charges.reduce((sum, c) => sum + (c.prior?.amount ?? 0), 0);
         pending = pending || charges.some((c) => c.prior?.state === "pending");
         disputed = charges.some((c) => c.charge.disputed === true);
-        const gone = charges.reduce((sum, c) => sum + c.gone, 0);
+        const gone = charges.reduce((sum, c) => sum + c.refunded + c.away, 0);
         left = Math.min(stillToGive(row.unused, gone), Math.max(0, (row.paid.tot ?? row.paid.amt) - gone));
         const next = left > 0 && round < intents.length ? charges.find((c) => c.room > 0) : undefined;
         if (!next) break;

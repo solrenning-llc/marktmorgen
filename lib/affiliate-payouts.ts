@@ -196,7 +196,7 @@ function rowsOf(text: string, currency: string) {
 
 /** A file's mark: twelve hex characters that only this store's file with these lines, made at this time, has. */
 function fileMark(store: Store, made: string, rows: ReturnType<typeof rowsOf>): string {
-  const lines = rows.map((row) => [row.affiliate, row.to, row.cents, row.worksheet].join("|")).sort();
+  const lines = rows.map((row) => [row.affiliate, row.to, row.cents, row.code, row.worksheet].join("|")).sort();
   return createHash("sha256").update(["payout-file", store.statsId, made, ...lines].join("\n")).digest("hex").slice(0, 12);
 }
 

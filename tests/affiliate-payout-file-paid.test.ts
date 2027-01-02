@@ -129,6 +129,7 @@ async function main(): Promise<void> {
   is("yen as a spreadsheet groups them are not read as one", readPaidFile(batchFile("worksheet", owedLines(all), { ...store, currency: "jpy" }, "2026-11-12").body.replace(/"601500"/, '"601,500"'), all, { ...store, currency: "jpy" }), null);
   is("nor is a file with somebody whom the book does not hold", readPaidFile(batchFile("worksheet", owedLines(all), store, "2026-11-12").body, { ...all, rows: [] }, store), null);
   is("a file from before the store changed its currency is not read in the new one", readPaidFile(batchFile("worksheet", owedLines(all), store, "2026-11-12").body, all, { ...store, currency: "eur" }), null);
+  is("nor when its currency is written over too", readPaidFile(batchFile("worksheet", owedLines(all), store, "2026-11-12").body.replaceAll("USD", "EUR"), all, { ...store, currency: "eur" }), null);
   is("the note fits where it did", batchFile("worksheet", owedLines(all), { ...store, name: "N".repeat(200) }, "2026-11-12").body.split('","')[13]?.length, 120);
   for (const currency of ["usd", "eur", "jpy"] as const) {
     for (const provider of ["paypal", "worksheet"] as const) {

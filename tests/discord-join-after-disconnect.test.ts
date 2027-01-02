@@ -148,6 +148,11 @@ async function main(): Promise<void> {
     return checkMember(store.sid, USER);
   };
   is("while a check that found no server forgets them, they keep their place in line too", [await checkWhile(rejoin), redis.run(["HGET", `nl:dc:mem:${room}`, USER]), left()], ["gone", anew(), kept]);
+  redis.run(["DEL", `nl:dc:srv:${room}`]);
+  redis.run(["ZADD", "nl:dc:due", 1, due]);
+  redis.run(["HSET", `nl:dc:mem:${room}`, USER, JSON.stringify({ e: EMAIL, n: "before", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
+  held((c) => c[0] === "GET" && c[1] === `nl:dc:srv:${room}`);
+  is("the store connects and they join again just after the check saw no server", [await checkMember(store.sid, USER), redis.run(["HGET", `nl:dc:mem:${room}`, USER]), left()], ["gone", anew(), kept]);
   const SECOND = "123456789012345679";
   is("their address brought another account in meanwhile: its link is not touched", [await checkWhile(() => redis.run(["SET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`, SECOND])), left()], ["gone", [0, SECOND, false]]);
   redis.run(["DEL", `nl:dc:addr:${room}:${emailKey(EMAIL)}`]);

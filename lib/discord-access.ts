@@ -157,7 +157,9 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
   const room = storeKey(store);
   // Read exactly: an unknown server, member or roles read throws (sweepDiscord keeps the person in line), never read
   // as "gone" (dropped from the checks, roles never taken back) or "no product gives a role" (a paying buyer's roles taken).
-  const [server, row] = await Promise.all([readServerOrThrow(room), readMemberRow(room, userId)]);
+  // The row first: when no server is connected after it was read, nobody else forgets it; a join under a later server writes another row.
+  const row = await readMemberRow(room, userId);
+  const server = await readServerOrThrow(room);
   // Somebody kept with no server (a join that ended after a disconnect): nobody else would forget them (#4669).
   if (!server && row) {
     await forgetMemberIfSame(room, sid, userId, row.raw, row.member.e);

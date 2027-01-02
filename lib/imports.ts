@@ -1866,7 +1866,7 @@ async function mailStep(job: ImportJob, store: Store): Promise<"more" | "done" |
     if (saved !== "OK") {
       held.n += room;
       await redisPipeline([["SADD", mailKey(job.id), ...emails], ["EXPIRE", mailKey(job.id), KEEP_SECONDS]]);
-      await writeJobIf(smaller, job);
+      await writeJobIf(smaller, job).catch((error) => console.error("what an import holds could not be put back", error));
       await releaseDay(messages.length, day);
       await unsent(portion);
       throw new UnknownReplyError("an import's hold saved before its send");

@@ -104,6 +104,32 @@ async function main(): Promise<void> {
   is("(setup: it was asked)", await failing(id, hold, true, 3), true);
   const job = await finish(id);
   is("the people wait and the hold is whole by then: each is emailed once", [asked.slice().sort(), job?.counts.mailed, job?.counts.unmailed], [PEOPLE, 3, 0]);
+
+  part("Members: the same, and another writer changes the import before what it holds is put back");
+  const other = await uploaded("members");
+  const key = `nl:import:${other}`;
+  let stage = 0;
+  redis.pipeline = (async (batch: Batch) => {
+    if (stage === 0 && takes(other)(batch)) stage = 1;
+    else if (stage === 1 && hold(other)(batch)) {
+      stage = 2;
+      await real(batch);
+      const now = JSON.parse(String((await real([["GET", key]]))[0]));
+      await real([["SET", key, JSON.stringify({ ...now, state: "canceled" })]]);
+      throw new Error("no answer");
+    }
+    return real(batch);
+  }) as typeof redis.pipeline;
+  await runImport(other, Date.now() + 30_000);
+  redis.pipeline = real;
+  is("what the other one wrote stays", [stage, JSON.parse(String((await real([["GET", key]]))[0])).state], [2, "canceled"]);
+
+  part("Members: that save done, its answer lost, and what it holds not put back either");
+  const both = await uploaded("members");
+  const ramp = async () => JSON.stringify(redis.keys().filter((one) => /ramp|:day:/.test(one)).map((one) => [one, redis.run([redis.run(["TYPE", one]) === "hash" ? "HGETALL" : "GET", one])]));
+  const before = await ramp();
+  is("(setup: it was asked)", await failing(both, hold, true, 2), true);
+  is("the day's share of these emails is given back all the same", await ramp(), before);
   console.error = error;
   done();
 }

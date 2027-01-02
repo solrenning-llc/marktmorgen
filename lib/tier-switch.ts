@@ -13,7 +13,8 @@
  *      says it: "$12.40 today", or "$8.10 comes off your next payments".
  *   2. The button makes that switch at the same second the preview used, so
  *      the amount charged is the amount shown. The card on file is charged at
- *      once; if it is declined nothing changes and the invoice is voided.
+ *      once; if it is declined nothing changes, and the invoice is voided or
+ *      said as one that may still be open.
  *
  * The switch replaces the subscription's price with one made for the new
  * tier, which names its product in its own metadata. Every door reads the
@@ -385,7 +386,8 @@ export async function voidDeclined(account: string, updated: Record<string, unkn
 /**
  * Makes the switch, at the second the preview was worked out for. The card on
  * file pays the difference at once; if Stripe cannot take it, the change is
- * not made and the invoice is voided, so nothing is owed.
+ * not made and its invoice is voided ("declined"), or the member is told that
+ * it may still be open ("unconfirmed", voidDeclined).
  *
  * A switch opens the new tier at once and charges at once, so it asks the
  * buyer's yes to that again, as every checkout does (91 [D2-EU-WITHDRAWAL];
@@ -431,7 +433,7 @@ export async function switchTier(store: Store, token: string, subscription: stri
       }
       if (answered === "pending") {
         // Declined, or the bank asked for a step the member was not there to
-        // take: nothing changed. The invoice left open is voided so nothing is owed.
+        // take: nothing changed. The invoice left open is voided, or said as one that may still be open.
         return { ok: false, reason: await voidDeclined(account, updated) };
       }
       // The price already says the tier; the subscription's own record follows,

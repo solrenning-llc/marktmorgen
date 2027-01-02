@@ -2528,6 +2528,10 @@ export const COST_LINES: CostLine[] = [
       // STOCK_CONFIRM_COMMANDS_MOST for MAX_CART limited products, inside STOCK_CONFIRM_SHARE_OF_ORDER_COMPUTE (tests/stock-sell-cost.test.ts).
       { file: "lib/stock.ts", names: ["STOCK_SELL", "confirmCartStock", "heldBy"] },
       { file: "app/api/store/free/download/route.ts", names: ["recordAffiliateLead", "countConfirmedLead"] },
+      // #4750/#4681: suppression check, locator claim and queue write share one script (HEXISTS, SET NX, ZADD).
+      // At most 8 commands including the script's own, held by i4750-welcome-erased; inside the free copy's order. One put back
+      // after a send that failed before the email service was asked: PUT_BACK_COMMANDS more, REMINDER_RETRIES (3) times at most, and one more the time it is taken out again, the last.
+      { file: "lib/welcome-offer-send.ts", names: ["ZADD_IF_MARK", "scheduleReminder", "PUT_BACK_COMMANDS = 5"] },
       // A course's checkout sent from a page that said its end date reads the course once, exactly (24 [E7], 9 November 2026).
       { file: "app/api/store/checkout/route.ts", names: ["readCourseForSale(product.course.id)"] },
       { file: "lib/course-access-end.ts", names: ["readCourseExact(id)"] },

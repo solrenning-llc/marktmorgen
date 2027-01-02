@@ -15,12 +15,13 @@
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { NO_WELCOME_OFFER, endsAt, leftWords, parseWelcomeOffer, remindAt } from "@/lib/welcome-offer";
-import { forgetWelcomePerson, openWelcome, scheduleReminder, sendWelcomeReminders, welcomeFor } from "@/lib/welcome-offer-send";
+import { PUT_BACK_COMMANDS, forgetWelcomePerson, openWelcome, scheduleReminder, sendWelcomeReminders, welcomeFor } from "@/lib/welcome-offer-send";
 import { readClaimFull, recordLead, requestCopy } from "@/lib/free";
 import { readListing } from "@/lib/catalog";
 import { discountKindOf, entryOf } from "@/lib/discount-impact";
 import { addProduct, claimHandle, ensureStatsId, setProductLink, setStripeAccount, setSubscription, setWelcomeOffer, storeForEmail } from "@/lib/store";
 import { allowanceUsed } from "@/lib/store-allowance";
+import { erasePerson } from "@/lib/person-erasure";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -64,7 +65,9 @@ async function withOddWrite<T>(prefix: string, reply: unknown, run: () => Promis
   const real = redis.pipeline.bind(redis);
   let used = false;
   redis.pipeline = (async (commands: (string | number)[][]) => {
-    if (!used && commands[0]?.[0] === "SET" && String(commands[0]?.[1] ?? "").startsWith(prefix)) {
+    const command = commands[0];
+    const writesMark = command?.[0] === "EVAL" && String(command[1]).startsWith("-- marktmorgen:zadd-if-mark:") && String(command[3]).startsWith(prefix);
+    if (!used && (writesMark || (command?.[0] === "SET" && String(command[1] ?? "").startsWith(prefix)))) {
       used = true;
       return reply;
     }
@@ -135,6 +138,15 @@ async function main(): Promise<void> {
   part("One reminder, to someone who agreed and confirmed");
   await recordLead(store, claim, "Pantry Guide");
   store = (await storeForEmail(OWNER))!;
+  for (const [what, without] of [
+    ["a reminder the creator asked for", { welcomeOffer: { ...store.welcomeOffer, remind: false } }],
+    ["the creator's postal address", { welcomeOffer: { ...store.welcomeOffer, address: "" } }],
+    ["the store's numbers", { statsId: "" }],
+    ["the store's own id", { sid: null }],
+    ["the store's list", { listId: "" }],
+  ] as [string, Partial<typeof store>][]) {
+    is(`nothing set without ${what}`, await scheduleReminder({ ...store, ...without }, claim, token, asked + HOUR), false);
+  }
   is("set once", [await scheduleReminder(store, claim, token, asked + HOUR), await scheduleReminder(store, claim, token2, asked + 2 * HOUR)], [true, false]);
   const quiet = await ask("quiet@example.com", free.product.id, false);
   is("never for someone who did not agree", await scheduleReminder(store, (await readClaimFull(quiet))!, quiet, asked + HOUR), false);
@@ -154,7 +166,7 @@ async function main(): Promise<void> {
   await recordLead(store, (await readClaimFull(odd))!, "Pantry Guide");
   store = (await storeForEmail(OWNER))!;
   const oddClaim = (await readClaimFull(odd))!;
-  is("a once-only mark answered oddly that did not land schedules nothing", await withOddWrite("nl:wo:r:", ["QUEUED"], () => scheduleReminder(store, oddClaim, odd, asked + HOUR)), false);
+  is("an unknown atomic queue answer is reported instead of success", await withOddWrite("nl:wo:r:", ["QUEUED"], () => scheduleReminder(store, oddClaim, odd, asked + HOUR)).then(() => "resolved", (e) => e.name), "UnknownReplyError");
   is("the next whole answer schedules it, once", [await scheduleReminder(store, oddClaim, odd, asked + HOUR), await scheduleReminder(store, oddClaim, odd, asked + HOUR)], [true, false]);
 
   part("A reminder whose send failed before the email service was asked is tried again at its own hour, a few times at the most, never twice");
@@ -201,7 +213,18 @@ async function main(): Promise<void> {
     }
   };
   const retryAt = await scheduled("retry@example.com");
-  const failedRun = await claimDown(() => sendWelcomeReminders(Date.now() + 10_000, retryAt + 1));
+  // What the first try sends from its failed read to the next reminder taken off the queue: the put-back alone.
+  let putBack = 0;
+  let counting = false;
+  const runCommand = redis.run.bind(redis);
+  redis.run = ((command: (string | number)[]) => {
+    if (command[0] === "ZREM") counting = false;
+    if (counting) putBack += 1;
+    return runCommand(command);
+  }) as typeof redis.run;
+  const failedRun = await claimDown(() => sendWelcomeReminders(Date.now() + 10_000, retryAt + 1), async () => { counting = true; });
+  redis.run = runCommand;
+  is("putting it back asks PUT_BACK_COMMANDS of Redis", putBack, PUT_BACK_COMMANDS);
   const back = await waitingFor("retry@example.com");
   is("a read failed before the send: not sent, and back in the queue once, tried once", [failedRun.sent, to("retry@example.com"), back.length, back[0]?.a], [0, 0, 1, 1]);
   is("at its own hour, where an erasure looks for it", back[0]?.score, retryAt);
@@ -217,6 +240,16 @@ async function main(): Promise<void> {
     triedAs.push((await waitingFor("down@example.com"))[0]?.a ?? null);
   }
   is("still failing: tried again three times, then dropped, never sent", [triedAs, to("down@example.com")], [[1, 2, 3, null, null], 0]);
+
+  // A store whose answer cannot be read is not a store that closed: the reminder is not put back, and the log says so.
+  const darkAt = await scheduled("dark@example.com");
+  const [logged, console_] = [[] as string[], console.error];
+  console.error = (...words: unknown[]) => { logged.push(String(words[0])); };
+  const beneath = redis.run;
+  await claimDown(() => sendWelcomeReminders(Date.now() + 10_000, darkAt + 1), async () => {
+    redis.run = ((command: (string | number)[]) => (command[0] === "GET" ? 7 : beneath.call(redis, command))) as typeof redis.run;
+  }).finally(() => { redis.run = beneath; console.error = console_; });
+  is("a store that does not read: not put back, and said", [(await waitingFor("dark@example.com")).length, logged.filter((words) => words === "putting a welcome offer reminder back failed").length], [0, 1]);
 
   // Claude 2 on #3214: the email service's answer cannot tell a refusal (a 4xx, an address it will never take, an
   // uncertain SES answer) from a failure that may pass, and each ask takes the store's email room again. So a reminder
@@ -262,6 +295,76 @@ async function main(): Promise<void> {
   is("after the erasure answered, no reminder holding their address waits in the queue", (await waitingFor("race@example.com")).length, 0);
   await sendWelcomeReminders(Date.now() + 10_000, raceAt + 301);
   is("and nothing is sent to them after", to("race@example.com"), 0);
+
+  // The erasure is halfway when the try fails: it has looked for the reminder at its hour and found nothing, as the try
+  // had taken it, and has not deleted the mark yet. The put-back must not count on that mark.
+  const halfAt = await scheduled("half@example.com");
+  const whole = redis.pipeline.bind(redis);
+  let looked!: () => void;
+  const hasLooked = new Promise<void>((resolve) => { looked = resolve; });
+  let goOn!: () => void;
+  const mayGoOn = new Promise<void>((resolve) => { goOn = resolve; });
+  let erasing: ReturnType<typeof erasePerson> | null = null;
+  await claimDown(
+    () => sendWelcomeReminders(Date.now() + 10_000, halfAt + 1),
+    async () => {
+      const failing = redis.pipeline;
+      redis.pipeline = (async (commands: (string | number)[][]) => {
+        const reply = await whole(commands);
+        if (commands[0]?.[0] === "ZRANGEBYSCORE" && commands[0]?.[1] === "nl:wo:due") { looked(); await mayGoOn; }
+        return reply;
+      }) as typeof redis.pipeline;
+      erasing = erasePerson(store, "half@example.com", { kind: "person" });
+      await hasLooked;
+      redis.pipeline = failing;
+    },
+  );
+  goOn();
+  is("erased halfway through a failed try: the erasure is done, and nothing holding their address waits", [(await erasing!).ok, (await waitingFor("half@example.com")).length], [true, 0]);
+
+  // The store itself is gone when the try fails: whether the person was erased from it cannot be asked.
+  const closedAt = await scheduled("closed@example.com");
+  const idKey = `nl:store:id:${store.sid}`;
+  const [idWas] = await redis.pipeline([["GET", idKey]]);
+  const closedRun = await claimDown(
+    () => sendWelcomeReminders(Date.now() + 10_000, closedAt + 1),
+    async () => {
+      await redis.pipeline([["DEL", idKey]]);
+    },
+  );
+  await redis.pipeline([["SET", idKey, String(idWas)]]);
+  is("a store gone during a failed try: dropped, not put back", [closedRun.retried, closedRun.dropped, (await waitingFor("closed@example.com")).length], [0, 1, 0]);
+
+  // The answer to putting it back: said back only in the shape its three commands give, and an odd one is in the log.
+  for (const [who, reply, wants] of [
+    ["one just like it waiting already", [0, 1, 0], [1, 0, 1, 0]],
+    ["an odd answer to the write", ["QUEUED", 1, 0], [0, 1, 0, 1]],
+    ["an odd answer about the mark", [1, "QUEUED", 0], [0, 1, 0, 1]],
+    ["no mark any more", [1, 0, 0], [0, 1, 0, 0]],
+    ["the person's print there", [1, 1, 1], [0, 1, 0, 0]],
+  ] as [string, unknown[], number[]][]) {
+    const email = `${who.split(" ").join("-").split("'").join("")}@example.com`;
+    const at = await scheduled(email);
+    const log = console.error;
+    let odd = 0;
+    console.error = (...words: unknown[]) => {
+      if (String(words[0]).includes("putting a welcome offer reminder back answered")) odd += 1;
+      else log(...words);
+    };
+    const run = await claimDown(
+      () => sendWelcomeReminders(Date.now() + 10_000, at + 1),
+      async () => {
+        const failing = redis.pipeline;
+        redis.pipeline = (async (commands: (string | number)[][]) => {
+          const real = await failing(commands);
+          return commands.length === 3 && commands[0][0] === "ZADD" ? reply : real;
+        }) as typeof redis.pipeline;
+      },
+    );
+    console.error = log;
+    is(`put back with ${who}`, [run.retried, run.dropped, (await waitingFor(email)).length, odd], wants);
+    await forgetWelcomePerson(store.statsId, email);
+  }
 
   // The same while the email service is asked, and it says no: never put back either.
   const sendRaceAt = await scheduled("sendrace@example.com");

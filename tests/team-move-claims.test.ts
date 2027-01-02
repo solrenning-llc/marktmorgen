@@ -82,6 +82,8 @@ const before: { [K in Step]?: () => Promise<void> } = {};
 const after: { [K in Step]?: () => Promise<void> } = {};
 /** What reads a move back answers something else while it is set, so that nobody knows whether it is written. */
 let unread = false;
+/** No host's list of claims is answered while it is set. */
+let lists = false;
 const run = redis.pipeline.bind(redis);
 const kindOf = (c: (string | number)[]): Step | null => {
   if (c[1] === CLAIM_HOST_TIMES) return "claim";
@@ -116,6 +118,7 @@ redis.pipeline = (async (commands: (string | number)[][]) => {
     delete after[step];
     await act();
   }
+  if (lists && commands.some((c) => c[0] === "HGETALL" && String(c[1]).startsWith("nl:host:claims:"))) return [];
   return unread ? replies.map((r, i) => (commands[i][0] === "GET" && String(commands[i][1]).startsWith("nl:call:moved:") ? ["x"] : r)) : replies;
 }) as typeof redis.pipeline;
 function healthy(): void {
@@ -123,6 +126,7 @@ function healthy(): void {
   for (const k of Object.keys(before) as Step[]) delete before[k];
   for (const k of Object.keys(after) as Step[]) delete after[k];
   unread = false;
+  lists = false;
 }
 
 // ---- The store, its hosts and another store that has them too ---------------------------------------------------------
@@ -356,6 +360,19 @@ async function main(): Promise<void> {
   is("the next one to a time that the booking had before: both are made", [await move(session, M, M + 4 * HOUR), second], [[4, 1], [-2, 2]]);
   is("and the hosts keep that time", await bothSellable(M + 2 * HOUR), [false, false]);
 
+  for (const [what, setup] of [["a team's", team()], ["the owner's alone", null]] as [string, TeamSetup | null][]) {
+    await writeTeam(store, call.id, setup);
+    session = await fresh(M);
+    before.keep = async () => {
+      await unlock();
+      second = await move(session, M, M + 2 * HOUR);
+      fate.keep = "never";
+    };
+    is(`${what}: its new time not known to be kept, and the same move made meanwhile: that one is made`, [await move(session, M, M + 2 * HOUR), second], ["error", [2, 1]]);
+    is(`${what}: and its time stays`, await times(M), [["2"], setup ? ["2"] : []]);
+  }
+  await writeTeam(store, call.id, team());
+
   part("A confirmation that comes late never frees the time that the booking has");
   for (const [what, moment, says] of [["before it writes the diary", "diary", "done"], ["before it keeps the hosts' time", "keep", "a booking moved while it was being confirmed"]] as [string, Step, string][]) {
     session = await fresh(M, false);
@@ -411,17 +428,27 @@ async function main(): Promise<void> {
   is("and its next run lets them go", await times(M), [[], []]);
   session = await fresh(M);
   await move(session, M, M + 2 * HOUR);
+  fate.move = "never";
+  unread = true;
+  is("control: and a move that nobody knows to be written", await move(session, M + 2 * HOUR, M + 4 * HOUR), "error");
   await run([["HSET", claimsKey(hostId(ANA)), "knot-a-claim", "?"]]);
-  await quietly(() => refund(session));
-  is("by the job, one host's list does not read: the other's goes back", (await listOf(BEN)).length, 0);
-  await run([["HDEL", claimsKey(hostId(ANA)), "knot-a-claim"]]);
   await refund(session);
-  is("and that host's at the job's next run", await times(M), [[], []]);
-  session = await fresh(M);
-  await run([["HSET", claimsKey(hostId(ANA)), "knot-a-claim", "?"]]);
-  await quietly(() => refund(session));
   await run([["HDEL", claimsKey(hostId(ANA)), "knot-a-claim"]]);
-  is("the time it was sold at goes without any list being read", await times(M), [[], []]);
+  is("by the job, an entry of one host's list that does not read: every time goes at once", await times(M), [[], []]);
+  session = await fresh(M);
+  await move(session, M, M + 2 * HOUR);
+  lists = true;
+  await quietly(() => refund(session));
+  is("by the job, no list read: the time it was sold at and the one it has go at once", await times(M), [[], []]);
+  session = await fresh(M);
+  fate.move = "never";
+  unread = true;
+  await move(session, M, M + 2 * HOUR);
+  lists = true;
+  await quietly(() => refund(session));
+  is("by the job, no list read, after a move that nobody knows to be written: that one's time stays", await times(M), [["2"], ["2"]]);
+  await refund(session);
+  is("and goes at the job's next run", await times(M), [[], []]);
   session = await fresh(M, false);
   before.keep = async () => void (await move(session, M, M + 2 * HOUR));
   await confirmLate(session, M);

@@ -66,7 +66,7 @@ import { MEET_STORES, RETRY_MINUTES, callRefunded, dropScope, dueScopes, retryRe
 import { type PaidCall, isCallProduct, paidCalls, tellNewLink } from "@/lib/calls";
 import { eventStillWants, readEventScope } from "@/lib/event-meetings";
 import type { Store } from "@/lib/store";
-import { isClaimId, isHostId, releaseBooking } from "@/lib/host-claims";
+import { isClaimId, isHostId, moveClaimId, releaseBooking } from "@/lib/host-claims";
 
 const BATCH = 40;
 const REFUND_PAGES = 2;
@@ -660,7 +660,7 @@ async function refundsOf(store: Store, callsId: string, deadline: number): Promi
       const hosts = (meta.hosts ?? "").split(",").filter(isHostId);
       if (hosts.length && isClaimId(meta.claim)) {
         try {
-          await releaseBooking(hosts, callsId, sessionId, [meta.claim]);
+          await releaseBooking(hosts, callsId, sessionId, [meta.claim, ...(moved ? [moveClaimId(callsId, sessionId, moved.s)] : [])]);
         } catch (error) {
           console.error("reading refunds for meetings: a host may still have a refunded call's time; this refund is held for later", { store: store.handle, refund: id, error: error instanceof Error ? error.message : String(error) });
           await redisPipeline([["SADD", seenKey(callsId), callMark(id)], keepSeen()]);

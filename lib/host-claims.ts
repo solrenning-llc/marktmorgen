@@ -277,18 +277,20 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
 }
 
 /**
- * Lets every claim of a booking refunded in full go on its hosts: first `claims`, those it is known by, on every host,
- * then any that a move of its own took, written or not, each host's list read on its own. Throws once every host has
- * been tried, when one of them may still have a time of it.
+ * Lets every claim of a booking refunded in full go on its hosts: first `claims`, those it is known by, then any that a
+ * move of its own took, written or not. An entry of a host's list that cannot be read is passed over: it is no reason to
+ * keep the rest. Throws when it is not known that they went.
  */
 export async function releaseBooking(ids: string[], callsId: string, session: string, claims: string[]): Promise<void> {
-  let failed: unknown = null;
-  const keep = (error: unknown) => void (failed = error);
-  await releaseClaims(ids, claims).catch(keep);
-  for (const id of ids) {
-    await readClaims([id]).then((held) => releaseClaims([id], movesOf(held.get(id) ?? [], callsId, session))).catch(keep);
-  }
-  if (failed) throw failed;
+  if (!ids.length || !isRedisConfigured()) return;
+  await releaseClaims(ids, claims);
+  const lists = repliesFor(await redisPipeline(ids.map((id) => ["HGETALL", claimsKey(id)])), ids.length);
+  const own = (lists ?? [null]).flatMap((reply) => {
+    const flat = stringList(reply);
+    if (!flat) throw new UnknownReplyError("a host's claims");
+    return movesOf(flat.flatMap((claim, k) => (k % 2 ? [] : parseClaim(claim, flat[k + 1]) ?? [])), callsId, session);
+  });
+  await releaseClaims(ids, own);
 }
 
 /** Lets a claim go on every host it was taken for: a hold given back, or an ordinary booking refunded in full. */

@@ -1806,6 +1806,7 @@ export async function moveBooking(input: {
       let claims: HostClaim[] = [];
       try {
         if (at.kind === "weekly") claims = await ownerClaims(store, now);
+        // In place of the reading of the same lists that a team's move makes (teamContext).
         if (own?.hosts && own.claim) for (const list of (await readClaims(own.hosts)).values()) had = [...had, ...movesOf(list, callsId, session)];
       } catch {
         return { ok: false, reason: "error" };
@@ -1839,8 +1840,9 @@ export async function moveBooking(input: {
     // A durable move must never outlive the destination's protection (Codex L HIGH on #3490). If promotion cannot be
     // proved, stop before publishing the move: the authoritative booking still points to its protected old time.
     const taken = teamOwn ?? (ownMoved ? { hosts: [ownerOf(store)], claim: ownMoved } : null);
+    // Only while the order is still this move's: the same move asked again may have taken that time since, and have it.
     const giveBack = async () => {
-      if (taken && ownFresh) await releaseClaim(taken.hosts, taken.claim).catch(() => {});
+      if (taken && ownFresh && (await keepLock(lock).catch(() => false))) await releaseClaim(taken.hosts, taken.claim).catch(() => {});
     };
     if (taken)
       await confirmClaim(taken.hosts, taken.claim, start, end, `${callsId}:${product.id}`).catch(async (error) => {

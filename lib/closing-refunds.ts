@@ -91,6 +91,9 @@ export function priorRefund(list: unknown, intent: string, invoice: string, curr
   return null;
 }
 
+/** How many times a refund that fails on its way is waited for, while the rest of its member's cannot be given. */
+const WAITS_MOST = 3;
+
 /**
  * How many refunds under this invoice Stripe's whole list confirms failed or canceled (Codex X8, #4480). Read only
  * after priorRefund found none that stands, so every row already reads. A confirmed failure gave nothing back, and
@@ -448,8 +451,8 @@ export async function giveBackUnused(
           const prior = priorRefund(list, intent, row.paid.inv, row.paid.cur);
           if (prior === "unknown") throw new Error("the refunds already made for this payment could not be read whole");
           const away = await disputedAway(charge, ops.count);
-          // Confirmed failures under this invoice on this charge, counted only when none of ours stands (#4480).
-          const failures = prior === null ? failedRefunds(list, intent, row.paid.inv, row.paid.cur) : 0;
+          // Confirmed failures under this invoice on this charge (#4480).
+          const failures = failedRefunds(list, intent, row.paid.inv, row.paid.cur);
           // Never less than ours already made on it, whether or not the charge counts a pending refund yet.
           const refunded = Math.max(charge.amount_refunded as number, prior?.amount ?? 0);
           const amount = charge.amount as number;
@@ -464,8 +467,10 @@ export async function giveBackUnused(
       let pending = false;
       let left = 0;
       let disputed = false;
+      let failedOften = false;
       for (let round = 0; ; round += 1) {
         const charges = await readAll();
+        failedOften = charges.some((c) => c.failures >= WAITS_MOST);
         given = charges.reduce((sum, c) => sum + (c.prior?.amount ?? 0), 0);
         pending = pending || charges.some((c) => c.prior?.state === "pending");
         disputed = charges.some((c) => c.charge.disputed === true);
@@ -534,9 +539,16 @@ export async function giveBackUnused(
       // Even a full payment list can leave an unpaid part: a partial dispute does not make the rest of its charge
       // refundable, and the other charges may not cover what is left. Keep trying before closing, then report only
       // the unpaid remainder through the existing notice for refunds that could not be made automatically.
-      // Not while a part is still on its way (#6415): the closing waits for it, since one that fails is owed too.
+      // Not while a part is still on its way (#6415): the closing waits for it, since one that fails is owed too. What is
+      // left is kept meanwhile (`back`), for the notice of a closing that runs out of calls. One that failed
+      // WAITS_MOST times before is not waited for again.
       if (left > 0) {
-        if (ops.final && !pending) {
+        const waits = pending && !failedOften;
+        if (waits) {
+          await ops.settle(undefined, row.unused - left);
+          out.pending += 1;
+        }
+        if (ops.final && !waits) {
           await ops.settle("over", left);
           out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
         } else {

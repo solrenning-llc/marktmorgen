@@ -69,7 +69,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 let shops = 0;
 /** One closing store with one member, owed half of `tot`, and what its refunds came to. */
-async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; final?: boolean; calls?: number }) {
+async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; final?: boolean; calls?: number; back?: number }) {
   redis.clear();
   charges = new Map(setup.charges);
   made = setup.made ?? [];
@@ -81,7 +81,7 @@ async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; to
   const shop = { ...(await storeForEmail(email))!, stripeAccountId: "acct_closeshare1" } as Store;
   const folder = await storeFolder(email);
   await redis.pipeline([
-    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
+    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com", back: setup.back })],
     ["HSET", workKey(folder), "calls", setup.calls ?? 60, "rcalls", setup.calls ?? 60],
   ]);
   const out = await giveBackUnused(shop, DAY, { final: setup.final === true });
@@ -146,13 +146,20 @@ async function main() {
   for (const [what, charge] of [["a payment that another invoice shares", SPLIT[0]], ["one that is all this invoice's", [A, { amount: 1000, share: 1000 }]]] as [string, [string, Charge]][]) {
     for (const final of [false, true]) {
       run = await closing({ charges: [charge, held[1]], final });
-      is(`${what}: while its $10 is on its way the member is not settled, and nobody is told yet`, [posts, run.saved.r ?? null, run.out.failed, run.out.pending, run.out.unmade], [[[A, 1000]], null, 1, 0, []]);
+      is(`${what}: while its $10 is on its way the member is not settled, and nobody is told yet`, [posts, run.saved.r ?? null, run.saved.back, run.out.failed, run.out.pending, run.out.unmade], [[[A, 1000]], null, 1000, 1, 1, []]);
       run = await closing({ charges: [charge, held[1]], final, made: [refund(A, 1000, INVOICE, "pending")] });
       is("nor is it on the next day, and nothing more is sent", [posts, run.saved.r ?? null, run.out.failed, run.out.unmade], [[], null, 1, []]);
     }
   }
   run = await closing({ charges: held, final: true, calls: 9, made: [refund(A, 1000, INVOICE, "pending")] });
-  is("it is not waited for without end: with the closing's calls used up, the member is told, as on main", [posts, run.saved.r, run.saved.f, run.out.unmade.length], [[], "over", 1, 1]);
+  is("with the closing's calls used up before any wait, the member is told of the whole, as on main", [posts, run.saved.r, run.saved.f, run.out.unmade.map((u) => u.amount)], [[], "over", 1, [5000]]);
+  run = await closing({ charges: held, final: true, calls: 9, back: 1000, made: [refund(A, 1000, INVOICE, "pending")] });
+  is("and after one, of the $40", [posts, run.saved.r, run.saved.f, run.out.unmade.map((u) => u.amount)], [[], "over", 1, [4000]]);
+  const failed = (times: number) => Array.from({ length: times }, () => refund(A, 1000, INVOICE, "failed"));
+  run = await closing({ charges: held, final: true, made: [...failed(2), refund(A, 1000, INVOICE, "pending")] });
+  is("one that failed twice is still waited for", [posts, run.saved.r ?? null], [[], null]);
+  run = await closing({ charges: held, final: true, made: [...failed(3), refund(A, 1000, INVOICE, "pending")] });
+  is("but not one that failed three times: the member is told of the $40", [posts, run.saved.r, run.saved.want], [[], "over", 4000]);
   answers = "succeeded";
   run = await closing({ charges: held, final: true, made: [refund(A, 1000, INVOICE)] });
   is("once it is there, the member is told of the $40", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], [[], "over", 4000, [4000]]);

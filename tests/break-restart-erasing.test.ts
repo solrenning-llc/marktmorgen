@@ -44,39 +44,47 @@ async function main(): Promise<void> {
   const real = redis.pipeline.bind(redis);
   const erasing = async () => redis.run(["HSET", ERASING_KEY, await erasingField(OWNER), String(Date.now())]);
   /** The day after the break, for a store whose plan stopped for it: what the job did. */
-  const run = async (during: () => Promise<unknown>) => {
+  const run = async (during: () => Promise<unknown>, until = now - 60) => {
     redis.run(["DEL", ERASING_KEY]);
     await setSubscription(OWNER, { customerId: CUSTOMER, subscriptionId: OLD, active: true, tier: "creator", cycle: "month" });
     await setSubscription(OWNER, { active: false });
-    const until = now - 60;
     await setPlanEndedAt(OWNER, (until - 30 * DAY) * 1000);
     await real([["SET", `nl:pause:${OWNER}`, JSON.stringify({ subscription: OLD, customer: CUSTOMER, paymentMethod: "pm_BreakErase01", tier: "creator", from: until - 30 * DAY, until, told: now - DAY })], ["ZADD", "nl:pause:due", until, OWNER]]);
     started = false; ended = false; refunded = 0;
     meanwhile = during;
     const counts = await runBreaks(now);
     redis.pipeline = real;
-    return { started, ended, refunded, restarted: counts.restarted, failed: counts.failed, active: (await storeForEmail(OWNER))?.subscriptionActive };
+    return { started, ended, refunded, restarted: counts.restarted, failed: counts.failed, active: (await storeForEmail(OWNER))?.subscriptionActive, kept: (await real([["EXISTS", `nl:pause:${OWNER}`], ["ZSCORE", "nl:pause:due", OWNER]])).filter(Boolean).length === 2 };
   };
   const nothing = async () => undefined;
 
   part("Control: a store that stays gets its plan back");
-  is("started, kept and not refunded", await run(nothing), { started: true, ended: false, refunded: 0, restarted: 1, failed: 0, active: true });
+  is("started, kept and not refunded", await run(nothing), { started: true, ended: false, refunded: 0, restarted: 1, failed: 0, active: true, kept: false });
 
   part("The erasure began before Stripe is asked");
   {
-    // It begins after the job read the store: at the last read before the look at the erasure.
-    const get = redis.pipeline;
-    let begun = false;
-    const before = async () => { if (!begun) { begun = true; await erasing(); } };
-    redis.pipeline = (async (list: (string | number)[][]) => { const reply = await get.call(redis, list); if (list[0]?.[0] === "EVAL" && String(list[0][1]).includes("pause-observation:v1")) await before(); return reply; }) as typeof redis.pipeline;
-    const runWith = redis.pipeline;
-    const made = run(nothing);
-    redis.pipeline = runWith;
-    is("no plan is started", await made, { started: false, ended: false, refunded: 0, restarted: 0, failed: 1, active: false });
+    // It begins once the job has read the break and then the store.
+    let read = 0;
+    redis.pipeline = (async (list: (string | number)[][]) => {
+      const reply = await real(list);
+      if (String(list[0]?.[1]).includes("pause-observation:v1")) read = 1;
+      else if (read === 1 && list[0]?.[0] === "GET" && String(list[0][1]).startsWith("nl:store:owner:")) { read = 2; await erasing(); }
+      return reply;
+    }) as typeof redis.pipeline;
+    is("no plan is started", await run(nothing), { started: false, ended: false, refunded: 0, restarted: 0, failed: 1, active: false, kept: true });
   }
 
+  part("Whether the store is being erased does not read");
+  let observed = false;
+  redis.pipeline = (async (list: (string | number)[][]) => {
+    if (String(list[0]?.[1]).includes("pause-observation:v1")) observed = true;
+    if (observed && list[0]?.[0] === "HGET" && list[0][1] === ERASING_KEY) throw new Error("synthetic");
+    return real(list);
+  }) as typeof redis.pipeline;
+  is("four days after the break: no plan is started, and the break is kept for the next run", await run(nothing, now - 4 * DAY), { started: false, ended: false, refunded: 0, restarted: 0, failed: 1, active: false, kept: true });
+
   part("The erasure begins while Stripe starts the plan");
-  is("the plan is ended and its payment returned", await run(erasing), { started: true, ended: true, refunded: PRICE, restarted: 0, failed: 1, active: false });
+  is("the plan is ended and its payment returned", await run(erasing), { started: true, ended: true, refunded: PRICE, restarted: 0, failed: 1, active: false, kept: true });
 
   part("The store's write fails");
   const failing = (alsoErasing: boolean) => async () => {
@@ -84,8 +92,8 @@ async function main(): Promise<void> {
     let failed = false;
     redis.pipeline = (async (list: (string | number)[][]) => { if (!failed && list.length === 1 && list[0][0] === "GET" && String(list[0][1]).startsWith("nl:store:owner:")) { failed = true; throw new Error("synthetic"); } return real(list); }) as typeof redis.pipeline;
   };
-  is("in a store being erased: the plan is ended and its payment returned", await run(failing(true)), { started: true, ended: true, refunded: PRICE, restarted: 0, failed: 1, active: false });
-  is("in a store that stays: the plan goes on, and the job tries again", await run(failing(false)), { started: true, ended: false, refunded: 0, restarted: 0, failed: 1, active: false });
+  is("in a store being erased: the plan is ended and its payment returned", await run(failing(true)), { started: true, ended: true, refunded: PRICE, restarted: 0, failed: 1, active: false, kept: true });
+  is("in a store that stays: the plan goes on, and the break is kept for the next run", await run(failing(false)), { started: true, ended: false, refunded: 0, restarted: 0, failed: 1, active: false, kept: true });
   done();
 }
 

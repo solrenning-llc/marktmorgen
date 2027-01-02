@@ -729,9 +729,10 @@ export async function runBreaks(nowSeconds = Math.floor(Date.now() / 1000)): Pro
       counts.failed += 1;
       continue;
     }
+    // A store that is being erased gets no plan (#5150), and neither does one that cannot be asked about just now: the
+    // break is kept as it is for the next run.
+    if ((await closingSince(store).catch(() => "unknown")) !== null) { counts.failed += 1; continue; }
     try {
-      // A store that is being erased gets no plan (#5150): asked here, since the store was read.
-      if (!record.funding && (await closingSince(store)) !== null) { counts.failed += 1; continue; }
       const started = await restartPlan({
         store,
         customerId: record.customer,

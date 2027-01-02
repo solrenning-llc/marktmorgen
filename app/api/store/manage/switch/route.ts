@@ -2,10 +2,11 @@ import type { NextRequest } from "next/server";
 import { countLeave } from "@/lib/leave-flow";
 import { originFrom } from "@/lib/request-origin";
 import { normaliseHandle, storeForHandle } from "@/lib/store";
-import { MANAGE_TOKEN_PATTERN, linkIsLive } from "@/lib/membership-manage";
-import { SWITCH_REQUEST_UNITS, switchTier } from "@/lib/tier-switch";
-import { withinStoreWhole } from "@/lib/metered-limits";
-import { YEARLY_TARGET, switchYearly } from "@/lib/yearly-switch";
+import { MANAGE_TOKEN_PATTERN, customersOf, linkIsLive } from "@/lib/membership-manage";
+import { switchRequestUnits, switchTier } from "@/lib/tier-switch";
+import { withinStoreWhy } from "@/lib/metered-limits";
+import { takeWholePublicRequests } from "@/lib/traffic";
+import { YEARLY_TARGET, grantFor, switchYearly } from "@/lib/yearly-switch";
 import { clientAddress, fromAnotherSite, limited, unknownLimit } from "@/lib/request-guard";
 import { type DigitalConsent, consentFromForm } from "@/lib/digital-consent";
 
@@ -63,9 +64,6 @@ export async function POST(request: NextRequest) {
         "Cache-Control": "no-store",
       },
     });
-  // Refused before the link was used. The emailed link of the yearly switch opens no list of memberships, and the page
-  // it leads back to would call it expired in place of what happened: it goes on the address only when it opens one.
-  const refused = async (status: string) => back(status, target !== YEARLY_TARGET || (await linkIsLive(token).catch(() => false)));
 
   // The box was not checked: back to the same switch, whose box then says what is missing. Nothing was charged.
   const askAgain = () => {
@@ -76,16 +74,24 @@ export async function POST(request: NextRequest) {
   };
 
   if (!MANAGE_TOKEN_PATTERN.test(token)) return back("expired");
-  // The press with all that it reads, writes and waits on, before any of it. With no room for the whole of it nothing is asked of Stripe
-  // and nothing of the store's is counted; the press still counts among its connection's ten. A count of the store's that was not made, or did
-  // not read, is "error": never that there were too many.
-  const room = await withinStoreWhole("tier-switch", `${clientAddress(request)}|${store.handle}`, 10, 600, store, SWITCH_REQUEST_UNITS, "buyer").catch(unknownLimit);
-  if (room !== "ok") return refused(room === "unknown" ? "error" : "switch-limited");
+  const yearlyAsked = target === YEARLY_TARGET;
+  const refused = (room: "over" | "store" | "connection" | "unknown", withLink: boolean) => back(room === "unknown" ? "error" : "switch-limited", withLink);
+  // One request first, so a made-up link costs the store no more than a page. The emailed link of the yearly switch opens no list of
+  // memberships, and the page it leads back to would call it expired in place of what happened: the link goes on the address only when it opens one.
+  const room = await withinStoreWhy("tier-switch", `${clientAddress(request)}|${store.handle}`, 10, 600, store, "buyer").catch(unknownLimit);
+  if (room !== "ok") return refused(room, !yearlyAsked);
+  const link = await grantFor(store, token, subscription).catch(() => "unknown" as const);
+  if (link === "unknown") return refused(link, !yearlyAsked);
+  if (!link || (link.emailed && !yearlyAsked)) return yearlyAsked ? back("offer-expired", false) : back("expired");
+  // Then the rest of all that the switch reads, writes and waits on, before any of it. With no room for the whole of it nothing is asked of
+  // Stripe and no more of the store's is counted. A count that was not made, or did not read, is "error": never that there were too many.
+  const whole = await takeWholePublicRequests(store, "buyer", Date.now(), switchRequestUnits(customersOf(link.grant).length) - 1);
+  if (whole !== "ok") return refused(whole, !link.emailed);
 
   // The same membership, paid yearly (lib/yearly-switch.ts). From the emailed
   // link, which opens nothing else, the member comes back to the page that
   // asks for their address, with the result said there.
-  if (target === YEARLY_TARGET) {
+  if (yearlyAsked) {
     const yearly = await switchYearly(store, token, subscription, at, consent);
     if (!yearly.ok && yearly.reason === "consent") return askAgain();
     const status = yearly.ok ? "yearly" : yearly.reason === "gone" || yearly.reason === "yearly" ? "cannot-switch" : yearly.reason;

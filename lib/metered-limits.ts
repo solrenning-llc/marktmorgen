@@ -17,7 +17,7 @@
 import { withinEssentialLimit, withinLimit } from "@/lib/request-guard";
 import type { Store } from "@/lib/store";
 import { takeAllowance } from "@/lib/store-allowance";
-import { type RequestTake, takePublicRequestExact, takePublicRequestWhy, takeWholePublicRequests } from "@/lib/traffic";
+import { type RequestTake, takePublicRequestExact, takePublicRequestWhy } from "@/lib/traffic";
 
 /**
  * An unknown count throws UnknownReplyError, the short window's (withinLimit) or the store's public requests' (takePublicRequest),
@@ -36,17 +36,6 @@ export async function withinStore(scope: string, who: string, limit: number, win
 export async function withinStoreWhy(scope: string, who: string, limit: number, windowSeconds: number, store: Store, side: "public" | "buyer" = "public"): Promise<RequestTake> {
   if (!(await withinLimit(scope, who, limit, windowSeconds))) return "over";
   return takePublicRequestWhy(store, side);
-}
-
-/**
- * withinStoreWhy for work that is counted as `units` requests, taken whole before it or not at all (lib/traffic.ts,
- * takeWholePublicRequests): refused, nothing of the store's is counted (the press
- * still is, in the short window before it). A paid month that could not be set aside is "unknown" here.
- */
-export async function withinStoreWhole(scope: string, who: string, limit: number, windowSeconds: number, store: Store, units: number, side: "public" | "buyer"): Promise<RequestTake> {
-  if (!(await withinLimit(scope, who, limit, windowSeconds))) return "over";
-  const taken = await takeWholePublicRequests(store, side, Date.now(), units);
-  return taken === "store" || taken === "connection" ? "over" : taken;
 }
 
 /**

@@ -6,7 +6,7 @@
 import { addProduct, claimHandle, ensureStatsId, setProductLink, setProductYearly, setStoreTiers, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { requestManageLink } from "@/lib/membership-manage";
 import { membershipWords } from "@/lib/buyer-words/membership";
-import { PREVIEW_SECONDS, SWITCH_COMMANDS, SWITCH_STRIPE_WAITS, switchTier } from "@/lib/tier-switch";
+import { PREVIEW_SECONDS, SWITCH_COMMANDS, SWITCH_LIST_BYTES, SWITCH_STRIPE_WAITS, switchTier } from "@/lib/tier-switch";
 import { switchYearly } from "@/lib/yearly-switch";
 import { EU_WITHDRAWAL_CONSENT_VERSION } from "@/lib/digital-consent";
 import { store as redis } from "./redis-stub";
@@ -42,10 +42,12 @@ redis.pipeline = (async (commands: Parameters<typeof pipeline>[0]) => {
   return pipeline(commands);
 }) as typeof redis.pipeline;
 
+/** Bytes more in the membership as Stripe lists it. */
+let heavy = 0;
 const row = () => ({
   id: subscription, object: "subscription", status: "active", customer, created: now - 90 * 86400,
   start_date: now - 90 * 86400, trial_end: null, discount: null, discounts: [], pause_collection: null,
-  metadata: { store: "idemswitch", product, ...(actualConsent ? { dc: actualConsent } : {}) },
+  metadata: { store: "idemswitch", product, ...(actualConsent ? { dc: actualConsent } : {}), ...(heavy ? { note: "x".repeat(heavy) } : {}) },
   items: { data: [{ id: "si_IdemMember0001", quantity: 1, price: { id: actualPrice, unit_amount: 2000, currency: "usd", metadata: { product }, recurring: { interval: "month", interval_count: 1 } } }] },
 });
 const invoice = { id: "in_IdemPaid0001", status: "paid", total: 1000, amount_paid: 1000, currency: "usd" };
@@ -238,8 +240,15 @@ async function main() {
       const later = await waitsSkipped(() => attempt(now - 1, now + 1));
       is(`${flow}: slow reads, ${label} — a new preview 30 s on is busy, nothing sent again`, [reasonOf(later), executions], ["busy", 1]);
     }
+    // A list of memberships heavier than the press is counted for is not read whole, and nothing is sent.
+    await reset("applied");
+    heavy = SWITCH_LIST_BYTES;
+    is(`${flow}: a list heavier than SWITCH_LIST_BYTES: an error, nothing switched`, [reasonOf(await attempt(now, now)), executions], ["error", 0]);
+    heavy = SWITCH_LIST_BYTES / 2;
+    is(`${flow}: control: one within it`, [reasonOf(await attempt(now, now)), executions], ["applied", 1]);
+    heavy = 0;
     // 6. What one press takes at the most (SWITCH_COMMANDS and SWITCH_STRIPE_WAITS, lib/tier-switch.ts; the route takes the store's requests for
-    //    it, SWITCH_REQUEST_UNITS): with every try at a lock that somebody else lets go only at the last, the price not made yet, and each end.
+    //    it, switchRequestUnits): with every try at a lock that somebody else lets go only at the last, the price not made yet, and each end.
     const random = Math.random;
     Math.random = () => 0;
     held = realNow();

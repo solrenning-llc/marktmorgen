@@ -30,7 +30,7 @@ import { readListings } from "@/lib/catalog";
 import { canSellProduct } from "@/lib/store-checkout";
 import { type Grant, MANAGE_TOKEN_PATTERN, grantOf, ownedSub } from "@/lib/membership-manage";
 import { dueNow, productOfSub } from "@/lib/tier-rules";
-import { chargedOf, keepWhileUnconfirmed, previewBody, previewKnown, refusedUnapplied, switchBody, switchKey, switchReply, PREVIEW_SECONDS, SWITCH_STRIPE_VERSION } from "@/lib/tier-switch";
+import { chargedOf, keepWhileUnconfirmed, previewBody, previewKnown, refusedUnapplied, switchBody, switchKey, switchReply, PREVIEW_SECONDS, SWITCH_LIST_BYTES, SWITCH_STRIPE_VERSION } from "@/lib/tier-switch";
 import { type YearlyChoice, type YearlySub, yearlyChoice } from "@/lib/yearly-switch-rules";
 import { formatMoney } from "@/lib/money";
 import { membershipLine } from "@/lib/buyer-words";
@@ -158,7 +158,7 @@ async function find(store: Store, token: string, subscription: string): Promise<
   if (!granted) return { reason: "expired", emailed: false };
   const { emailed } = granted;
   // Among every customer the link manages; `grant` is then the one who holds it (R43 F1 on #2985).
-  const owned = await ownedSub(store, granted.grant, subscription);
+  const owned = await ownedSub(store, granted.grant, subscription, SWITCH_LIST_BYTES);
   const grant = owned?.grant ?? granted.grant;
   const sub = owned?.sub as (YearlySub & { id?: unknown; items?: { data?: { id?: unknown }[] } }) | undefined;
   if (!sub) return { reason: "gone", emailed };

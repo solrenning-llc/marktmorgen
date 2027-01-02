@@ -56,6 +56,7 @@ import { membershipWords } from "@/lib/buyer-words/membership";
 import { CARD_NOTICE_DAYS, cardNoticeDue, reminderDue } from "@/lib/dunning-rules";
 import { cardLink, finishCardUpdate, openKey, waitingCardPage } from "@/lib/card-update";
 import { countSent, sentKey } from "@/lib/dunning-keys";
+import { suppressedAtCommand } from "@/lib/suppression";
 
 const CURSOR_KEY = "nl:dun:cursor";
 const stepKey = (account: string, invoice: string, step: number) => `${sentKey(account, invoice)}:${step}`;
@@ -363,6 +364,7 @@ type RunningSub = Sub & {
   current_period_end?: unknown;
   items?: { data?: { current_period_end?: unknown }[] };
   default_payment_method?: unknown;
+  start_date?: unknown;
 };
 
 const nextPaymentOf = (sub: RunningSub): number => {
@@ -450,6 +452,13 @@ async function noticeCards(store: Store, deadline: number): Promise<number> {
       const finished = await finishCardUpdate(store, pending);
       // Unsure whether the card was set: no notice on a guess either way; the page stays open and is finished again.
       if (finished === "updated" || finished === "paid" || finished === "declined" || finished === "unsure") continue;
+    }
+    // Somebody deleted from the store since this membership began is not written to (#4766): Stripe still has their
+    // address. One who joined after a deletion is. A deletion that does not read, or a start, is never "not deleted".
+    if (store.listId) {
+      const gone = repliesFor(await redisPipeline([suppressedAtCommand(store.listId, email)]), 1);
+      const began = typeof sub.start_date === "number" ? sub.start_date : 0;
+      if (!gone || (gone[0] !== null && !(/^\d+$/.test(String(gone[0])) && Number(gone[0]) < began))) continue;
     }
     const key = cardKey(account, subId, card.id);
     const value = claimValue();

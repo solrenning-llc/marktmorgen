@@ -9,7 +9,9 @@
  *   - a byte-order mark at the start (Excel's "CSV UTF-8" writes one), which
  *     is dropped rather than read as part of the first column's name;
  *   - commas, semicolons (Excel in much of Europe) or tabs between cells —
- *     whichever the first line uses outside quotes;
+ *     whichever the first line uses outside quotes, unless the file starts
+ *     with Excel's "sep=;" line naming it, which is then dropped (it is not
+ *     the header, and not a row toward any limit);
  *   - cells in double quotes, holding the separator, line breaks, or a quote
  *     written twice ("") for one;
  *   - lines ending in \r\n, \n or \r, and blank lines, which are skipped.
@@ -40,6 +42,12 @@ export type ParsedCsv = {
   lines: number[];
   /** Whether rows past `maxRows` were left unread. */
   truncated: boolean;
+  /**
+   * The file's line where a quoted cell opened and never closed, or null. Such a
+   * cell holds the rest of the file, or every row to the next quoted cell, whose own
+   * opening mark ends it: rows are not whole, and a caller refuses the file.
+   */
+  unclosedQuote: number | null;
 };
 
 /**
@@ -61,19 +69,55 @@ export function decodeCsvBytes(bytes: Uint8Array): string {
   }
 }
 
-/** The separator a file uses: the one its first line has most of, outside quotes. */
-export function detectSeparator(text: string): Separator {
-  const counts: Record<Separator, number> = { ",": 0, ";": 0, "\t": 0 };
+/**
+ * How many of each separator the first `most` lines with anything in them have, outside quotes. A quote opens only at
+ * a cell's start, as parseCsv reads it ("5\"" is an inch mark), and one that never closes still leaves its line counted.
+ */
+function separatorCounts(text: string, most: number): Record<Separator, number>[] {
+  const lines: Record<Separator, number>[] = [];
+  let counts: Record<Separator, number> = { ",": 0, ";": 0, "\t": 0 };
+  let blank = true;
   let quoted = false;
-  for (let i = 0; i < text.length; i += 1) {
+  let start = true;
+  for (let i = 0; i < text.length && lines.length < most; i += 1) {
     const c = text[i];
-    if (c === '"') quoted = !quoted;
-    else if (!quoted && (c === "\n" || c === "\r")) break;
-    else if (!quoted && (c === "," || c === ";" || c === "\t")) counts[c] += 1;
+    if (quoted) {
+      if (c !== '"') continue;
+      if (text[i + 1] === '"') i += 1;
+      else quoted = false;
+    } else if (c === "\n" || c === "\r") {
+      if (!blank) lines.push(counts);
+      counts = { ",": 0, ";": 0, "\t": 0 };
+      blank = true;
+      start = true;
+    } else if (c === "," || c === ";" || c === "\t") {
+      counts[c] += 1;
+      blank = false;
+      start = true;
+    } else if (c.trim()) {
+      blank = false;
+      quoted = start && c === '"';
+      start = false;
+    }
   }
-  if (counts[";"] > counts[","] && counts[";"] >= counts["\t"]) return ";";
-  if (counts["\t"] > counts[","] && counts["\t"] > counts[";"]) return "\t";
-  return ",";
+  if (!blank) lines.push(counts);
+  return lines;
+}
+
+/**
+ * The separator a file uses: the one its first line has most of, outside
+ * quotes. A tie (a header such as "Email;Name, as typed")
+ * is settled by the lines below: the one that gives as many cells on them as
+ * on the first line, and the first of comma, semicolon and tab when they cannot tell.
+ */
+export function detectSeparator(text: string): Separator {
+  const [first, ...below] = separatorCounts(text, 6);
+  const counts = first ?? { ",": 0, ";": 0, "\t": 0 };
+  const most = Math.max(counts[","], counts[";"], counts["\t"]);
+  if (most === 0) return ",";
+  const steady = (sep: Separator) => below.filter((line) => line[sep] === counts[sep]).length;
+  const tied = ([",", ";", "\t"] as const).filter((sep) => counts[sep] === most);
+  return tied.reduce((best, sep) => (steady(sep) > steady(best) ? sep : best));
 }
 
 /**
@@ -82,16 +126,21 @@ export function detectSeparator(text: string): Separator {
  * that is longer says so with `truncated`.
  */
 export function parseCsv(input: string, maxRows = Number.POSITIVE_INFINITY): ParsedCsv {
-  const text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
-  const separator = detectSeparator(text);
+  const unmarked = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
+  // Excel's "sep=;" first line names the separator; dropped, the file's own line numbers kept.
+  const hint = /^sep=([,;\t])(?:\r\n|\r|\n|$)/i.exec(unmarked);
+  const text = hint ? unmarked.slice(hint[0].length) : unmarked;
+  const separator = hint ? (hint[1] as Separator) : detectSeparator(text);
   const all: string[][] = [];
   const lines: number[] = [];
   let row: string[] = [];
   let cell = "";
   let quoted = false;
-  let line = 1;
-  let rowLine = 1;
+  let line = hint ? 2 : 1;
+  let rowLine = line;
   let truncated = false;
+  let quoteLine = 0;
+  let broken: number | null = null;
   const endRow = () => {
     row.push(cell);
     cell = "";
@@ -110,7 +159,15 @@ export function parseCsv(input: string, maxRows = Number.POSITIVE_INFINITY): Par
         if (text[i + 1] === '"') {
           cell += '"';
           i += 1;
-        } else quoted = false;
+        } else {
+          quoted = false;
+          // A cell over several lines whose mark has more text after it, past any blank but a separator: it was another
+          // cell's first, or stands inside the words, or the file's separator is another one than the one read. Whichever
+          // it is, the rows cannot be told apart, and the page says so.
+          let next = i + 1;
+          while (text[next] !== separator && (text[next] === " " || text[next] === "\t")) next += 1;
+          if (line > quoteLine && next < text.length && ![separator, "\n", "\r"].includes(text[next])) broken ??= quoteLine;
+        }
       } else {
         if (c === "\n" || (c === "\r" && text[i + 1] !== "\n")) line += 1;
         cell += c;
@@ -121,6 +178,7 @@ export function parseCsv(input: string, maxRows = Number.POSITIVE_INFINITY): Par
       // A quote opens a cell only at its start; spaces before it are dropped.
       cell = "";
       quoted = true;
+      quoteLine = line;
     } else if (c === separator) {
       row.push(cell);
       cell = "";
@@ -143,7 +201,9 @@ export function parseCsv(input: string, maxRows = Number.POSITIVE_INFINITY): Par
   }
   const [header = [], ...rows] = all;
   const [, ...rowLines] = lines;
-  return { header: header.map((h) => h.trim()), rows, separator, lines: rowLines, truncated };
+  // Still in quotes at the end of the text read: the rest of the file went into one cell.
+  const unclosedQuote = broken ?? (quoted ? quoteLine : null);
+  return { header: header.map((h) => h.trim()), rows, separator, lines: rowLines, truncated, unclosedQuote };
 }
 
 /** One cell as a spreadsheet will read it back: quoted, and never a formula. */

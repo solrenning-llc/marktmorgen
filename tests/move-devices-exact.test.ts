@@ -43,7 +43,7 @@ async function main(): Promise<void> {
   is("the old list deleted and the new one not written: written again", [await moved("SADD", async (batch) => { await send(batch.slice(2)); return lost(); }), lists()], [["done", 2], [[2, true]]]);
   is("its end not kept: asked again", [await moved("SADD", async (batch) => [...(await send([batch[0]])), 0, ...(await send([batch[2]]))]), lists()], [["done", 2], [[2, true]]]);
   is("nothing written, twice: failed, and the old list stays", [await moved("SADD", lost, 2), lists()], [["failed", 2], [[2, true]]]);
-  is("its end not kept, twice: failed", await moved("SADD", async () => [2, 0, 1], 2), ["failed", 2]);
+  is("its end not kept, twice: failed", await moved("SADD", async (batch) => [2, 0, 1].slice(0, batch.length), 2), ["failed", 2]);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

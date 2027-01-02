@@ -17,7 +17,7 @@
  *   - the same yes sent twice: one yes, one email; a store from before lists has one once its reminders are switched on;
  *   - what a kept yes is billed.
  */
-import { ERASING_KEY, addProduct, claimHandle, ensureListId, ensureStatsId, erasingField, ownerKey, setAssistReminder, setAssistantPlan, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, storeForHandle, storeRef, type Store } from "@/lib/store";
+import { ERASING_KEY, addProduct, claimHandle, createStore, ensureListId, ensureStatsId, erasingField, ownerKey, setAssistReminder, setAssistantPlan, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, storeForHandle, storeRef, type Store } from "@/lib/store";
 import { ASSIST_REMIND_VERSION } from "@/lib/assistant-reminder-rules";
 import { forgetAssistReminderPerson, keepAssistReminder, remindFromConsent, sendAssistReminders } from "@/lib/assistant-reminder";
 import { erasePerson } from "@/lib/person-erasure";
@@ -389,6 +389,16 @@ async function main(): Promise<void> {
     const given = (await storeForEmail(OWNER))!.listId as string;
     await real([suppressCommand(given, BUYER)]);
     is("a copy of the store read before then finds the same list, and a deleted person in it", [await keep(store, sessionId()), (await storeForEmail(OWNER))!.listId], ["closed", given]);
+    const first = await shop();
+    const made = await createStore(OWNER, "raceremindtwo", "Second Shop", "");
+    if (!made.ok) throw new Error("no second store");
+    const second = await ownerKey(storeRef((await storeForHandle("raceremindtwo"))!));
+    await real([["SET", second, JSON.stringify({ ...JSON.parse(String((await real([["GET", second]]))[0])), listId: undefined })]]);
+    const other = (await storeForHandle("raceremindtwo"))!;
+    const ready: Store = { ...first, extra: other.extra, sid: other.sid, statsId: other.statsId, handle: other.handle, listId: null };
+    const said = await keep(ready, sessionId());
+    const list = (await storeForHandle("raceremindtwo"))!.listId;
+    is("the owner's second store gets a list of its own", [other.listId, said, typeof list, list !== first.listId], [null, "kept", "string", true]);
     await redis.clear();
     is("a store that is gone keeps nothing", [await keep(store, sessionId()), (await left(sessionId())).noted], ["closed", 0]);
   }
@@ -405,6 +415,8 @@ async function main(): Promise<void> {
       return replies;
     }, () => keep(store, sessionId()));
     is("three trips to the database: the daily count (2), the note (2) and the yes (6)", [trips, billed], [3, 10]);
+    // What the scripts of the store's lock run inside that the stand-in does not count: 22 in all on Redis 7.4 (MONITOR).
+    const LOCK_INSIDE = 5;
     const old = await before();
     let listed = 0, moved = 0;
     await through(async (commands) => {
@@ -414,7 +426,7 @@ async function main(): Promise<void> {
       moved += [...commands.flat(), ...replies].filter((v) => typeof v === "string" && v.startsWith("{") && v.includes(`"handle":"racereminders"`)).length;
       return replies;
     }, () => keep(old, sessionId()));
-    is(`the dearest, of a store that gets its list with it: what the add-on prices for each (lib/store-assistant-rules.ts), and its store's record, each time it is sent or read, at its longest`, [ASSIST_REMIND_YES.commands, ASSIST_REMIND_YES.bytes], [listed, moved * STORE_RECORD_BYTES + 4_096]);
+    is(`the dearest, of a store that gets its list with it: what the add-on prices for each (lib/store-assistant-rules.ts), and its store's record, each time it is sent or read, at its longest`, [ASSIST_REMIND_YES.commands, ASSIST_REMIND_YES.bytes], [listed + LOCK_INSIDE, moved * STORE_RECORD_BYTES + 4_096]);
     // Switched off before it is due: nothing is sent, and the job still passes it.
     const passed = sessionId();
     await keep(await shop(), passed);

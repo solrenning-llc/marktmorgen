@@ -1570,7 +1570,7 @@ export type AddOnMonth = {
  * passes again once its checkout was found still open. What a pass reads for a checkout found closed (its products, their
  * stock, the marks) is not here: it is in the public requests that the pass takes first (ASSIST_REMIND_REQUEST_UNITS). tests/assistant-reminder-erasure-race.test.ts holds these figures to the real code.
  */
-export const ASSIST_REMIND_YES = { aDay: 50, windowsAMonth: 32, commands: 17, bytes: 3 * STORE_RECORD_BYTES + 4_096, passes: 8, passCommands: 10, passBytes: STORE_RECORD_BYTES + 4_096 } as const;
+export const ASSIST_REMIND_YES = { aDay: 50, windowsAMonth: 32, commands: 22, bytes: 3 * STORE_RECORD_BYTES + 4_096, passes: 8, passCommands: 10, passBytes: STORE_RECORD_BYTES + 4_096 } as const;
 /** What a month of those yeses costs at the most, in cents rounded up. */
 export function assistRemindYesCents(): number {
   const { aDay, windowsAMonth, commands, bytes, passes, passCommands, passBytes } = ASSIST_REMIND_YES;

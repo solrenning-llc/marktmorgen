@@ -45,7 +45,7 @@ for (const status of ["open", "uncollectible", "draft"]) {
     test(`ending keeps recovery pending when ${status} invoices answer ${name}`, async () => {
       const { result } = await attempt(status, body);
       assert.deepEqual(result, { refunded: true, ended: false, refunds: 1, noteKept: true, localActive: true,
-        invoices: status === "open" ? ["draft", "open"] : ["draft", "void"] });
+        invoices: [status === "draft" ? "draft" : "draft held", status === "uncollectible" ? "void" : "open"] });
     });
   }
 }

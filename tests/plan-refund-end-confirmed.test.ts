@@ -21,6 +21,8 @@ let held: Record<string, string> = {};
 let advancing: Record<string, boolean> = {};
 let paid: Record<string, number> = {};
 let instead: Record<string, unknown> = {};
+/** The reading after which Stripe finalizes the draft, if it still advances. */
+let finalizeAfter = "";
 const calls: string[] = [];
 /** The key each call was sent under. */
 const keys = new Map<string, string | null>();
@@ -32,6 +34,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (url.pathname === "/v1/invoices" && method === "GET") {
     const status = url.searchParams.get("status");
     const all = Object.entries(held).filter(([, now]) => now === status).map(([id]) => ({ id, object: "invoice", status, amount_paid: paid[id] ?? 0, auto_advance: advancing[id] ?? false }));
+    if (status === finalizeAfter && held[IDS.draft] === "draft" && advancing[IDS.draft]) held[IDS.draft] = "open";
     return json({ object: "list", data: all.slice(0, Number(url.searchParams.get("limit"))), has_more: all.length > Number(url.searchParams.get("limit")) });
   }
   const [, id, act] = /^\/v1\/invoices\/(in_\w+)(?:\/(void))?$/.exec(url.pathname) ?? [];
@@ -62,7 +65,7 @@ async function main(): Promise<void> {
   whole();
   is("ended", (await endPlanNow(store, SUB)) !== null, true);
   is("nothing of it is left payable", [Object.values(held), advancing[IDS.draft]], closed);
-  is("and nothing is collected on the way", calls, [`void ${IDS.open}`, `void ${IDS.uncollectible}`, `hold ${IDS.draft} auto_advance=false`]);
+  is("and nothing is collected on the way", calls, [`hold ${IDS.draft} auto_advance=false`, `void ${IDS.open}`, `void ${IDS.uncollectible}`]);
   is("a draft is held under a key that is not its void's, which Stripe would refuse if it is an open invoice the next day", keys.get(`hold ${IDS.draft}`) === `plan-refund-void:${IDS.draft}`, false);
   calls.length = 0;
   is("a draft that already never advances is asked nothing", [(await endPlanNow(store, SUB)) !== null, calls], [true, []]);
@@ -95,7 +98,16 @@ async function main(): Promise<void> {
     instead = {};
     is(`${what}: the next run ends it`, [(await endPlanNow(store, SUB)) !== null, [Object.values(held), advancing[IDS.draft]]], [true, closed]);
   }
-  is("the statuses looked at", [...PAYABLE_STATUSES], ["open", "uncollectible", "draft"]);
+  part("A draft that Stripe finalizes between two of the readings");
+  for (const after of ["draft", "open", "uncollectible"]) {
+    whole();
+    finalizeAfter = after;
+    const ended = (await endPlanNow(store, SUB)) !== null;
+    finalizeAfter = "";
+    is(`after the ${after} ones were read: never taken as ended with it open`, ended && held[IDS.draft] === "open", false);
+    is("and the next run ends it", [(await endPlanNow(store, SUB)) !== null, Object.values(held).includes("open")], [true, false]);
+  }
+  is("the statuses looked at", [...PAYABLE_STATUSES], ["draft", "open", "uncollectible"]);
   done();
 }
 main().catch((e) => { console.error(e); process.exit(1); });

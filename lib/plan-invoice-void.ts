@@ -1,7 +1,11 @@
 import { onPlatform } from "@/lib/billing";
 
-/** The statuses an unpaid invoice of an ended plan can still be paid from (docs.stripe.com/invoicing/integration/workflow-transitions, read 25 December 2026). */
-export const PAYABLE_STATUSES = ["open", "uncollectible", "draft"] as const;
+/**
+ * The statuses an unpaid invoice of an ended plan can still be paid from, or become one that can. In the order an
+ * invoice goes through them, so that one that moves on between two readings is seen in the later one (docs.stripe.com/invoicing/integration/workflow-transitions,
+ * read 25 December 2026).
+ */
+export const PAYABLE_STATUSES = ["draft", "open", "uncollectible"] as const;
 
 /**
  * Leaves one unpaid invoice of an ended plan with no way to be paid. An open one is voided, and so is one marked

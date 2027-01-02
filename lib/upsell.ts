@@ -808,12 +808,15 @@ async function settleOne(
   if (!(record.state === "pending" || (record.state === "paid" && record.pi)) || !store.stripeAccountId) return null;
   // How it went is written down first, and the offer leaves the job's list only once Redis confirms that (#4658): one
   // not confirmed is looked at again. What follows a payment comes after that, so a result that is never written does
-  // not ask for it at every look. Whether the buyer was deleted from the store since (#4762) is read in between: one
-  // that does not read is paid, and stays on the list for the next look to finish.
-  const settle = async (state: "paid" | "failed", pi = record.pi, email = ""): Promise<boolean> => {
-    if (!(await writeUpsell(session, slot, { ...record, ...(pi ? { pi } : {}), state }))) throw new UnknownReplyError("how an offer went");
-    const deleted = Boolean(email && store.listId) && (await erasedSince(store.listId as string, email, Math.floor(record.at / 1000)));
-    await unwatchPending(store, session, slot);
+  // not ask for it at every look. Whether the buyer was deleted from the store since (#4762) is read in between: null
+  // when that does not read, and then the offer is on the list for one more look, also when it had left it. One found
+  // paid already is written no more, and was on the list.
+  const again = record.state === "paid";
+  const settle = async (state: "paid" | "failed", pi = record.pi, email = ""): Promise<boolean | null> => {
+    if (!again && !(await writeUpsell(session, slot, { ...record, ...(pi ? { pi } : {}), state }))) throw new UnknownReplyError("how an offer went");
+    const deleted = email && store.listId ? await erasedSince(store.listId, email, Math.floor(record.at / 1000)).catch(() => null) : false;
+    if (deleted !== null) await unwatchPending(store, session, slot);
+    else if (!again) await redisPipeline([["ZADD", PENDING_KEY, Date.now(), pendingMember(store.handle, session, slot)]]).catch((error) => console.error("listing a paid offer for one more look failed", error));
     return deleted;
   };
   try {
@@ -843,9 +846,13 @@ async function settleOne(
     if (pi.status === "succeeded") {
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       const deleted = await settle("paid", id, email);
+      // Not known to be deleted or not: all but the email, which waits for a look that knows; the looks until then do
+      // none of it again.
+      if (deleted === null && again) throw new UnknownReplyError("whether an offer's buyer was deleted from the store");
       const target = await readListing(store, record.product);
-      if (target) await afterPaid(store, session, slot, target, pi, email, deleted);
+      if (target) await afterPaid(store, session, slot, target, pi, email, deleted !== false);
       else await creditCharge(store, session, slot, pi);
+      if (deleted === null) throw new UnknownReplyError("whether an offer's buyer was deleted from the store");
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
       await settle("failed", id);
     } else {
@@ -947,13 +954,14 @@ export async function settlePendingOffers(
         // Looked at again later, less often the longer it waits (WATCH_AFTER_MS); past its watch, a payment still
         // clearing at the bank is looked at once a day, so a late success is handed over in full. An answer that
         // could not be read is unknown, not "not processing" (rule 24): it is looked at again the same way, a day
-        // later, still only inside PROCESSING_WATCH_MS, so its looks stay inside OFFER_WATCH_LOOKS_MOST. XX: one that
-        // settleOne took off the list is not put back.
+        // later, still only inside PROCESSING_WATCH_MS, so its looks stay inside OFFER_WATCH_LOOKS_MOST. XX for a
+        // paid one: another look may have finished it and taken it off. One still waiting is always on the list.
+        const only = after.state === "paid" ? ["XX"] : [];
         const next = nextLook(after.at, Date.now());
         if (next !== null) {
-          await redisPipeline([["ZADD", PENDING_KEY, "XX", next, pendingMember(handle, session, slot)]]);
+          await redisPipeline([["ZADD", PENDING_KEY, ...only, next, pendingMember(handle, session, slot)]]);
         } else if ((status === "processing" || status === UNREAD) && Date.now() - after.at <= PROCESSING_WATCH_MS) {
-          await redisPipeline([["ZADD", PENDING_KEY, "XX", Date.now() + PROCESSING_RECHECK_MS, pendingMember(handle, session, slot)]]);
+          await redisPipeline([["ZADD", PENDING_KEY, ...only, Date.now() + PROCESSING_RECHECK_MS, pendingMember(handle, session, slot)]]);
         } else {
           await drop();
         }

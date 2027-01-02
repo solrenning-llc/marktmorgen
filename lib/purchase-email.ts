@@ -862,7 +862,7 @@ export type TakenOffer = {
   currency: string | null;
   /** When what was added is a bundle: the products it hands over. */
   items?: Listing[];
-  /** Deleted from the store since they took it: nothing is sent (#4762). */
+  /** Deleted from the store since they took it, or not known: nothing is sent now (#4762). */
   deleted?: boolean;
   /** The offer's own payment metadata, where its yes to start access at once is kept (lib/digital-consent.ts). */
   metadata?: Record<string, string> | null;

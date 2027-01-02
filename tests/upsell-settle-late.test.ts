@@ -16,6 +16,7 @@
  *     is about another offer is still let go.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
+import { createHash } from "node:crypto";
 import { addProduct, storeForHandle, claimHandle, ensureListId, ensureStatsId, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { readUpsell, settlePendingOffers, settleUpsells, takeUpsell, newUpsellKey } from "@/lib/upsell";
@@ -184,6 +185,8 @@ async function main(): Promise<void> {
       await body();
       redis.pipeline = plain;
     };
+    /** The offers counted as orders so far, each by its own mark. */
+    const counted = () => made.filter((one) => redis.run(["EXISTS", `nl:orders:seen:${createHash("sha256").update(`offer:${one.id}`).digest("hex").slice(0, 32)}`]) === 1).length;
     const standing = async (session: string) => [(await readUpsell(session))?.state, (await listed(session)) !== null];
     let n = 20;
     for (const [who, look] of [["the thanks page", (session: string) => settleUpsells(store, session)], ["the job", job]] as const) {
@@ -233,7 +236,7 @@ async function main(): Promise<void> {
         is(`${who}, ${ends}, written, and taking it off the list fails: handed over all the same`, [...(await standing(second)), emails.length - from], [state, true, state === "paid" ? 1 : 0]);
         ahead = 3 * 60 * 60_000;
         await job();
-        is("and the job's next look only takes it off", [...(await standing(second)), emails.length - from], [state, false, state === "paid" ? 1 : 0]);
+        is("and the job's next look does nothing twice, and takes it off", [...(await standing(second)), emails.length - from], [state, false, state === "paid" ? 1 : 0]);
       }
     }
     for (const quietly of [false, true]) {
@@ -266,7 +269,9 @@ async function main(): Promise<void> {
       redis.run(["HSET", suppressedKey(list), suppressionPrint(list, BUYER), Math.floor((Date.now() + when) / 1000)]);
       ahead = 5 * 60_000;
       const from = emails.length;
+      const orders = counted();
       await settleUpsells(fresh, person);
+      is("one of the month's orders all the same", counted() - orders, 1);
       is(`Was RED (#4762): the buyer was ${what}: paid, and ${sent ? "emailed" : "not emailed"}`, [...(await standing(person)), emails.length - from], ["paid", false, sent]);
     }
     {
@@ -278,13 +283,36 @@ async function main(): Promise<void> {
       redis.run(["DEL", suppressedKey(list)]);
       ahead = 5 * 60_000;
       const from = emails.length;
+      const orders = counted();
       redis.pipeline = async (commands: (string | number)[][]) => (commands[0]?.[1] === suppressedKey(list) ? ([{ unclear: true }] as never) : plain(commands));
       await settleUpsells(fresh, person);
       redis.pipeline = plain;
       is("whether they were deleted does not read: paid, not emailed yet, and still on the list", [...(await standing(person)), emails.length - from], ["paid", true, 0]);
+      is("and one of the month's orders already", counted() - orders, 1);
       ahead = 3 * 60 * 60_000;
       await settlePendingOffers(async () => fresh, Date.now() + 60_000);
       is("the job's next look, which reads it, emails them", [...(await standing(person)), emails.length - from], ["paid", false, 1]);
+      is("and counts nothing twice", counted() - orders, 1);
+      for (const [when, look] of [["off the list by then, at the buyer's own visit on the third day", (one: string) => settleUpsells(fresh, one)], ["the job's last look, past the seventh day", () => settlePendingOffers(async () => fresh, Date.now() + 60_000)]] as const) {
+        const late = `cs_test_settlelate0000${(n += 1)}`;
+        ahead = 0;
+        nextCharge = "processing";
+        sessions[late] = paidCheckout(late, front, browser.fingerprint);
+        await take(late, "kit001", "yes");
+        made[made.length - 1].status = "succeeded";
+        const visit = when.startsWith("off");
+        ahead = visit ? 3 * DAY : 7 * DAY + 60 * 60_000;
+        if (visit) redis.run(["ZREM", "nl:upsell:pending", `harbor|${late}|`]);
+        const [before, had] = [emails.length, counted()];
+        redis.pipeline = async (commands: (string | number)[][]) => (commands[0]?.[1] === suppressedKey(list) ? ([{ unclear: true }] as never) : plain(commands));
+        await look(late);
+        redis.pipeline = plain;
+        is(`the same, ${when}: paid and counted, not emailed`, [...(await standing(late)), emails.length - before, counted() - had], ["paid", visit, 0, 1]);
+        if (!visit) continue;
+        ahead += 5 * 60_000;
+        await settlePendingOffers(async () => fresh, Date.now() + 60_000);
+        is("back on the list for the email, which the job's next look sends", [...(await standing(late)), emails.length - before, counted() - had], ["paid", false, 1, 1]);
+      }
       const back = `cs_test_settlelate0000${(n += 1)}`;
       ahead = 0;
       nextCharge = "succeeded";
@@ -295,6 +323,32 @@ async function main(): Promise<void> {
       is("(control) paid at the press, by a buyer deleted before and back since: emailed", [...(await standing(back)), emails.length - then], ["paid", false, 1]);
     }
     redis.run(["DEL", suppressedKey(list)]);
+    {
+      const over = `cs_test_settlelate0000${(n += 1)}`;
+      ahead = 0;
+      nextCharge = "requires_action";
+      sessions[over] = paidCheckout(over, front, browser.fingerprint);
+      await take(over, "kit001", "yes");
+      const intent = made[made.length - 1];
+      intent.status = "processing";
+      ahead = 5 * 60_000;
+      const from = emails.length;
+      let met = false;
+      redis.pipeline = async (commands: (string | number)[][]) => {
+        if (!met && commands[0]?.[0] === "SET" && String(commands[0][2]).includes('"waiting":"processing"')) {
+          met = true;
+          intent.status = "succeeded";
+          await settleUpsells(store, over);
+        }
+        return plain(commands);
+      };
+      await job();
+      redis.pipeline = plain;
+      is("the thanks page finishes it while the job writes that the bank is still at it: that is what stays, and it is back on the list", [met, ...(await standing(over)), emails.length - from], [true, "pending", true, 1]);
+      ahead = 3 * 60 * 60_000;
+      await job();
+      is("and the job's next look has it paid again, emailed once", [...(await standing(over)), emails.length - from], ["paid", false, 1]);
+    }
     for (const later of [5 * 60_000, 3 * DAY]) {
       const both = `cs_test_settlelate0000${(n += 1)}`;
       ahead = 0;
@@ -335,8 +389,10 @@ async function main(): Promise<void> {
   is("still processing all week: looked at no more than its declared number of times after the second day", looks <= OFFER_WATCH_LOOKS_MOST, true);
   is("and let go by the eighth day", await listed("cs_test_settlelate000004"), null);
   // A result written down costs what it did before (#4658), in another order, and one read more for one paid (#4762). One never written is looked at as a payment
-  // still waiting is, at every look of its watch: nothing that follows a payment is done for it.
-  for (const [n, ends, how, most] of [["91", "canceled", "written", [8, 1]], ["92", "canceled", "never written", [7]], ["93", "succeeded", "written", [18, 1]], ["94", "succeeded", "never written", [7]]] as const) {
+  // still waiting is, at every look of its watch: nothing that follows a payment is done for it. So is one paid, after its
+  // first look, while whether its buyer was deleted does not read.
+  const contacts = (await ensureListId(OWNER))?.listId as string;
+  for (const [n, ends, how, most] of [["91", "canceled", "written", [8, 1]], ["92", "canceled", "never written", [7]], ["93", "succeeded", "written", [18, 1]], ["94", "succeeded", "never written", [7]], ["95", "succeeded", "the deletion never read", [14, ...Array<number>(19).fill(7)]]] as const) {
     const looked = `cs_test_settlelate0000${n}`;
     ahead = 0;
     sessions[looked] = paidCheckout(looked, front, browser.fingerprint);
@@ -349,11 +405,12 @@ async function main(): Promise<void> {
       redis.pipeline = async (list: (string | number)[][]) => {
         bills[i] += list.length;
         if (how === "never written" && list[0]?.[0] === "SET" && /^\{"state":"(failed|paid)"/.test(String(list[0][2]))) throw new Error("synthetic: the database does not answer");
+        if (how === "the deletion never read" && list[0]?.[1] === suppressedKey(contacts)) throw new Error("synthetic: the database does not answer");
         return plain(list);
       };
       await settlePendingOffers(storeForHandle, Date.now() + 60_000);
       redis.pipeline = plain;
-      if (how === "never written") ahead = Number(await listed(looked)) - realNow() + 61_000;
+      if (how !== "written") ahead = Number(await listed(looked)) - realNow() + 61_000;
       else ahead += 3 * 60 * 60_000;
     }
     is(`${ends}, ${how}: ${bills.join(", ")} commands`, [bills.every((bill, i) => bill <= (most[i] ?? most[0])), how === "written" || (bills.length > 5 && bills.length <= OFFER_WATCH_LOOKS_MOST)], [true, true]);

@@ -211,7 +211,7 @@ export const it: BuyerWords = {
     },
     "paypal-changed": {
       title: "Quello che stavi acquistando è appena cambiato",
-      body: "Il creatore l'ha modificato mentre eri su PayPal, quindi questa pagina non ha eseguito il pagamento. Se un'altra scheda l'ha già fatto, la ricevuta è nella tua email. Guarda di nuovo il prodotto prima di acquistare.",
+      body: "Il creatore l'ha modificato mentre eri su PayPal, quindi questa pagina non ha eseguito il pagamento. Se un'altra scheda l'ha fatto, o lo sta facendo ora, la ricevuta arriva alla tua email. Guarda di nuovo il prodotto prima di acquistare.",
     },
     "paypal-confirming": {
       title: "Questo pagamento PayPal è in fase di conferma",

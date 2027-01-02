@@ -1248,8 +1248,12 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   // PayPal is not asked. An earlier try, or another return at this moment, may have taken the payment: paid or waiting on
   // PayPal is said as it is, and the notice for the rest says where a receipt would be, never that nothing was charged.
   if (watched === "changed") {
-    const now = await standing(order, opened).catch((error) => unread(error, "standing"));
-    return !now.ok && now.reason === "unknown" ? { ok: false, reason: "changed" } : now;
+    try {
+      const now = await standing(order, opened);
+      return !now.ok && now.reason === "unknown" ? { ok: false, reason: "changed" } : now;
+    } catch (error) {
+      return unread(error, "standing");
+    }
   }
   // Two returns at once can both read a count under the bound; the count this step took decides (the INCR), so PayPal
   // is never asked more than CAPTURE_TRIES_PER_ORDER times an order, as above, and a refused one wrote nothing past its

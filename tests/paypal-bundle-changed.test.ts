@@ -209,7 +209,7 @@ async function main(): Promise<void> {
       const replies = await plain(commands);
       return commands[0]?.[0] === "ZSCORE" ? wrong : replies;
     }) as typeof redis.pipeline;
-    is(`where it stands answers ${JSON.stringify(wrong)}: PayPal is not asked either`, await back(order), refused);
+    is(`where it stands answers ${JSON.stringify(wrong)}: PayPal is not asked either, and nothing is said of it`, await back(order), { said: "paypal-error", asked: 0, given: "nothing" });
     redis.pipeline = plain;
   }
 

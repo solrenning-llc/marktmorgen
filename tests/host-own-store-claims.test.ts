@@ -393,6 +393,27 @@ async function main(): Promise<void> {
     is("(control) another buyer is not sold that time", (await hold(store, close, next)).ok, false);
     is("Was RED: moved to the time half into its own", await move(next), "moved");
     is("and it is the only one taken", await mine(), [{ start: next, held: false }]);
+
+    // A move whose writing is not known keeps the time it asked for. The next one asks for a time half into that.
+    const pipeline = redis.pipeline;
+    const moveKey = movedKey(booking.session);
+    const far = next + 2 * HOUR;
+    let sent = false;
+    redis.pipeline = async (commands) => {
+      if (commands.some((c) => c[0] === "SET" && c[1] === moveKey)) sent = true;
+      return sent && commands.some((c) => c[1] === moveKey) ? commands.map(() => "unknown") : pipeline.call(redis, commands);
+    };
+    is("a move to another time, and whether it was written is not known", await move(far), "error");
+    redis.pipeline = pipeline;
+    is("(control) both times are kept", await mine(), [{ start: next, held: false }, { start: far, held: false }]);
+    // Her hours begin half an hour later once more, as above.
+    await setProductCall(MAYA, close.id, { ...weekly, weekly: WEEKDAYS.map((day) => day.map(([, to]) => [600, to] as [number, number])) } as CallSetup);
+    store = (await storeForEmail(MAYA)) as Store;
+    close = (await readListing(store, close.id)) as CallListing;
+    is("(control) the page offers a time half into the one it asked for", Boolean((await slotsForMove(store, close, booking.session, next, HOUR))?.days.some((d) => d.starts.includes(far + HOUR / 2))), true);
+    is("(control) another buyer is not sold that time", (await hold(store, close, far + HOUR / 2)).ok, false);
+    is("Was RED: moved there", await move(far + HOUR / 2), "moved");
+    is("the time asked for before stays kept, since that move may still be written", await mine(), [{ start: far, held: false }, { start: far + HOUR / 2, held: false }]);
     listed.length = 0;
   }
 

@@ -1811,19 +1811,21 @@ export async function moveBooking(input: {
       // not known kept that claim for good (Codex V's HIGH on #3490), and the same move asked again takes it as its own,
       // never as another store's time.
       const moveClaim = moveClaimId(callsId, session, start);
+      // The claims that earlier tries of this booking's moves kept (an answer lost). They stay, and never refuse it.
+      const tried = new Set(claims.filter((c) => c.claim === moveClaimId(callsId, session, c.start)).map((c) => c.claim));
       // The booking's own claim at its old time never refuses it (#6320). Whether it is its own, or the one that a group
       // call's seats share, is told by the claim's time, not the booking's: after a move whose answer was lost, the diary
       // names the claim of the time before it, which the other seats still need (#6102).
       const mine = busy.find((b) => b.session === session && b.own);
       const kept = claims.find((c) => c.claim === mine?.own);
       const alone = mine && kept && ownAlone(callsId, { ...mine, start: kept.start }) ? kept.claim : null;
-      const others = against(product, busy.filter((b) => b.session !== session), sessions, [...blocked, ...elsewhere(claims.filter((c) => c.claim !== moveClaim), busy, groupOf(store, product))], ownerOf(store));
+      const others = against(product, busy.filter((b) => b.session !== session), sessions, [...blocked, ...elsewhere(claims.filter((c) => !tried.has(c.claim)), busy, groupOf(store, product))], ownerOf(store));
       if (!isBookable(at, now, others, start, product.id)) return { ok: false, reason: "taken" };
       if (at.kind === "weekly") {
         // The new time is claimed as a hold is, under a claim of its own (a group seat joins the claim of its new time),
         // kept for good before the move can be written, and the old one let go only after it is written. A move proved
         // not written gives its fresh destination claim back; an unknown move keeps both times protected (#3490).
-        const taken = await claimOwner(store, { id: product.id, call: at }, start, end, now + HOLD_SECONDS * 1000 + CLAIM_MARGIN_MS, claims, now, moveClaim, alone ? [alone] : undefined);
+        const taken = await claimOwner(store, { id: product.id, call: at }, start, end, now + HOLD_SECONDS * 1000 + CLAIM_MARGIN_MS, claims, now, moveClaim, [...(alone ? [alone] : []), ...tried]);
         if (!taken.ok) return { ok: false, reason: taken.reason };
         ownMoved = taken.claim;
         ownFresh = taken.fresh;

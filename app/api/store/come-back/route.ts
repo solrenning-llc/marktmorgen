@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { setWinBack, storeForEmail } from "@/lib/store";
 import { MAX_WINBACK_ADDRESS, NO_WINBACK, WINBACK_DAYS, WINBACK_MONTHS, WINBACK_PERCENTS } from "@/lib/winback";
-import { makeSaveCoupon } from "@/lib/save-offer-coupon";
+import { OtherCouponError, makeSaveCoupon } from "@/lib/save-offer-coupon";
 import { StripeError } from "@/lib/stripe-account";
 import { guardStoreWrite } from "@/lib/store-request";
 
@@ -51,6 +51,7 @@ export async function POST(request: NextRequest) {
       return fail("stripe_refused", 502);
     }
     console.error("saving the come-back offer failed", error);
+    if (error instanceof OtherCouponError) return fail("other_coupon", 502);
     return fail("server_error", 500);
   }
 }

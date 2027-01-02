@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { setSaveOffer, storeForEmail } from "@/lib/store";
 import { NO_SAVE, SAVE_MONTHS, SAVE_PERCENTS } from "@/lib/save-offer";
-import { makeSaveCoupon } from "@/lib/save-offer-coupon";
+import { OtherCouponError, makeSaveCoupon } from "@/lib/save-offer-coupon";
 import { StripeError } from "@/lib/stripe-account";
 import { guardStoreWrite } from "@/lib/store-request";
 
@@ -51,6 +51,7 @@ export async function POST(request: NextRequest) {
       return Response.json({ ok: false, error: "stripe_refused" }, { status: 502 });
     }
     console.error("saving the stay offer failed", error);
+    if (error instanceof OtherCouponError) return Response.json({ ok: false, error: "other_coupon" }, { status: 502 });
     return Response.json({ ok: false, error: "server_error" }, { status: 500 });
   }
 }

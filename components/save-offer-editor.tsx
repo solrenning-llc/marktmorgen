@@ -12,6 +12,7 @@ const MESSAGES: Record<string, string> = {
   months: "Pick one, two or three payments.",
   stripe: "Connect your Stripe account first.",
   stripe_refused: "Stripe would not make the discount on your account, so nothing was changed. Try again in a moment.",
+  other_coupon: "Stripe's answer did not confirm the discount that you chose, so your settings were not saved. Try again in a moment.",
   none: "This account has no store yet.",
   signed_out: "Your session ended. Log in again.",
   server_error: "Something went wrong on our side. Nothing was changed; try again in a moment.",

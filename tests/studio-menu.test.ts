@@ -86,9 +86,8 @@ const rule = (selector: string, property: string) => {
 };
 is("its words keep 7:1 at rest, under the pointer and on the place the person is in", [contrast(rule("[data-studio-menu]", "color"), rule("[data-studio-menu]", "background")), ...[".sm-link:hover", ".sm-link[aria-current]"].map((of) => contrast(rule(of, "color"), rule(of, "background")))].every((ratio) => ratio >= 7), true);
 
-const site = readFileSync("app/globals.css", "utf8");
-is("the two longest buttons of the studio take a second line beside the menu, with letters spaced out (1.4.12)", ["components/funnel-starter-gallery.tsx", "components/email-studio.tsx"].map((file) => readFileSync(file, "utf8").split("btn-sm btn-wrap").length - 1), [1, 1]);
-is("by a rule of the same weight that comes after the one that keeps a button on one line", [site.lastIndexOf("white-space: nowrap", site.indexOf("\n.btn-wrap {")) > site.indexOf("\n.btn {"), /\n\.btn-wrap \{[^}]*white-space: normal;/.test(site)], [true, true]);
+// What the class does is drawn in a browser: tests/e2e/page-editor-actions.mjs.
+is("the two longest buttons of the studio have the class that lets them go on to a second line", ["components/funnel-starter-gallery.tsx", "components/email-studio.tsx"].map((file) => readFileSync(file, "utf8").split("btn-sm btn-wrap").length - 1), [1, 1]);
 
 part("The focus going down the menu moves no page");
 {

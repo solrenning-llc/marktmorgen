@@ -247,10 +247,24 @@ try {
   is("beside the blocks, the page is redrawn as the words are typed", (await beside.locator("h1").innerText()).trim(), "Sharper knives, faster dinners");
   await beside.locator("[data-block]").nth(1).click();
   await settled();
-  is("a press on a part of it opens that block", await page.locator('[aria-controls^="panel-"]').evaluateAll((all) => all.map((button) => button.getAttribute("aria-expanded"))), ["false", "true"]);
+  is("a press on a part of it opens that block, and outlines it there", [
+    await page.locator('[aria-controls^="panel-"]').evaluateAll((all) => all.map((button) => button.getAttribute("aria-expanded"))),
+    await beside.locator("[data-block]").evaluateAll((all) => all.map((block) => block.classList.contains("sp-editing"))),
+  ], [["false", "true"], [false, true]]);
   await page.setViewportSize({ width: 1519, height: 900 });
   await beside.waitFor({ state: "detached" }).catch(() => {});
   is("one pixel narrower, it is not drawn beside them", await beside.count(), 0);
+
+  // The studio's two longest buttons, drawn by the site's own style sheet in the room that the menu leaves at its narrowest, letters spaced out (1.4.12).
+  const longest = ["components/funnel-starter-gallery.tsx", "components/email-studio.tsx"].map((file) => /className="(btn [^"]*btn-wrap[^"]*)"/.exec(readFileSync(join(root, file), "utf8"))?.[1]);
+  is("the two longest buttons of the studio go on to a second line, and nothing of them is cut off", await page.evaluate((all) => all.map((className) => {
+    const room = document.body.appendChild(document.createElement("div"));
+    room.style.cssText = "width: 220px; letter-spacing: 0.12em; word-spacing: 0.16em";
+    const button = room.appendChild(Object.assign(document.createElement("button"), { className, textContent: "Download the people you can write to" }));
+    const said = [button.offsetHeight > 1.5 * parseFloat(getComputedStyle(button).lineHeight) + 2 * parseFloat(getComputedStyle(button).paddingTop), button.offsetWidth <= 220, button.scrollWidth <= button.clientWidth];
+    room.remove();
+    return said;
+  }), longest), [[true, true, true], [true, true, true]]);
 
   is("no error on the page", errors, []);
 } finally {

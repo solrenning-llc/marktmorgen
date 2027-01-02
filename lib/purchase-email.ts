@@ -637,7 +637,9 @@ async function confirmOnce(
   if (!canConfirm(store) || !SESSION_ID_PATTERN.test(sessionId)) return "skip";
   const key = confirmationKey(sessionId);
   const [mark] = await redisPipeline([["GET", key]]);
-  if (mark) return "already";
+  if (mark === "sent" || mark === "sending") return "already";
+  // Neither of the two words kept there, nor nothing: not known, so nothing is sent and the next pass asks again (#5682).
+  if (mark !== null) return "failed";
 
   let session = known;
   if (!session) {
@@ -910,7 +912,9 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   if (!canConfirm(store) || !INTENT_ID_PATTERN.test(offer.reference) || !offer.email) return "skip";
   const mark = confirmationKey(offer.reference);
   const [seen] = await redisPipeline([["GET", mark]]);
-  if (seen) return "already";
+  // Anything else, known or not, goes on: the claim below (SET NX) is what says whether it was sent, and nothing asks
+  // for an offer's email again (#5682).
+  if (seen === "sent" || seen === "sending") return "already";
   let key: SaleKey | null = null;
   if (activeKeys(offer.product)) {
     try {
@@ -936,6 +940,8 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   if (!letter) return "skip";
   const [claimed] = await redisPipeline([["SET", mark, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
   if (claimed === null) return "already";
+  // Neither answer read: it may have been sent, so nothing is sent, and the mark is left as it is.
+  if (seen !== null && claimed !== "OK") return "failed";
   let sent = false;
   try {
     sent = await sendEmail({ meter: { by: "order", store }, tags: stopTags(store),

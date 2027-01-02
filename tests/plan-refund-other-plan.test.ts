@@ -9,23 +9,23 @@ import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { finishPlanRefunds, refundAndEndPlan } from "@/lib/plan-refund-flow";
 import { setSubscription } from "@/lib/store";
-import { NOW, n, paidShop, setAssistantPlan, world } from "./plan-refund-stripe-world";
+import { DAY, NOW, n, paidShop, setAssistantPlan, world } from "./plan-refund-stripe-world";
 
 type Shop = Awaited<ReturnType<typeof paidShop>>;
 const daily = () => finishPlanRefunds(Date.now() + 10_000, NOW + 60);
 
 /** A shop with the add-on, whose plan was asked back. */
-async function asked(status: string): Promise<{ shop: Shop; addOn: string; next: string; another: () => Promise<unknown> }> {
+async function asked(status: string): Promise<{ shop: Shop; addOn: string; next: string; another: (trialEnds?: number) => Promise<unknown> }> {
   const shop = await paidShop();
   const [addOn, next] = [`sub_asst${n}0001`, `sub_next${n}0001`];
-  const row = (id: string, metadata: Record<string, string>) => ({ id, customer: `cus_flow${n}0001`, status: "active", cancel_at: null, cancel_at_period_end: false, metadata, items: { object: "list", data: [] } });
+  const row = (id: string, metadata: Record<string, string>) => ({ id, customer: `cus_flow${n}0001`, status: "active", cancel_at: null, cancel_at_period_end: false, metadata, items: { object: "list", data: [{ quantity: 1, price: { unit_amount: 6_900, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] } });
   world.subs.set(addOn, row(addOn, { addon: "assistant", assistant_for: `flow${n}` }));
   const { email } = await shop.store();
   await setAssistantPlan(email, { subscriptionId: addOn, active: true, period: null, cancelsAtEnd: false, disputedAt: "" });
   const metadata = { store: `flow${n}` };
-  const another = async () => {
+  const another = async (trialEnds = 0) => {
     world.subs.set(next, row(next, metadata));
-    return setSubscription(email, { subscriptionId: next, active: true, tier: "pro", cycle: "month", trialEnds: 0 });
+    return setSubscription(email, { subscriptionId: next, active: true, tier: "pro", cycle: "month", trialEnds });
   };
   world.emails = [];
   world.refundStatus = status;
@@ -55,6 +55,17 @@ async function main(): Promise<void> {
     is(`${what}: once`, world.emails.length, 1);
   }
 
+  part("Another plan that is still a free trial, which has no add-on");
+  const trial = await asked("pending");
+  await trial.another(NOW + 7 * DAY);
+  for (const refund of trial.shop.refunds()) refund.status = "succeeded";
+  world.postDownFor.add(trial.addOn);
+  await daily();
+  is("the add-on's stop was refused: nothing is said, and the note stays", [told(), (await trial.shop.note()) !== null], [[], true]);
+  world.postDownFor.delete(trial.addOn);
+  await daily();
+  is("the add-on is set to stop, the creator is told so, and the note goes", [world.subs.get(trial.addOn)!.cancel_at_period_end, told(), await trial.shop.note()], [true, [[true, true, true]], null]);
+
   part("A new plan written down between the read of the old one and its end");
   const pipe = redis.pipeline.bind(redis);
   const race = await asked("pending");
@@ -73,6 +84,32 @@ async function main(): Promise<void> {
   is("the new plan stays", [raced, await plan(race.shop)], [true, [race.next, true]]);
   await daily();
   is("the next run finishes the refund, tells the creator, and leaves the new plan", [told(), await race.shop.note(), await plan(race.shop)], [[[true, true, false]], null, [race.next, true]]);
+
+  part("After the old plan is written down as ended");
+  /** What the daily job does when `instead` comes before the store is read again. */
+  const after = async (instead: (shop: Awaited<ReturnType<typeof asked>>) => Promise<unknown>, answer?: unknown) => {
+    const one = await asked("pending");
+    for (const refund of one.shop.refunds()) refund.status = "succeeded";
+    const { sid } = await one.shop.store();
+    let once = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (!once && commands[0][0] === "GET" && commands[0][1] === `nl:store:id:${sid}` && !(await one.shop.store()).subscriptionActive) {
+        once = true;
+        await instead(one);
+        if (answer !== undefined) return [answer];
+      }
+      return pipe(commands);
+    }) as typeof redis.pipeline;
+    await daily();
+    redis.pipeline = pipe as typeof redis.pipeline;
+    return { ...one, once };
+  };
+  const unread = await after(async () => undefined, null);
+  is("the store does not come back: the add-on is not left running with the note gone", [unread.once, world.subs.get(unread.addOn)!.cancel_at_period_end || (await unread.shop.note()) !== null], [true, true]);
+  await daily();
+  is("the next run stops it, and finishes", [world.subs.get(unread.addOn)!.cancel_at_period_end, await unread.shop.note()], [true, null]);
+  const late = await after((one) => one.another());
+  is("another plan came: the email does not say that the store's plan ends today", [late.once, told(), world.emails[0]?.text.includes("ends today"), await late.shop.note(), await plan(late.shop)], [true, [[true, true, false]], false, null, [late.next, true]]);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

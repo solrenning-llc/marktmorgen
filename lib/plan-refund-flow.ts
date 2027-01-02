@@ -449,9 +449,10 @@ export async function endPlanNow(store: Store, id: string): Promise<PlanEnding |
     const now = (await storeForId(store.sid)) ?? fresh;
     // The add-on is set to stop at the end of its paid month (its own policy); not confirmed means not done yet. With
     // another plan paid for since, it goes on with that one, and there is nothing to wait for (#6310).
+    const another = now.subscriptionId !== id;
     const addOn = (now.assistantPlan?.active ? await syncAssistant(now) : now).assistantPlan;
-    if (addOn?.active && !addOn.cancelsAtEnd && standingOf(now) !== "paid") return null;
-    return { ends, addOn: addOn?.active ? (addOn.cancelsAtEnd ? "stops" : "none") : addOn && (!addOn.terminal || addOn.disputedAt) ? "unsure" : "none" };
+    if (addOn?.active && !addOn.cancelsAtEnd && !(another && standingOf(now) === "paid")) return null;
+    return { ends: ends && !another, addOn: addOn?.active ? (addOn.cancelsAtEnd ? "stops" : "none") : addOn && (!addOn.terminal || addOn.disputedAt) ? "unsure" : "none" };
   } catch (error) {
     console.error("ending a refunded plan failed", error);
     return null;

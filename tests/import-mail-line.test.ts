@@ -62,12 +62,13 @@ async function finish(id: string) {
 
 const takes = (id: string) => (batch: Batch) => batch[0][0] === "SREM" && batch[0][1] === `nl:import:${id}:mail`;
 
-/** One run whose first such command, once the people are off the line, fails; whether there was one. */
-async function failing(id: string, which: (id: string) => (batch: Batch) => boolean, landed: boolean): Promise<boolean> {
+/** One run whose first such command, once the people are off the line, fails, and maybe a second one, so many after it; whether there was one. */
+async function failing(id: string, which: (id: string) => (batch: Batch) => boolean, landed: boolean, second = 0): Promise<boolean> {
   let off = false;
   let failed = false;
   redis.pipeline = (async (batch: Batch) => {
     off ||= takes(id)(batch);
+    if (failed && --second === 0) throw new Error("no answer");
     if (failed || !off || !which(id)(batch)) return real(batch);
     failed = true;
     if (landed) await real(batch);
@@ -98,6 +99,11 @@ async function main(): Promise<void> {
     job = await finish(id);
     is("then each is emailed once, and counted once", [asked.slice().sort(), job?.counts.mailed, job?.counts.unmailed], [PEOPLE, 3, 0]);
   }
+  part("Members: that save done, its answer lost, and then the day's count not given back");
+  const id = await uploaded("members");
+  is("(setup: it was asked)", await failing(id, hold, true, 3), true);
+  const job = await finish(id);
+  is("the people wait and the hold is whole by then: each is emailed once", [asked.slice().sort(), job?.counts.mailed, job?.counts.unmailed], [PEOPLE, 3, 0]);
   console.error = error;
   done();
 }

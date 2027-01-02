@@ -125,8 +125,8 @@ async function main(): Promise<void> {
 
   part("A checkout keeps the request only with the yes");
   is("not on a store that sends nothing from the server", await adsCheckout(request(yes), store, NOW), {});
-  is("Pinterest needs its ad account", await setServerToken(statsId, "pinterest", TOKENS.pinterest), "account");
-  for (const p of ["meta", "tiktok", "google", "pinterest"] as const) await setServerToken(statsId, p, TOKENS[p], { account: "549755885175" });
+  is("Pinterest needs its ad account", await setServerToken(store, "pinterest", TOKENS.pinterest), "account");
+  for (const p of ["meta", "tiktok", "google", "pinterest"] as const) await setServerToken(store, p, TOKENS[p], { account: "549755885175" });
   const setup = await serverSetup(statsId);
   is("all four on, the account shown, never a token", [setup.on, setup.pinterestAccount, JSON.stringify(setup).includes("pina_")], [{ meta: true, tiktok: true, google: true, pinterest: true }, "549755885175", false]);
   await setAdsServer(OWNER, ["meta", "tiktok", "google", "pinterest"]);

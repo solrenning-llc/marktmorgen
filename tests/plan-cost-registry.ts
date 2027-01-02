@@ -1393,7 +1393,8 @@ export function teamLogFenceUsd(tier: Tier): number {
  * commands (28 against 27, Claude 7 fdy on #5164; tests/thanks-note-fence-cost.test.ts holds the count and this line). A note can be saved again and again,
  * so saves are bounded only by the studio figure: priced on every studio request of the month (coordinator 00:53 on
  * #5164). A store in its trial can save notes too (the route is open to it): nonPayingWorst prices its saves with the
- * same helper at the trial's own studio figure (Claude 4 3Kc on #5164 @587c97e836).
+ * same helper at the trial's own studio figure (Claude 4 3Kc on #5164 @587c97e836). A server-side ad token or its test
+ * code is saved by the same step (lib/ad-events.ts keepSetup): one studio request too, so these commands cover it.
  */
 export function thanksNoteFenceCost(allowances: Record<AllowanceKind, number>): number {
   return allowances.studio * (STORE_KEEP_LIVE_COMMANDS - 1) * COMMAND;

@@ -83,9 +83,9 @@ async function main(): Promise<void> {
   const statsId = store.statsId!;
 
   part("Purchases sent from the server");
-  is("a pasted pixel id is not a token", await setServerToken(statsId, "meta", "1234567890"), "invalid");
-  is("a token is kept", await setServerToken(statsId, "meta", META_TOKEN), "saved");
-  await setServerToken(statsId, "tiktok", TIKTOK_TOKEN);
+  is("a pasted pixel id is not a token", await setServerToken(store, "meta", "1234567890"), "invalid");
+  is("a token is kept", await setServerToken(store, "meta", META_TOKEN), "saved");
+  await setServerToken(store, "tiktok", TIKTOK_TOKEN);
   const kept = JSON.stringify(redis.keys().map((k) => redis.run(["GET", k])));
   is("sealed, never as it was given", [kept.includes(META_TOKEN), kept.includes(TIKTOK_TOKEN)], [false, false]);
   is("the studio is told which are on, never the token", (await serverSetup(statsId)).on, { meta: true, tiktok: true, google: false, pinterest: false });

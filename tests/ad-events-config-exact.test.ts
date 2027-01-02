@@ -84,12 +84,13 @@ const rejects = async (work: () => Promise<unknown>): Promise<boolean> => {
 async function main(): Promise<void> {
   redis.clear();
   await claimHandle(OWNER, "adconfig", "Ad Config", "");
-  const statsId = (await ensureStatsId(OWNER))!.statsId!;
+  const owned = (await ensureStatsId(OWNER))!;
+  const statsId = owned.statsId!;
   await setStripeAccount(OWNER, "acct_1TestAdConf0001", true);
   await setSubscription(OWNER, { customerId: "cus_adc", subscriptionId: "sub_adc", active: true, tier: "creator", period: paidPeriod() });
   configKey = `nl:adsrv:${statsId}`;
-  for (const p of ["meta", "tiktok", "google", "pinterest"] as const) await setServerToken(statsId, p, TOKENS[p], { account: "549755885175" });
-  await setTestCode(statsId, "TEST111");
+  for (const p of ["meta", "tiktok", "google", "pinterest"] as const) await setServerToken(owned, p, TOKENS[p], { account: "549755885175" });
+  await setTestCode(owned, "TEST111");
   await setAdsServer(OWNER, ["meta", "tiktok", "google", "pinterest"]);
   const kept = async () => (await pipeline([["GET", configKey]]))[0];
   const before = await kept();
@@ -116,9 +117,9 @@ async function main(): Promise<void> {
   where = "all";
   for (const [label, bad] of malformed) {
     reply = bad;
-    const code = await rejects(() => setTestCode(statsId, "TEST123"));
-    const token = await rejects(() => setServerToken(statsId, "meta", "EAAB" + "n".repeat(60)));
-    const remove = await rejects(() => setServerToken(statsId, "tiktok", ""));
+    const code = await rejects(() => setTestCode(owned, "TEST123"));
+    const token = await rejects(() => setServerToken(owned, "meta", "EAAB" + "n".repeat(60)));
+    const remove = await rejects(() => setServerToken(owned, "tiktok", ""));
     const setup = await rejects(() => serverSetup(statsId));
     reply = undefined;
     is(`${label}: setTestCode, setServerToken (save and remove) and serverSetup refuse`, [code, token, remove, setup], [true, true, true, true]);
@@ -191,9 +192,11 @@ async function main(): Promise<void> {
   is("healthy: the route answers ok and keeps the tokens", [await post({ testCode: "TEST444" }), (await serverSetup(statsId)).on], [[200, "ok"], { meta: true, tiktok: true, google: true, pinterest: true }]);
 
   part("confirmed absence: nothing kept yet is an empty setup");
-  const fresh = "freshstatsid0001";
+  await claimHandle("adconfig-fresh@example.com", "adconfigfresh", "Ad Config Fresh", "");
+  const freshStore = (await ensureStatsId("adconfig-fresh@example.com"))!;
+  const fresh = freshStore.statsId!;
   is("nil: serverSetup is empty", (await serverSetup(fresh)).on, { meta: false, tiktok: false, google: false, pinterest: false });
-  is("nil: a test code is kept on its own", [await setTestCode(fresh, "TEST555"), JSON.parse(String((await pipeline([["GET", `nl:adsrv:${fresh}`]]))[0]))], [true, { testCode: "TEST555" }]);
+  is("nil: a test code is kept on its own", [await setTestCode(freshStore, "TEST555"), JSON.parse(String((await pipeline([["GET", `nl:adsrv:${fresh}`]]))[0]))], [true, { testCode: "TEST555" }]);
 
   part("the studio does not show an unknown setup as empty");
   const studio = readFileSync("app/studio/page.tsx", "utf8");

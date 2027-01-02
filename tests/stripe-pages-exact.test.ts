@@ -81,7 +81,7 @@ async function main(): Promise<void> {
 
   part("Renewals sent to the ad platforms (sendRenewals)");
   await setPixels(OWNER, { ...NO_PIXELS, meta: "123456789012345" });
-  await setServerToken(store.statsId!, "meta", "EAAB" + "m".repeat(60));
+  await setServerToken(store, "meta", "EAAB" + "m".repeat(60));
   await setAdsServer(OWNER, ["meta"]);
   store = (await storeForEmail(OWNER))!;
   const request = {

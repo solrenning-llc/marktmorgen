@@ -164,10 +164,17 @@
     font-size: 1rem;
   }
 }
-/* A phone on its side, or 400% zoom: the window is too low to give a strip away, so the menu scrolls with the page. */
-@media (max-width: 47.999rem) and (max-height: 30rem) {
+/* A phone on its side, 400% zoom, or letters so large that the bar does not fit in one row: the window is too small to
+   give a strip away, so the menu scrolls with the page, in as many rows as it needs. */
+@media (max-width: 47.999rem) and (max-height: 30rem), (max-width: 18rem) {
   [data-studio-menu] {
     position: relative;
+  }
+  [data-studio-menu] > ul {
+    flex-wrap: wrap;
+  }
+  html:has([data-studio-menu]) {
+    scroll-padding-bottom: 0;
   }
   body:has([data-studio-menu]) {
     padding-bottom: 0;

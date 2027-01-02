@@ -25,8 +25,8 @@ export type MenuPlace = {
 
 export const STUDIO_MENU: readonly MenuPlace[] = [
   { id: "home", label: "Home", icon: "home", permission: "member", segment: "", parts: [], screens: ["add", "growth", "path"] },
-  { id: "products", label: "Products", icon: "basket", permission: "products", segment: "", anchor: "products", parts: [], screens: ["bundles", "check-in", "course", "funnels", "learning-paths", "pages", "podcast", "students"] },
-  { id: "orders", label: "Orders", icon: "receipt", permission: "orders", segment: "", anchor: "sales", parts: [], screens: ["agreements", "declines", "disputes", "requests"] },
+  { id: "products", label: "Products", icon: "basket", permission: "products", segment: "", anchor: "products", parts: [], screens: ["bundles", "course", "funnels", "learning-paths", "pages", "podcast", "students"] },
+  { id: "orders", label: "Orders", icon: "receipt", permission: "orders", segment: "", anchor: "sales", parts: [], screens: ["agreements", "check-in", "declines", "disputes", "requests"] },
   { id: "customers", label: "Customers", icon: "users", permission: "orders", segment: "people", parts: [], screens: ["affiliates", "community", "companies", "deals", "discord", "email", "inbox", "labels", "outreach", "people", "reviews"] },
   { id: "store", label: "Store", icon: "store", permission: "page", segment: "", anchor: "look", parts: ["details", "links"], screens: ["blog", "card", "forms", "site"] },
   { id: "insights", label: "Insights", icon: "chart", permission: "stats", segment: "", anchor: "numbers", parts: [], screens: ["memberships", "totals"] },

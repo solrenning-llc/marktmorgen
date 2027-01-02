@@ -15,6 +15,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { build } from "esbuild";
+import { studioMenuParts } from "./studio-menu-parts.mjs";
 
 const root = resolve(".");
 const require = createRequire(join(root, "package.json"));
@@ -259,5 +260,8 @@ try {
 } finally {
   await browser.close();
 }
+// The studio's menu, which every studio page has beside what it draws: its own checks, run from here because this is the
+// file that the workflow runs in each browser.
+await studioMenuParts(driver, engine === "chromium" && process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {}, css, is);
 console.log(`PAGE_EDITOR_ACTIONS: ${engine}, ${cases - failed} of ${cases} checks passed`);
 if (failed) process.exit(1);

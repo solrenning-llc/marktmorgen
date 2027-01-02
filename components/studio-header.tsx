@@ -84,7 +84,7 @@ export function StudioHeader({
                 className="hidden shrink-0 text-ink-mute transition-transform sm:block group-open:rotate-180 motion-reduce:transition-none"
               />
             </summary>
-            <div className="fixed inset-x-4 top-[4.25rem] z-50 w-[calc(100vw-2rem)] rounded-2xl bg-white p-2 shadow-lg ring-1 ring-line sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80 md:left-0 md:right-auto">
+            <div className="fixed inset-x-4 top-[4.25rem] z-50 w-[calc(100vw-2rem)] rounded-2xl bg-white p-2 shadow-lg ring-1 ring-line sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80 md:left-0 md:right-auto max-md:max-h-[max(10rem,calc(100dvh-9.5rem))] max-md:overflow-y-auto">
               <p className="px-3 pb-1 pt-2 text-xs font-bold uppercase tracking-[0.08em] text-ink-mute">Your stores</p>
               <ul>
                 {stores.map((entry) => {

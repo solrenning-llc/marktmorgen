@@ -1,6 +1,6 @@
 /**
  * The studio's menu (795 [WB1], phase 7): lib/studio-menu.ts, components/studio-menu.tsx and app/studio/menu.css.
- * The browser's part (the room it takes, "More", the keyboard) is measured by hand on the built site; here, the
+ * The browser's part (the room it takes, "More", the keyboard) is in tests/e2e/studio-menu-parts.mjs; here, the
  * places, who sees each, where each goes, and that no studio screen is left out of it.
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -46,6 +46,7 @@ is("the studio home", placeOf("/studio", ""), "home");
 is("a part of it", ["#products", "#sales", "#look", "#links", "#numbers", "#stripe", "#account"].map((hash) => placeOf("/studio", hash)), ["products", "orders", "store", "store", "insights", "settings", "settings"]);
 is("a part the menu does not know is the home", placeOf("/studio", "#content"), "home");
 is("a screen, and a screen under it", [placeOf("/studio/people", ""), placeOf("/studio/course/p1", ""), placeOf("/studio/email/links", "")], ["customers", "products", "customers"]);
+is("the check-in of an event is with the orders, whose permission it asks for", placeOf("/studio/check-in", ""), "orders");
 is("a screen with a hash of its own keeps its place", placeOf("/studio/people", "#products"), "customers");
 is("outside the studio, nowhere", placeOf("/pricing", ""), null);
 
@@ -63,6 +64,7 @@ const hrefs = (path: string) => [...drawnAt(path).slice(0, drawnAt(path).indexOf
 is("on the studio home, Home is its top and the others its parts, so the browser says the address changed", [hrefs("/studio")[0], hrefs("/studio")[1]], ["#top", "#products"]);
 is("on another screen they are the studio's address, on the same store", [hrefs("/studio/people")[0], hrefs("/studio/people")[1]], ["/studio?store=s1", "/studio?store=s1#products"]);
 is("the place the person is in says so", [/aria-current="page"[^>]*>(?:(?!<\/a>).)*<span>Home</.test(drawnAt("/studio")), /aria-current="true"[^>]*>(?:(?!<\/a>).)*<span>Customers</.test(drawnAt("/studio/people"))], [true, true]);
+is("no link of it loads a page before the click", (readFileSync("components/studio-menu.tsx", "utf8").match(/<Link (?:(?!>).)*>/g) ?? []).map((link) => link.includes("prefetch={false}")), [true, true]);
 is("five places fit without More", [five.includes("<details>"), five.includes("sm-rest")], [false, false]);
 
 part("The room it takes and its targets");

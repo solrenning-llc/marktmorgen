@@ -16,11 +16,9 @@
  *
  * `until` is 0 for a paid booking and the moment a hold runs out otherwise;
  * a hold that ran out, and anything that ended two days ago, is dropped by
- * the script as it reads. A team booking's claim keeps its id for life, so
- * moving it is the same script with the same id at the new time (it never
- * conflicts with itself). A booking on the owner's own time takes another id
- * at its new time: one of its own when the call has one seat (moveClaimId,
- * lib/calls.ts), let go at the old time once the move is written, or the one
+ * the script as it reads. A booking that moves takes another id at its new
+ * time: one of its own when the call has one seat or a team (moveClaimId),
+ * let go at the old time once the move is written, or the one
  * that every seat of a group call at that time shares (ownGroupClaim), not
  * let go when one seat moves or is refunded: only one just made for a checkout
  * or a move that did not happen, or a hold that ran out. `own` is where a claim may name the others
@@ -143,9 +141,21 @@ export function isClaimId(value: unknown): value is string {
   return typeof value === "string" && CLAIM_ID.test(value);
 }
 
+/**
+ * The claim a weekly booking's move, a team's too, takes at its new time: one id for this booking and this time, so
+ * the same move asked again finds the claim a first try kept and takes it as its own (Codex V's HIGH on #3490).
+ * Shaped as newClaimId's ids are.
+ */
+export function moveClaimId(callsId: string, session: string, start: number): string {
+  return `k${createHash("sha256").update(`move|${callsId}|${session}|${start}`).digest("hex").slice(0, 24)}`;
+}
+
 export const claimsKey = (id: string) => `nl:host:claims:${id}`;
 
 export type HostClaim = { claim: string; start: number; end: number; until: number; ref: string };
+
+/** Which of a host's claims were taken by moves of this booking, at whatever time: its own, written or not. */
+export const movesOf = (claims: HostClaim[], callsId: string, session: string) => claims.filter((c) => c.claim === moveClaimId(callsId, session, c.start)).map((c) => c.claim);
 
 /** One stored claim, or null when it cannot be read. */
 export function parseClaim(claim: string, raw: unknown): HostClaim | null {
@@ -266,10 +276,35 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
   if (!confirmed) throw new UnknownReplyError("a paid booking's host claim");
 }
 
-/** Lets a claim go on every host it was taken for: a hold given back, or a booking refunded in full. */
-export async function releaseClaim(ids: string[], claim: string): Promise<void> {
-  if (!ids.length || !isClaimId(claim) || !isRedisConfigured()) return;
-  const commands = ids.map((id) => ["HDEL", claimsKey(id), claim]);
+/**
+ * Lets every claim of a booking refunded in full go on its hosts: first `claims`, those it is known by, then any that a
+ * move of its own took, written or not. An entry of a host's list that cannot be read is passed over: it is no reason to
+ * keep the rest. Throws when it is not known that they went.
+ */
+export async function releaseBooking(ids: string[], callsId: string, session: string, claims: string[]): Promise<void> {
+  if (!ids.length || !isRedisConfigured()) return;
+  await releaseClaims(ids, claims);
+  const lists = repliesFor(await redisPipeline(ids.map((id) => ["HGETALL", claimsKey(id)])), ids.length);
+  const own = (lists ?? [null]).flatMap((reply) => {
+    const flat = stringList(reply);
+    if (!flat) throw new UnknownReplyError("a host's claims");
+    return movesOf(flat.flatMap((claim, k) => (k % 2 ? [] : parseClaim(claim, flat[k + 1]) ?? [])), callsId, session);
+  });
+  await releaseClaims(ids, own);
+}
+
+/** Lets a claim go on every host it was taken for: a hold given back, or an ordinary booking refunded in full. */
+export const releaseClaim = (ids: string[], claim: string): Promise<void> => releaseClaims(ids, [claim]);
+
+/** Lets these claims go on every one of these hosts, one command a host; all but `keep`, on the hosts that have it. */
+export async function releaseClaims(ids: string[], claims: string[], keep?: { hosts: string[]; claim: string } | null): Promise<void> {
+  if (!isRedisConfigured()) return;
+  const all = [...new Set(claims)].filter(isClaimId);
+  const commands = ids.flatMap((id) => {
+    const go = all.filter((claim) => !(claim === keep?.claim && keep.hosts.includes(id)));
+    return go.length ? [["HDEL", claimsKey(id), ...go]] : [];
+  });
+  if (!commands.length) return;
   const replies = repliesFor(await redisPipeline(commands), commands.length);
   if (!replies || replies.some((r) => countOf(r) === null)) throw new UnknownReplyError("a host claim's release");
 }

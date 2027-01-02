@@ -177,7 +177,7 @@ async function requests(): Promise<void> {
     return created.request;
   };
   const unknown = await open("100");
-  const noAmount = await settle(() => markPaid(store, unknown.id, { id: "cs_test_r48request00000001", payment_intent: "pi_r48request0001", created: Math.floor(now / 1000) }, now));
+  const noAmount = await settle(() => markPaid(store, unknown.id, { id: "cs_test_r48request00000001", payment_intent: "pi_r48request0001" }, now));
   is("no amount: refused as unknown", noAmount.threw, "UnknownReplyError");
   is("and the request stays open, nothing written as paid", [(await requestOf(store, unknown.id))?.state, (await requestOf(store, unknown.id))?.amountPaid], ["open", 0]);
   const textAmount = await settle(() => markPaid(store, unknown.id, { id: "cs_test_r48request00000001", amount_total: "10825" }, now));
@@ -191,7 +191,7 @@ async function requests(): Promise<void> {
     is(`currency ${String(currency)}: unknown, with the request still open`,
       [result.threw, (await requestOf(store, wrongMoney.id))?.state], ["UnknownReplyError", "open"]);
   }
-  const read = await markPaid({ ...store, currency: "eur" }, unknown.id, { id: "cs_test_r48request00000001", payment_intent: "pi_r48request0001", amount_total: 10825, currency: "usd", created: Math.floor(now / 1000) }, now);
+  const read = await markPaid({ ...store, currency: "eur" }, unknown.id, { id: "cs_test_r48request00000001", payment_intent: "pi_r48request0001", amount_total: 10825, currency: "usd" }, now);
   is("the exact currency is the request’s original one, even after the store changes currency",
     [read?.fresh, read?.request.state, read?.request.amountPaid, read?.request.currency], [true, "paid", 10825, "usd"]);
   const again = await markPaid(store, unknown.id, { id: "cs_test_r48request00000001" }, now);
@@ -216,7 +216,7 @@ async function requests(): Promise<void> {
   }
 
   const plain = await open("100");
-  const paidPlain = await markPaid(store, plain.id, { id: "cs_test_r48request00000002", payment_intent: "pi_r48request0002", amount_total: 10000, currency: "usd", created: Math.floor(now / 1000) }, now);
+  const paidPlain = await markPaid(store, plain.id, { id: "cs_test_r48request00000002", payment_intent: "pi_r48request0002", amount_total: 10000, currency: "usd" }, now);
   emails.length = 0;
   await send(paidPlain!.request);
   const untaxed = emails.at(-1)?.text.split("\n") ?? [];

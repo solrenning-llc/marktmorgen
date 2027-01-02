@@ -53,7 +53,7 @@ const subscription = () => ({
   object: "subscription",
   status: "past_due",
   collection_method: "charge_automatically",
-  customer: "cus_Dana000001",
+  customer: { id: "cus_Dana000001", discount: null },
   default_payment_method: { id: "pm_Card00000001", type: "card" },
   discount: null,
   discounts: [],
@@ -62,7 +62,7 @@ const subscription = () => ({
   cancel_at_period_end: false,
   metadata: { store: "harbor", product },
   latest_invoice: "in_Year00000001",
-  items: { data: [{ id: "si_Year0000001", quantity: 1, price: { id: "price_Year0001", unit_amount: 20000, currency: "usd", metadata: { product }, recurring: { interval: "year", interval_count: 1 } } }] },
+  items: { data: [{ id: "si_Year0000001", quantity: 1, discounts: [], price: { id: "price_Year0001", unit_amount: 20000, currency: "usd", metadata: { product }, recurring: { interval: "year", interval_count: 1 } } }] },
 });
 
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {

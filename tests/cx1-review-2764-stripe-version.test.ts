@@ -17,10 +17,10 @@ const now = Math.floor(Date.now() / 1000);
 const consent = { version: EU_WITHDRAWAL_CONSENT_VERSION, at: now };
 let product = "", mode = "exact", actualPrice = "price_CX1Monthly0001", actualConsent = "";
 const row = () => ({
-  id: subscription, object: "subscription", status: "active", customer, created: now - 90 * 86400,
-  start_date: now - 90 * 86400, trial_end: null, discount: null, discounts: [], pause_collection: null,
+  id: subscription, object: "subscription", status: "active", created: now - 90 * 86400,
+  start_date: now - 90 * 86400, trial_end: null, discount: null, discounts: [], customer: { id: customer, discount: null }, pause_collection: null,
   metadata: { store: "cx1switch", product, ...(actualConsent ? { dc: actualConsent } : {}) },
-  items: { data: [{ id: "si_CX1Member0001", quantity: 1, price: { id: actualPrice, unit_amount: 2000, currency: "usd", metadata: { product }, recurring: { interval: "month", interval_count: 1 } } }] },
+  items: { data: [{ id: "si_CX1Member0001", quantity: 1, discounts: [], price: { id: actualPrice, unit_amount: 2000, currency: "usd", metadata: { product }, recurring: { interval: "month", interval_count: 1 } } }] },
 });
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input)), method = init?.method ?? "GET";

@@ -16,7 +16,7 @@
  *   - the product still offers its yearly price (lib/yearly-price.ts), in the
  *     currency the member pays in, and that year costs less than twelve of
  *     the member's own monthly payments, so the saving said is theirs;
- *   - no discount on the membership: a coupon for a few months would
+ *   - no discount on the membership, its item or its customer: a coupon for a few months would
  *     otherwise come off a whole year's payment;
  *   - no affiliate share still running for a set number of months: a year
  *     paid at once inside those months would give the affiliate a share of
@@ -36,9 +36,12 @@ export type YearlySub = {
   pause_collection?: unknown;
   discount?: unknown;
   discounts?: unknown;
+  /** The customer itself: the read asks for it whole, for its own discount. */
+  customer?: unknown;
   metadata?: Record<string, string> | null;
   items?: {
     data?: {
+      discounts?: unknown;
       quantity?: unknown;
       price?: { unit_amount?: unknown; currency?: unknown; recurring?: { interval?: unknown; interval_count?: unknown } | null } | null;
     }[];
@@ -68,10 +71,20 @@ export function affiliateMonthsLeft(meta: Record<string, string> | null | undefi
   return nowSeconds < end;
 }
 
-/** Whether the membership carries a discount of any kind. */
+/**
+ * Whether the membership carries a discount of any kind, or might: a discount list that is missing or does not read
+ * as a list is never taken as none, so a saving a discount in force could undo is never offered (#4711). The legacy
+ * `discount` field can only confirm one. One on its item or on its customer counts too, since either lowers what the
+ * member pays now: every read these rules are given asks for the customer whole, and one that did not come, or came
+ * without saying whether it has a discount, might have one.
+ */
 export function discounted(sub: YearlySub): boolean {
-  if (sub.discount && typeof sub.discount === "object") return true;
-  return Array.isArray(sub.discounts) && sub.discounts.length > 0;
+  if (sub.discount !== undefined && sub.discount !== null) return true;
+  if (!Array.isArray(sub.discounts) || sub.discounts.length > 0) return true;
+  if ((sub.customer as { discount?: unknown } | null | undefined)?.discount !== null) return true;
+  const items: unknown = sub.items?.data;
+  // Items that do not read might have one too, and are never an error: one membership's would stop its whole store.
+  return !Array.isArray(items) || items.some((item) => !Array.isArray(item?.discounts) || item.discounts.length > 0);
 }
 
 /**

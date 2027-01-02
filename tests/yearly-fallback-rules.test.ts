@@ -13,10 +13,14 @@ const NOW = Date.UTC(2026, 10, 4) / 1000;
 const product = { id: "p1", priceCents: 2000, recurring: { interval: "month", trialDays: 0, payments: 0 }, options: [], pwyw: false, yearly: { cents: 20000 } };
 const sub: FallbackSub = {
   status: "past_due",
+  // Stripe always answers a subscription with its discount list; an empty one is a confirmed none (#4711).
+  discounts: [],
   collection_method: "charge_automatically",
   metadata: { store: "lena" },
   default_payment_method: { id: "pm_1", type: "card" },
-  items: { data: [{ quantity: 1, price: { unit_amount: 20000, currency: "usd", recurring: { interval: "year", interval_count: 1 } } }] },
+  // The read asks for the customer whole, and Stripe says null there for no discount.
+  customer: { discount: null },
+  items: { data: [{ quantity: 1, discounts: [], price: { unit_amount: 20000, currency: "usd", recurring: { interval: "year", interval_count: 1 } } }] },
 };
 const invoice: FallbackInvoice = { subscription: "sub_1", billing_reason: "subscription_cycle", status: "open", amount_due: 20000, currency: "usd" };
 const offer = (s: FallbackSub = sub, i: FallbackInvoice = invoice, p: typeof product | null = product, tiers: string[] = []) => monthlyFallback("sub_1", s, i, p, tiers, "usd", NOW);
@@ -61,7 +65,7 @@ is(
   [null, null, null, null],
 );
 is("an invoice nothing was paid on, still retried, is offered", offer(sub, { ...invoice, amount_paid: 0, auto_advance: true }) !== null, true);
-const paidWith = (own: unknown, theirs?: unknown) => offer({ ...sub, default_payment_method: own, customer: theirs === undefined ? "cus_1" : { invoice_settings: { default_payment_method: theirs } } });
+const paidWith = (own: unknown, theirs?: unknown) => offer({ ...sub, default_payment_method: own, customer: { discount: null, ...(theirs === undefined ? {} : { invoice_settings: { default_payment_method: theirs } }) } });
 is(
   "only paid with a method that can carry a change made only if paid: never a bank debit, never a method that cannot be read",
   [
@@ -78,7 +82,7 @@ is(
 );
 is(
   "never with an older source on the membership, which Stripe charges before the customer's default and may be a bank debit",
-  [paidWith(null, { type: "card" }), offer({ ...sub, default_payment_method: null, default_source: "ba_old", customer: { invoice_settings: { default_payment_method: { type: "card" } } } })].map((o) => o !== null),
+  [paidWith(null, { type: "card" }), offer({ ...sub, default_payment_method: null, default_source: "ba_old", customer: { discount: null, invoice_settings: { default_payment_method: { type: "card" } } } })].map((o) => o !== null),
   [true, false],
 );
 const customerWith = (discount: unknown) => offer({ ...sub, customer: { discount, invoice_settings: { default_payment_method: { type: "card" } } } });
@@ -97,10 +101,10 @@ is("a card, a wallet or Link, its own or the customer's default", [paidWith({ ty
 is(
   "only once a year, one item of one, in the store's currency",
   [
-    offer({ ...sub, items: { data: [{ quantity: 1, price: { unit_amount: 2000, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] } }),
-    offer({ ...sub, items: { data: [{ quantity: 1, price: { unit_amount: 40000, currency: "usd", recurring: { interval: "year", interval_count: 2 } } }] } }),
-    offer({ ...sub, items: { data: [{ quantity: 2, price: { unit_amount: 20000, currency: "usd", recurring: { interval: "year", interval_count: 1 } } }] } }),
-    offer({ ...sub, items: { data: [{ quantity: 1, price: { unit_amount: 20000, currency: "eur", recurring: { interval: "year", interval_count: 1 } } }] } }),
+    offer({ ...sub, items: { data: [{ quantity: 1, discounts: [], price: { unit_amount: 2000, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] } }),
+    offer({ ...sub, items: { data: [{ quantity: 1, discounts: [], price: { unit_amount: 40000, currency: "usd", recurring: { interval: "year", interval_count: 2 } } }] } }),
+    offer({ ...sub, items: { data: [{ quantity: 2, discounts: [], price: { unit_amount: 20000, currency: "usd", recurring: { interval: "year", interval_count: 1 } } }] } }),
+    offer({ ...sub, items: { data: [{ quantity: 1, discounts: [], price: { unit_amount: 20000, currency: "eur", recurring: { interval: "year", interval_count: 1 } } }] } }),
   ],
   [null, null, null, null],
 );
@@ -116,7 +120,7 @@ is(
 );
 is(
   "never offered as a saving: a membership whose own yearly price is more than twelve months at today's monthly price is not offered",
-  offer({ ...sub, items: { data: [{ quantity: 1, price: { unit_amount: 30000, currency: "usd", recurring: { interval: "year", interval_count: 1 } } }] } }),
+  offer({ ...sub, items: { data: [{ quantity: 1, discounts: [], price: { unit_amount: 30000, currency: "usd", recurring: { interval: "year", interval_count: 1 } } }] } }),
   null,
 );
 is(

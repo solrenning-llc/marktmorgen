@@ -64,7 +64,8 @@ export async function startServices(port) {
     customer: "cus_PauseMember01",
     metadata: { store: "localshop", product: "club" },
     pause_collection: null,
-    items: { data: [{ id: "si_PauseMember01", current_period_end: Math.floor(Date.now() / 1000) + 20 * 86_400, price: { unit_amount: 2000, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] },
+    discounts: [],
+    items: { data: [{ id: "si_PauseMember01", discounts: [], current_period_end: Math.floor(Date.now() / 1000) + 20 * 86_400, price: { unit_amount: 2000, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] },
   });
   let pauseSub = {
     id: "sub_PauseMember0001",
@@ -73,7 +74,8 @@ export async function startServices(port) {
     customer: "cus_PauseMember01",
     metadata: { store: "localshop", product: "club" },
     pause_collection: null,
-    items: { data: [{ id: "si_PauseMember01", current_period_end: Math.floor(Date.now() / 1000) + 20 * 86_400, price: { unit_amount: 2000, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] },
+    discounts: [],
+    items: { data: [{ id: "si_PauseMember01", discounts: [], current_period_end: Math.floor(Date.now() / 1000) + 20 * 86_400, price: { unit_amount: 2000, currency: "usd", recurring: { interval: "month", interval_count: 1 } } }] },
   };
 
   const readBytes = (req) =>
@@ -413,7 +415,10 @@ export async function startServices(port) {
       }
       if (req.method === "GET" && path === "/v1/customers/cus_PauseMember01") return json(res, 200, { id: "cus_PauseMember01", object: "customer", email: "pause.member@example.com" });
       if (req.method === "GET" && path === "/v1/subscriptions" && url.searchParams.get("customer") === "cus_PauseMember01") {
-        return json(res, 200, { object: "list", has_more: false, data: [pauseSub] });
+        // The customer whole where the read asks for it, and its id alone where it does not, as Stripe answers.
+        const whole = url.searchParams.getAll("expand[]").includes("data.customer");
+        const customer = whole ? { id: "cus_PauseMember01", object: "customer", email: "pause.member@example.com", discount: null } : "cus_PauseMember01";
+        return json(res, 200, { object: "list", has_more: false, data: [{ ...pauseSub, customer }] });
       }
       // Stripe's own page for a member, as a cancel opens it (lib/membership-manage.ts).
       if (req.method === "POST" && path === "/v1/billing_portal/configurations") {

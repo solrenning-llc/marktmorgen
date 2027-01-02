@@ -113,9 +113,12 @@ def main():
         redis.command('HSET', key, 'review', 'review', 'policy', 'binding', 'reserved', carried, 'carried', carried, 'slots:creator_month', 2, 'slots:creator_year', 2)
     terms_text = '{"schemaVersion":1,"words":"ação — | ' + 'x' * 20000 + '"}'
     terms_digest = 'v1:sha256:' + hashlib.sha256(terms_text.encode()).hexdigest()
-    def take(client, key, store='one', nonce='ctr_one', choice='creator_month', charge=50, limit=100, carry=0, binding='binding', action='checkout', source_subscription='', now=1800000001, submission=300, digest=terms_digest, terms=terms_text, versions=64, most=500):
+    # lib/commercial-terms-digest.ts citedBy
+    def cited(nonce, digest):
+        return digest + ' ' + hashlib.sha256((nonce + ' ' + digest).encode()).hexdigest()
+    def take(client, key, store='one', nonce='ctr_one', choice='creator_month', charge=50, limit=100, carry=0, binding='binding', action='checkout', source_subscription='', now=1800000001, submission=300, digest=terms_digest, terms=terms_text, versions=64, most=500, cite=None):
         receipt = '|'.join(map(str, ['review', store, choice, action, charge, 1800000300, 1800003600, 1800086400, 2000000000000]))
-        return client.command('EVAL', script, 1, key, binding, 'review', store, choice, charge, limit, carry, 2, nonce, receipt, action, source_subscription, now, submission if action == 'restart' else '', digest, terms, versions, most)
+        return client.command('EVAL', script, 1, key, binding, 'review', store, choice, charge, limit, carry, 2, nonce, receipt, action, source_subscription, now, submission if action == 'restart' else '', digest, terms, versions, most, cited(nonce, digest) if cite is None else cite)
     def parallel(key, store, nonce):
         client = Redis()
         try:
@@ -197,7 +200,7 @@ def main():
         assert redis.command('HGET', keys[11], 'terms') == terms_digest + ' ' + other_digest + ' '
         assert redis.command('HGET', keys[11], field) == terms_text
         assert redis.command('HGET', keys[11], 'terms:' + other_digest) == other_text
-        assert redis.command('HMGET', keys[11], 'cites:ctr_one', 'cites:ctr_other') == [terms_digest, other_digest]
+        assert redis.command('HMGET', keys[11], 'cites:ctr_one', 'cites:ctr_other') == [cited('ctr_one', terms_digest), cited('ctr_other', other_digest)]
         redis.command('HSET', keys[11], 'slots:creator_month', 2)
         third = dict(store='third', nonce='ctr_third', limit=150)
         changes_to_refuse = [('HSET', field, terms_text + ' '), ('HSET', field, ''), ('HDEL', field), ('HDEL', 'terms'),
@@ -225,7 +228,16 @@ def main():
             odd_before = snapshot(keys[11])
             assert take(redis, keys[11], **third) == 0, odd
             assert snapshot(keys[11]) == odd_before
+        # A count that was lost, or is zero, over the money of the contracts admitted; and a count over no money of theirs.
+        for lost in (('HDEL', 'contracts'), ('HSET', 'contracts', 0)):
+            redis.command(lost[0], keys[11], *lost[1:])
+            lost_before = snapshot(keys[11])
+            assert take(redis, keys[11], **third) == 0, lost
+            assert snapshot(keys[11]) == lost_before
         redis.command('HSET', keys[11], 'contracts', 2)
+        for wrong in ('', terms_digest, other_digest + ' ' + 'a' * 64):
+            assert take(redis, keys[11], **third, cite=wrong) == 0, wrong
+        assert snapshot(keys[11]) == before
         kept = snapshot(keys[11])
         measured_ack, changes = measured_command(redis, lambda: take(redis, keys[11], **third, versions=2, most=3))
         assert measured_ack == 1 and sum(changes.values()) == 14, changes
@@ -550,7 +562,7 @@ def main():
             seed(key)
             binding = 'ctr_restart_source|sub_RestartSource01|creator_month|1799999000|paid|1799999000|1800000000'
             receipt = 'review|restart-store|creator_month|checkout|40|1799999300|1800000000|1800000200|2000000000000'
-            redis.command('HSET', key, 'reserved', 40, 'active:restart-store', binding,
+            redis.command('HSET', key, 'reserved', 40, 'contracts', 1, 'active:restart-store', binding,
                           'activated:ctr_restart_source', binding, 'grant:ctr_restart_source', receipt)
             return binding, receipt
         def take_restart(client, key, nonce='ctr_restart_new', **over):

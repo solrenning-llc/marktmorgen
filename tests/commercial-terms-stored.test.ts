@@ -7,7 +7,7 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { CURRENT_PRICE_AND_RIGHTS_SNAPSHOT as TEXT, CURRENT_TERMS_DIGEST } from '@/lib/commercial-margin';
-import { COMMERCIAL_TERMS_LEDGER, COMMERCIAL_TERMS_MAX_BYTES, COMMERCIAL_TERMS_STORED, COMMERCIAL_TERMS_VERSIONS_MOST, CONTRACTS_A_LEDGER_MOST, LEDGER_LENGTH_MOST, LEDGER_PAGES_MOST, CONTRACT_BYTES_MOST, commercialTermsDigest, readKeptTerms } from '@/lib/commercial-terms-digest';
+import { COMMERCIAL_TERMS_LEDGER, COMMERCIAL_TERMS_MAX_BYTES, COMMERCIAL_TERMS_STORED, COMMERCIAL_TERMS_VERSIONS_MOST, CONTRACTS_A_LEDGER_MOST, LEDGER_LENGTH_MOST, LEDGER_PAGES_MOST, CONTRACT_BYTES_MOST, LEDGER_COPY_BYTES_MOST, citedBy, commercialTermsDigest, readKeptTerms } from '@/lib/commercial-terms-digest';
 import { canonicalFinancialSnapshot, CONTRACT_FUNDING_RULES, contractFundingConfiguration } from '@/lib/contract-funding-rules';
 import { BACKUP_KEY_MAX_BYTES } from '@/lib/backup-codec';
 import { RESERVE_CONTRACT, reserveContractFunding } from '@/lib/contract-funding';
@@ -49,7 +49,7 @@ test('the first contract writes the text of its terms, and the next one leaves i
   assert.ok(await f.admit('two'));
   assert.equal(f.hash.get(FIELD), TEXT);
   assert.equal(f.hash.get('terms'), `${DIGEST} `);
-  assert.deepEqual([f.hash.get('cites:ctr_one'), f.hash.get('cites:ctr_two')], [DIGEST, DIGEST], 'each contract names the text it cites');
+  assert.deepEqual([f.hash.get('cites:ctr_one'), f.hash.get('cites:ctr_two')], [citedBy('ctr_one', DIGEST), citedBy('ctr_two', DIGEST)], 'each contract names the text it cites');
   assert.deepEqual(await readKeptTerms(read), { ok: true, texts: new Map([[DIGEST, TEXT]]) });
 });
 
@@ -120,12 +120,22 @@ test('one contract more than the ledger may keep is refused, said once, and chan
   for (const [contracts, admitted] of [[CONTRACTS_A_LEDGER_MOST, false], [CONTRACTS_A_LEDGER_MOST - 1, true], [0, true]] as const) {
     const f = start();
     f.hash.set('contracts', String(contracts));
+    if (contracts) f.hash.set('reserved', String(Number(f.hash.get('carried')) + 1));
     const before = [...f.hash], said = mock.method(console, 'error', () => {});
     assert.equal((await f.admit('one')) !== null, admitted);
     assert.deepEqual(said.mock.calls.map((call) => call.arguments[1]), admitted ? [] : [CONTRACTS_A_LEDGER_MOST]);
     said.mock.restore();
     if (admitted) assert.equal(f.hash.get('contracts'), String(contracts + 1));
     else assert.deepEqual([...f.hash], before);
+  }
+  // Each contract adds to the money over what was carried: a count that is not there, or is zero, over it was lost.
+  for (const lost of [undefined, '0']) {
+    const f = start();
+    await f.admit('one');
+    if (lost === undefined) f.hash.delete('contracts'); else f.hash.set('contracts', lost);
+    const before = [...f.hash];
+    assert.equal(await f.admit('two'), null, `a count lost: ${lost}`);
+    assert.deepEqual([...f.hash], before);
   }
   for (const odd of ['', 'many', '01', '-1']) {
     const f = start();
@@ -134,6 +144,7 @@ test('one contract more than the ledger may keep is refused, said once, and chan
   }
   const listed = COMMERCIAL_TERMS_VERSIONS_MOST * (COMMERCIAL_TERMS_MAX_BYTES + 200);
   assert.ok(listed + CONTRACTS_A_LEDGER_MOST * CONTRACT_BYTES_MOST < BACKUP_KEY_MAX_BYTES - 10_000, 'every version, every contract at its longest, and the fields of the ledger itself');
+  assert.ok(LEDGER_COPY_BYTES_MOST >= ((listed + CONTRACTS_A_LEDGER_MOST * CONTRACT_BYTES_MOST) * 4) / 3);
 });
 
 test('terms over the ceiling, counted in bytes, are refused before any request, and those in force fit', async () => {
@@ -157,7 +168,7 @@ test('terms over the ceiling, counted in bytes, are refused before any request, 
 test('the reader refuses, with the reason, whatever is not the kept terms', async () => {
   const other = '{"schemaVersion":1}', otherDigest = commercialTermsDigest(other)!;
   const two = { reserved: '150', carried: '0', terms: `${DIGEST} ${otherDigest} `, [FIELD]: TEXT, [`terms:${otherDigest}`]: other,
-    'grant:ctr_a': 'a', 'cites:ctr_a': DIGEST, 'grant:ctr_b': 'b', 'cites:ctr_b': otherDigest };
+    'grant:ctr_a': 'a', 'cites:ctr_a': citedBy('ctr_a', DIGEST), 'grant:ctr_b': 'b', 'cites:ctr_b': citedBy('ctr_b', otherDigest) };
   /** That ledger with these fields over it; null takes one out. */
   const kept = (change: Record<string, string | null> = {}) => {
     ledger.set(COMMERCIAL_TERMS_LEDGER, new Map(Object.entries({ ...two, ...change }).filter((entry): entry is [string, string] => entry[1] !== null)));
@@ -173,6 +184,11 @@ test('the reader refuses, with the reason, whatever is not the kept terms', asyn
   assert.deepEqual(await kept({ 'terms:words': 'x' }), { ok: false, reason: 'terms_unknown' }, 'and a name that is not a digest is not repeated');
   assert.deepEqual(await kept({ 'cites:ctr_b': null }), { ok: false, reason: 'terms_unknown' }, 'a contract that cites none');
   assert.deepEqual(await kept({ 'grant:ctr_b': null, 'cites:ctr_b': `v2:sha256:${'c'.repeat(64)}` }), { ok: false, reason: 'terms_unknown', digest: `v2:sha256:${'c'.repeat(64)}` });
+  const swapped = (digest: string) => ({ ok: false, reason: 'terms_digest_mismatch', digest });
+  assert.deepEqual(await kept({ 'cites:ctr_a': otherDigest }), swapped(otherDigest), 'another version that is kept');
+  assert.deepEqual(await kept({ 'cites:ctr_a': two['cites:ctr_a'].replace(DIGEST, otherDigest) }), swapped(otherDigest), 'the digest alone changed');
+  assert.deepEqual(await kept({ 'cites:ctr_a': two['cites:ctr_b'] }), swapped(otherDigest), "another contract's citation");
+  assert.deepEqual(await kept({ 'cites:ctr_a': `${two['cites:ctr_a']} ` }), swapped(DIGEST));
   assert.deepEqual(await kept({ 'cites:ctr_b': 'words' }), { ok: false, reason: 'terms_unknown' }, 'what is not a digest is not repeated');
   assert.deepEqual(await kept({ terms: 'v29:sha256:xyz ' }), { ok: false, reason: 'terms_digest_invalid' }, 'nor here');
   for (const listed of [`${DIGEST} ${otherDigest}`, `${DIGEST} ${otherDigest}X`, `${DIGEST}  ${otherDigest} `, '', ' ']) assert.deepEqual(await kept({ terms: listed }), { ok: false, reason: 'terms_digest_invalid' }, `a list cut short or altered: ${listed.slice(-3)}`);

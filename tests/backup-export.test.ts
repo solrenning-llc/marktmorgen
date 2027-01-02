@@ -20,8 +20,8 @@
  * SCAN can be made to answer in small pages (independent review, 31/10/2026).
  */
 import { MemoryRedis } from "@/lib/redis-memory";
-import { exportSnapshot, restoreSnapshot, type RestoreTarget } from "@/lib/backup-export";
-import { COMMERCIAL_TERMS_LEDGER, commercialTermsDigest } from "@/lib/commercial-terms-digest";
+import { BACKUP_MAX_BYTES, exportSnapshot, restoreSnapshot, type RestoreTarget } from "@/lib/backup-export";
+import { COMMERCIAL_TERMS_LEDGER, LEDGER_COPY_BYTES_MOST, citedBy, commercialTermsDigest } from "@/lib/commercial-terms-digest";
 import { openBackup, sealBackup } from "@/lib/backup-codec";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
   /** The ledger of one contract, with these fields over it, copied, sealed, opened and restored. */
   const drill = async (fields: Record<string, string | null>, read?: RestoreTarget["read"]) => {
     redis.clear();
-    const ledger = { reserved: "50", carried: "0", "pending:one": "ctr_one", "grant:ctr_one": "receipt", "cites:ctr_one": digest, terms: `${digest} `, [`terms:${digest}`]: terms, ...fields };
+    const ledger = { reserved: "50", carried: "0", "pending:one": "ctr_one", "grant:ctr_one": "receipt", "cites:ctr_one": citedBy("ctr_one", digest), terms: `${digest} `, [`terms:${digest}`]: terms, ...fields };
     redis.run(["HSET", COMMERCIAL_TERMS_LEDGER, ...Object.entries(ledger).filter(([, value]) => value !== null).flat() as string[]]);
     const copy = await exportSnapshot({ maxRows: 10, maxCommands: 100, batch: 1, maxBytes: 4_000_000, now: T0 + 5 });
     if (!copy.ok) throw new Error(copy.reason);
@@ -182,6 +182,11 @@ async function main(): Promise<void> {
   };
   const refused = (reason: string, cited = true) => ({ ok: false, reason, ...(cited ? { digest } : {}), keys: 1 });
   is("the text whole: restored", await drill({}), { ok: true, keys: 1 });
+  is("a contract that cites another version, kept too: refused", await drill({ "cites:ctr_one": citedBy("ctr_two", digest) }), refused("terms_digest_mismatch"));
+  is("a full ledger is over what one run copies while its review sets no maxRunBytes, as the registry says", LEDGER_COPY_BYTES_MOST > BACKUP_MAX_BYTES, true);
+  let asked = 0;
+  const gone = { version: 1 as const, capturedAt: T0, rows: [{ key: COMMERCIAL_TERMS_LEDGER, expiresAt: T0 + 10, dump: "AA==" }] };
+  is("a ledger whose end passed while the restore ran: skipped as any other key, and not read", [await restoreSnapshot(gone, { exists: async () => [0], restore: async () => "skipped", read: async () => { asked += 1; return null; } }, T0), asked], [{ ok: true, keys: 0, skipped: 1 }, 0]);
   is("a ledger with no contract yet, so no terms: restored", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "0" }), { ok: true, keys: 1 });
   is("only money carried from before, so no contract and no terms: restored", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "100", carried: "100" }), { ok: true, keys: 1 });
   is("carried money and one contract over it, no terms: refused", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "150", carried: "100" }), refused("terms_unknown", false));

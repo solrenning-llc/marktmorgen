@@ -109,14 +109,18 @@ export const COMMERCIAL_TERMS_MAX_BYTES = 64 * 1024;
  * (BACKUP_KEY_MAX_BYTES, lib/backup-codec.ts). A contract that would bring one more is refused. */
 export const COMMERCIAL_TERMS_VERSIONS_MOST = 64;
 /**
- * The most contracts one ledger admits, so that it always fits in a backup with every version of the terms: the script
- * counts them and refuses one more. CONTRACT_BYTES_MOST is over the most that one contract ever keeps there, names included:
+ * The most contracts one ledger admits, so that with every version of the terms it stays under what a
+ * backup copies of one key (BACKUP_KEY_MAX_BYTES): the script counts them and refuses one more. CONTRACT_BYTES_MOST is over the most that one contract ever keeps there, names included:
  * its receipt (1,024 and the contract it follows), its digest, its pending and active pointers and proof (256), a restart's
  * intent (4,096), owner, checkpoint (384) and publication (1,536), and twelve months of resources (140 each), each held
  * by the code or the script that writes it. What follows a full ledger is the succession's (#6337), not built.
+ * What one run of the backup copies, of all keys and in base64, is another limit, and its review sets it (maxRunBytes,
+ * lib/backup-run.ts): left unset it is 4 MiB, less than a full ledger, which takes LEDGER_COPY_BYTES_MOST.
  */
 export const CONTRACTS_A_LEDGER_MOST = 500;
 export const CONTRACT_BYTES_MOST = 11_000;
+/** A full ledger as a backup run counts it: every text, every contract and the ledger's own fields, in base64. */
+export const LEDGER_COPY_BYTES_MOST = Math.ceil(((COMMERCIAL_TERMS_VERSIONS_MOST * (COMMERCIAL_TERMS_MAX_BYTES + 200) + CONTRACTS_A_LEDGER_MOST * CONTRACT_BYTES_MOST + 10_000) * 4) / 3);
 
 export type KeptTerms = { ok: true; texts: Map<string, string> } | { ok: false; reason: 'terms_unread' | Extract<TermsRead, { ok: false }>['reason']; digest?: string };
 
@@ -144,8 +148,11 @@ async function ledgerFields(read: (command: string[]) => Promise<unknown>): Prom
   return null;
 }
 
+/** What the ledger keeps of the terms one contract cites, as its admission writes it: the digest, and the SHA-256 of both names. */
+export const citedBy = (grant: string, digest: string) => `${digest} ${sha256?.(`${grant} ${digest}`)}`;
+
 /** Every version of the terms the ledger keeps, each digest recomputed from its text; refused whole, with the reason
- * and the digest, when one is missing, is not in the list or does not match, or when a contract cites none or one that is not kept.
+ * and the digest, when one is missing, is not in the list or does not match, or when a contract cites none, one that is not kept, or one that was not written for it.
  * `read` sends one command to the database that holds the ledger. */
 export async function readKeptTerms(read: (command: string[]) => Promise<unknown>): Promise<KeptTerms> {
   const fields = await ledgerFields(read);
@@ -169,7 +176,9 @@ export async function readKeptTerms(read: (command: string[]) => Promise<unknown
   const apart = named('terms:').find((digest) => !texts.has(digest));
   if (apart !== undefined) return { ok: false, reason: 'terms_unknown', ...(isCommercialTermsDigest(apart) ? { digest: apart } : {}) };
   for (const grant of new Set([...named('grant:'), ...named('cites:')])) {
-    const cited = fields.get(`cites:${grant}`);
+    const value = fields.get(`cites:${grant}`), cited = value?.split(' ')[0];
+    // Another version, though it is kept, or another contract's citation: the SHA-256 written with it is not theirs.
+    if (cited !== undefined && texts.has(cited) && value !== citedBy(grant, cited)) return { ok: false, reason: 'terms_digest_mismatch', digest: cited };
     if (cited === undefined || !texts.has(cited)) return { ok: false, reason: 'terms_unknown', ...(isCommercialTermsDigest(cited) ? { digest: cited } : {}) };
   }
   return { ok: true, texts };

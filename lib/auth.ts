@@ -1176,12 +1176,6 @@ export async function noteSignIn(
     }
     // A browser surely new with an unknown count is told about in the doubt, once, and not noted (Claude 4, second
     // review of #2717): unnoted, the next login from it is new again, as it would be past MAX_DEVICES.
-    if (count !== null && count < MAX_DEVICES) {
-      await redisPipeline([
-        ["SADD", key, seen],
-        ["EXPIRE", key, DEVICE_TTL_SECONDS],
-      ]);
-    }
     if ((count === null || count > 0) && !options.quiet && isSenderConfigured()) {
       const when = new Date().toISOString().replace("T", " ").slice(0, 16);
       await sendEmail({ meter: { by: "company" },
@@ -1203,6 +1197,13 @@ export async function noteSignIn(
           "with this email address, choose “Log out of all devices” at the bottom of your studio, remove any passkey you do not recognize, and reply to this email so we can help.",
         ].join("\n"),
       }).catch(() => false);
+    }
+    // Noted only after it was told about (#6317): a write whose answer is lost, or a run cut short, does not take the
+    // email away. An end that is not confirmed (exactly 1) is asked for once more (#4228).
+    if (count !== null && count < MAX_DEVICES) {
+      const end = ["EXPIRE", key, DEVICE_TTL_SECONDS];
+      const noted = repliesFor(await redisPipeline([["SADD", key, seen], end]).catch(() => null), 2);
+      if (noted?.[1] !== 1 && repliesFor(await redisPipeline([end]), 1)?.[0] !== 1) throw new UnknownReplyError("how long the browsers seen with an account stay");
     }
   } catch (error) {
     console.error("noting a sign-in failed");

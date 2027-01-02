@@ -82,8 +82,9 @@ export async function studioMenuParts(driver, options, css, is) {
     is("a place chosen closes it, and More is marked for it", [await isOpen(), await marked(phone)], [false, ["More true"]]);
 
     // Nothing of the menu is cut, at the width of a small phone and with larger letters. The widths of a style sheet
-    // follow the letters that the browser is set to: 390 px with letters at 150% and 200% are 260 and 195 px of it.
-    for (const [what, width, height, fixed] of [["at 320 px", 320, 700, true], ["with letters at 134%, the largest that keep the bar", 291, 630, true], ["with letters at 150%", 260, 563, false], ["with letters at 200%", 195, 422, false], ["at 320 by 256 px", 320, 256, false]]) {
+    // follow the letters that the browser is set to: 390 px with letters at 125%, 150% and 200%
+    // are 312, 260 and 195 px of it.
+    for (const [what, width, height, fixed] of [["at 320 px", 320, 700, true], ["with letters at 125%", 312, 675, false], ["with letters at 150%", 260, 563, false], ["with letters at 200%", 195, 422, false], ["at 320 by 256 px", 320, 256, false]]) {
       const page = await open(width, height);
       const seen = await page.evaluate(() => {
         const menu = document.querySelector("[data-studio-menu]");

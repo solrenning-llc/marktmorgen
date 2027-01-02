@@ -166,7 +166,7 @@
 }
 /* A phone on its side, 400% zoom, or letters so large that the bar does not fit in one row: the window is too small to
    give a strip away, so the menu scrolls with the page, in as many rows as it needs. */
-@media (max-width: 47.999rem) and (max-height: 30rem), (max-width: 18rem) {
+@media (max-width: 47.999rem) and (max-height: 30rem), (max-width: 19.99rem) {
   [data-studio-menu] {
     position: relative;
   }

@@ -48,6 +48,8 @@ let listAnswer: "ok" | "error" | "more" = "ok";
 const CHARGED = 12000;
 /** What the card paid on the captions invoice (less than the price when a credit balance paid part). */
 let cardPaid = CHARGED;
+/** What went back to the credit balance. */
+const toBalance: { id: string; amount: number }[] = [];
 const FOLDER = "a".repeat(32);
 /** The captions invoice as Stripe keeps it, for its list (the one invoice id the fake makes). */
 let invoiceState: { status: string; mark: string; customer: string } | null = null;
@@ -95,7 +97,18 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   }
   if (path.startsWith("/payment_intents/") && method === "GET") {
     if (listAnswer === "error") return json({ error: { type: "api_error", message: "down" } }, 500);
-    return json({ object: "payment_intent", id: decodeURIComponent(path.slice("/payment_intents/".length)), currency: "usd", amount_received: cardPaid });
+    return json({ object: "payment_intent", id: decodeURIComponent(path.slice("/payment_intents/".length)), currency: "usd", amount_received: cardPaid, customer: "cus_Store000001", invoice: "in_Captions000001" });
+  }
+  // What the card did not pay of CHARGED, the credit balance did.
+  if (path === "/invoices/in_Captions000001" && method === "GET") {
+    return json({ object: "invoice", id: "in_Captions000001", customer: "cus_Store000001", payment_intent: "pi_Captions000001", status: "paid", currency: "usd", total: CHARGED, amount_due: cardPaid, amount_paid: cardPaid, post_payment_credit_notes_amount: 0, starting_balance: cardPaid - CHARGED, ending_balance: 0 });
+  }
+  if (path === "/customers/cus_Store000001/balance_transactions") {
+    if (method === "GET") return json({ object: "list", has_more: false, data: toBalance.slice().reverse() });
+    const body = new URLSearchParams(String(init?.body ?? ""));
+    const made = { id: `cbtxn_Captions${toBalance.length + 1}`, object: "customer_balance_transaction", customer: "cus_Store000001", amount: Number(body.get("amount")), currency: "usd", metadata: { nl_captions_credit: String(body.get("metadata[nl_captions_credit]")), invoice: String(body.get("metadata[invoice]")) } };
+    toBalance.push(made);
+    return json(made);
   }
   if (path === "/refunds" && method === "GET") {
     if (listAnswer === "error") return json({ error: { type: "api_error", message: "down" } }, 500);
@@ -264,7 +277,7 @@ async function main(): Promise<void> {
   serviceRefuses = true;
   stripe = [];
   const refused = await requestAutoCaptions(store, PATH, "fr", []);
-  is("the service refusing: refunded in full at once", [refused.ok ? "asked" : refused.reason, stripe.filter((s) => s.path === "POST /refunds").length, stripe.find((s) => s.path === "POST /refunds")?.body.has("amount")], ["refunded", 1, false]);
+  is("the service refusing: refunded in full at once", [refused.ok ? "asked" : refused.reason, stripe.filter((s) => s.path === "POST /refunds").length, stripe.find((s) => s.path === "POST /refunds")?.body.get("amount")], ["refunded", 1, "6000"]);
   serviceRefuses = false;
   await redis.pipeline([["SET", `nl:stream:v:${VIDEO}`, JSON.stringify({ id: VIDEO, path: PATH, name: "x", type: "", bytes: 1, state: "working", at: Date.now(), seconds: 0, width: 0, height: 0, settled: false })]]);
   is("not before the video is ready", (await requestAutoCaptions(store, PATH, "fr", [])).ok ? "asked" : "refused", "refused");
@@ -349,7 +362,7 @@ async function main(): Promise<void> {
   stripe = [];
   const refusedPending = await requestAutoCaptions(store, PATH, "fr", []);
   const kept = JSON.parse(String(redis.run(["GET", owedKey])));
-  is("refused and the refund pending: says so, kept owed in full, queued, shown", [refusedPending.ok ? "asked" : refusedPending.reason, kept.owed?.cents, queued() !== null, (await autoRefundsOwed(FOLDER)).map((r) => ({ cents: r.cents, stuck: r.stuck }))[0]], ["refund_pending", null, true, { cents: 6000, stuck: false }]);
+  is("refused and the refund pending: says so, kept owed in full, queued, shown", [refusedPending.ok ? "asked" : refusedPending.reason, kept.owed?.cents, queued() !== null, (await autoRefundsOwed(FOLDER)).map((r) => ({ cents: r.cents, stuck: r.stuck }))[0]], ["refund_pending", 6000, true, { cents: 6000, stuck: false }]);
   serviceRefuses = false;
   const charges = stripe.filter((s) => s.path.endsWith("/pay")).length;
   const again = await requestAutoCaptions(store, PATH, "fr", []);
@@ -358,20 +371,22 @@ async function main(): Promise<void> {
   is("once Stripe lists it succeeded: done, and no longer listed for the store", [await syncAutoCaptions(VIDEO, Date.now()), redis.run(["GET", owedKey]), await autoRefundsOwed(FOLDER)], ["done", null, []]);
   refundAnswer = "succeeded";
 
-  // 8. A credit balance paid part of the invoice: never more than the card paid is asked back.
+  // 8. A credit balance paid part of the invoice: never more than the card paid is asked back from it, and the rest goes to the balance (#6237).
   await asOwed([]);
   cardPaid = 4000;
   refundAnswer = "failed";
   redis.run(["SET", owedKey, JSON.stringify({ langs: ["en", "es"], got: [], at: 1_000, cents: CHARGED, pi: "pi_Captions000001", path: PATH, owed: { cents: null, key: "k-credit", since: 1, looks: 0 } }), "EX", 3600]);
   refunds.push({ id: "re_Failed000001", object: "refund", amount: 4000, currency: "usd", payment_intent: "pi_Captions000001", status: "failed" });
   refundAnswer = "succeeded";
-  is("the card paid 4000 of 12000: 4000 asked back, done", [await syncAutoCaptions(VIDEO, lateNow), stripe.find((s) => s.path === "POST /refunds")?.body.get("amount"), succeededCents(), redis.run(["GET", owedKey])], ["done", "4000", 4000, null]);
+  is("the card paid 4000 of 12000: 4000 asked back, and 8000 to the balance in the same look, done", [await syncAutoCaptions(VIDEO, lateNow), stripe.find((s) => s.path === "POST /refunds")?.body.get("amount"), succeededCents(), toBalance.map((t) => t.amount), redis.run(["GET", owedKey])], ["done", "4000", 4000, [-8000], null]);
+  toBalance.length = 0;
   // A partial refund owed above what the card paid, nothing listed: what the card paid, under a key of its own.
   await asOwed([]);
   cardPaid = 4000;
   redis.run(["SET", owedKey, JSON.stringify({ langs: ["en", "es"], got: ["en"], at: 1_000, cents: CHARGED, pi: "pi_Captions000001", path: PATH, owed: { cents: 6000, key: "k-capped", since: 1, looks: 0 } }), "EX", 3600]);
   replays.set("k-capped", { id: "", object: "refund", amount: 0, currency: "usd", payment_intent: "", status: "error" });
   is("capped at 4000 with a new key, never the first key's saved answer", [await syncAutoCaptions(VIDEO, lateNow), stripe.find((s) => s.path === "POST /refunds")?.body.get("amount"), succeededCents()], ["done", "4000", 4000]);
+  is("and 2000 to the balance", toBalance.map((t) => t.amount), [-2000]);
   cardPaid = CHARGED;
 
   // 9. A refund owed for a video since deleted is still shown for the store.

@@ -22,7 +22,9 @@
  * else, so a process that dies after it leaves a record the sweep refunds.
  * An invoice Stripe paid wholly from the creator's credit balance (it is paid
  * when finalized, with no payment) is a charge like any other: it is used, and
- * whatever of it is owed back goes back to that balance, never to a card.
+ * whatever of it is owed back goes back to that balance, never to a card. Of
+ * one that the balance paid in part, the card gets back what it paid at most,
+ * and the balance the rest (cardRefundSettled).
  *
  * A refund Stripe has not confirmed as succeeded is never taken as done: the
  * record is kept with what is owed (`owed`), the video is asked about again,
@@ -133,7 +135,7 @@ function parseOrder(raw: unknown): Order | null {
 const orderSign = (id: string, order: Order) => `captions:${id}:${order.order}`;
 
 type Owed = {
-  /** Cents to return, or null for the whole payment. */
+  /** Cents to return. Null, for the whole payment, is what an older or unreadable record says. */
   cents: number | null;
   /** The idempotency key of the first refund asked for. */
   key: string;
@@ -141,9 +143,11 @@ type Owed = {
   looks: number;
   /** Looked at REFUND_LOOKS_MAX times without being confirmed: no more automatic looks. */
   stuck?: true;
+  /** When it was marked so, in ms: the month that it is counted in, whichever look counts it. */
+  stuckAt?: number;
 };
 
-/** A charge paid wholly from the customer's credit balance: what is owed back goes back there. */
+/** An invoice the customer's credit balance paid, wholly (Pending's `credit`) or in part (partFromBalance): what it paid goes back there. */
 type Credit = { customer: string; invoice: string };
 
 type Pending = {
@@ -171,8 +175,11 @@ function parseOwed(raw: unknown): Owed | undefined {
   // 0 is a settlement that gives nothing back (every language delivered) whose close did not land: collectRefund closes it.
   const cents = value.cents === null ? null : Number.isSafeInteger(value.cents) && (value.cents as number) >= 0 ? (value.cents as number) : undefined;
   if (cents === undefined || typeof value.key !== "string" || !value.key || typeof value.since !== "number" || !Number.isSafeInteger(value.looks)) return undefined;
-  return { cents, key: value.key, since: value.since, looks: value.looks as number, ...(value.stuck === true ? { stuck: true as const } : {}) };
+  return { cents, key: value.key, since: value.since, looks: value.looks as number, ...(value.stuck === true ? { stuck: true as const } : {}), ...(Number.isSafeInteger(value.stuckAt) && (value.stuckAt as number) > 0 && (value.stuckAt as number) <= LAST_MS ? { stuckAt: value.stuckAt } : {}) };
 }
+
+/** The last moment that a date can hold, in ms: one past it names no month. */
+const LAST_MS = 8.64e15;
 
 function readCredit(raw: unknown): Credit {
   const value = raw as Partial<Credit> | null;
@@ -306,11 +313,11 @@ export async function requestAutoCaptions(store: Store, pathname: string, spoken
   if (answer.status !== 200 || success === false) {
     console.error("the video service would not write captions", answer.status, answer.data);
     const refundKey = `nl-${sign}:refund`;
-    if (await giveBack(pending, null, refundKey)) {
+    if (await giveBack(pending, cents, refundKey)) {
       await redisPipeline([["DEL", key]]);
       return { ok: false, reason: credit ? "credited" : "refunded" };
     }
-    await owe(record.id, pending, null, refundKey, now);
+    await owe(record.id, pending, cents, refundKey, now);
     return { ok: false, reason: "refund_pending" };
   }
   return { ok: true, writing: asked.languages, cents };
@@ -407,7 +414,7 @@ async function settleOrder(id: string, raw: string, order: Order, now: number): 
   if (found !== "unknown") {
     const paid = "pi" in found ? { pi: found.pi } : { pi: "", credit: { customer: order.customer, invoice: found.credit } };
     const pending: Pending = { langs: order.langs, got: [], at: order.at, cents: order.cents, path: order.path, ...paid };
-    await owe(id, pending, null, `nl-${orderSign(id, order)}:refund`, now);
+    await owe(id, pending, order.cents, `nl-${orderSign(id, order)}:refund`, now);
     return "refund";
   }
   const age = now - order.at;
@@ -567,7 +574,7 @@ async function unknownLook(id: string, pending: Pending, raw: string, status: nu
  */
 async function settle(id: string, raw: string, pending: Pending, got: string[], now: number): Promise<boolean> {
   const missing = pending.langs.length - got.length;
-  const cents = missing <= 0 ? 0 : got.length === 0 ? null : Math.floor((pending.cents * missing) / pending.langs.length);
+  const cents = missing <= 0 ? 0 : got.length === 0 ? pending.cents : Math.floor((pending.cents * missing) / pending.langs.length);
   const key = `nl-captions:${id}:${pending.at}:refund`;
   // Decided once, before any refund: the record this look read becomes the refund owed, in one script, only while it
   // is still what this look read. Two looks at once (the announcement and the sweep) may have read the service a moment
@@ -602,9 +609,9 @@ async function swapRecord(id: string, from: string, to: string, seconds = REFUND
   }
 }
 
-/** Gives back `cents` (null: all of it) of a charge: to the card it was paid with, or to the credit balance that paid it. True only when confirmed. */
-async function giveBack(pending: Pending, cents: number | null, key: string): Promise<boolean> {
-  return pending.credit ? creditBack(pending.credit, cents ?? pending.cents, pending.cents, key) : refundCharge(pending.pi, cents, key);
+/** Gives back `cents` of a charge: to the card it was paid with, or to the credit balance that paid it. True only when confirmed. */
+async function giveBack(pending: Pending, cents: number, key: string): Promise<boolean> {
+  return pending.credit ? creditBack(pending.credit, cents, pending.cents, key) : refundCharge(pending.pi, cents, key);
 }
 
 const CUSTOMER_PATTERN = /^cus_[A-Za-z0-9]{6,64}$/;
@@ -687,7 +694,7 @@ async function creditBack(credit: Credit, cents: number, total: number, key: str
 }
 
 /** Keeps a refund that was not confirmed, and asks about it again in LOOK_AGAIN_MS. */
-async function owe(id: string, pending: Pending, cents: number | null, key: string, now: number): Promise<void> {
+async function owe(id: string, pending: Pending, cents: number, key: string, now: number): Promise<void> {
   const owed: Owed = { cents, key, since: now, looks: 0 };
   console.error("a captions refund was not confirmed; it is kept and looked at again", id);
   const folder = readStreamPath(pending.path)?.folder;
@@ -737,15 +744,19 @@ async function unqueue(id: string, left: unknown, now: number): Promise<void> {
 
 /**
  * One look at a refund owed: Stripe's own list of the payment's refunds
- * decides. Enough returned: done. One pending or waiting for an action: wait.
+ * decides, and what the credit balance paid goes back there (creditBack,
+ * cardRefundSettled). Enough returned: done. One pending or waiting for an action: wait.
  * None in flight and not enough returned: ask for what is left, under a key
- * that follows what was listed (the first key while nothing was listed).
+ * that follows what was listed (the first key while nothing was listed, for
+ * the same amount).
  * Unreadable, unconfirmed or still waiting: looked at again, at most
  * REFUND_LOOKS_MAX times; then kept, marked stuck, and no longer queued.
  */
 async function collectRefund(id: string, raw: string, pending: Pending, owed: Owed, now: number): Promise<"done" | "waiting"> {
+  // Stopped: no more looks. It is listed and counted here, the count once a case however often it is asked.
+  const stop = [["ZREM", QUEUE, id], ...keepListed(pending), ...countKept("refund", owed.stuckAt ?? now, id, pending.at)];
   if (owed.stuck) {
-    await redisPipeline([["ZREM", QUEUE, id]]);
+    await redisPipeline(stop);
     return "waiting";
   }
   // A settlement that gives nothing back (every language delivered) only closes.
@@ -755,37 +766,68 @@ async function collectRefund(id: string, raw: string, pending: Pending, owed: Ow
   const looks = owed.looks + 1;
   if (looks >= REFUND_LOOKS_MAX) {
     console.error("a captions refund is still not confirmed after every automatic look", id);
-    await redisPipeline([
-      ["SET", pendingKey(id), JSON.stringify({ ...pending, owed: { ...owed, looks, stuck: true } }), "EX", REFUND_KEEP_SECONDS],
-      ["ZREM", QUEUE, id],
-      ...keepListed(pending),
-      // Once: a stuck refund is never looked at again (above).
-      ...countKept("refund", now, id, pending.at),
-    ]);
+    if (!(await swapRecord(id, raw, JSON.stringify({ ...pending, owed: { ...owed, looks, stuck: true, stuckAt: now } })))) return "waiting";
+    await redisPipeline(stop);
     return "waiting";
   }
+  // Only over the record that this look read: another look may have closed it, and the video may have been paid for again.
+  if (!(await swapRecord(id, raw, JSON.stringify({ ...pending, owed: { ...owed, looks } })))) return "waiting";
   await redisPipeline([
-    ["SET", pendingKey(id), JSON.stringify({ ...pending, owed: { ...owed, looks } }), "EX", REFUND_KEEP_SECONDS],
     ...keepListed(pending),
     ["ZADD", QUEUE, now + Math.min(REFUND_LOOK_MAX_MS, LOOK_AGAIN_MS * 2 ** Math.min(looks, 10)), id],
   ]);
   return "waiting";
 }
 
-/** A refund to the card, as Stripe lists the payment's refunds: true once enough is returned. */
-async function cardRefundSettled(id: string, pending: Pending, owed: Owed): Promise<boolean> {
-  const listed = await refundsOnIntent(pending.pi);
-  // Never more than the card paid: what an invoice took from a credit balance cannot go back to the card.
-  const target = listed ? Math.min(owed.cents ?? pending.cents, listed.paid) : owed.cents ?? pending.cents;
-  if (listed && listed.returned >= target) {
-    if (target < (owed.cents ?? pending.cents)) console.error("a captions refund was capped at what the card paid; the rest was paid from a credit balance", id);
-    return true;
+/**
+ * What the creator's credit balance paid of a charge, before the card paid the rest: Stripe's own invoice says how much,
+ * 0 when the card paid all of it (a discount on the customer makes that less than the price). Null when its figures do
+ * not agree, when it cannot be read, or when the balance paid a part and a credit note was made for it since (by hand:
+ * what that gave back carries no mark, creditedFor).
+ */
+async function partFromBalance(pending: Pending, card: number): Promise<{ credit: Credit; cents: number } | null> {
+  try {
+    const intent = await onPlatformAt(CHARGE_READ_VERSION, "GET", `/payment_intents/${encodeURIComponent(pending.pi)}`);
+    const customer = intent?.customer;
+    const invoiceId = intent?.invoice;
+    if (intent?.id !== pending.pi || typeof customer !== "string" || typeof invoiceId !== "string" || !INVOICE_PATTERN.test(invoiceId)) return null;
+    const invoice = await onPlatformAt(CHARGE_READ_VERSION, "GET", `/invoices/${invoiceId}`);
+    if (invoice?.object !== "invoice" || invoice.id !== invoiceId || invoice.customer !== customer || invoice.payment_intent !== pending.pi) return null;
+    if (invoice.status !== "paid" || invoice.currency !== "usd" || invoice.amount_due !== card || invoice.amount_paid !== card) return null;
+    if (typeof invoice.total !== "number" || invoice.total > pending.cents) return null;
+    const cents = Math.max(0, invoice.total - card);
+    if (cents === 0) return { credit: { customer, invoice: invoiceId }, cents };
+    if (invoice.post_payment_credit_notes_amount !== 0) return null;
+    // A balance is negative while it is credit: what the invoice took from it brought it up by that much.
+    if (typeof invoice.starting_balance !== "number" || typeof invoice.ending_balance !== "number" || invoice.ending_balance - invoice.starting_balance !== cents) return null;
+    return { credit: { customer, invoice: invoiceId }, cents };
+  } catch (error) {
+    console.error("what a captions charge took from the credit balance could not be read", error);
+    return null;
   }
-  if (!listed || listed.inFlight !== 0) return false;
-  // The first key while Stripe lists nothing: had a refund been made under it, it would be listed.
-  const fresh = listed.failed === 0 && listed.returned === 0 && target === (owed.cents ?? pending.cents);
-  const left = target - listed.returned;
-  return refundCharge(pending.pi, fresh ? owed.cents : left, fresh ? owed.key : `${owed.key}:${listed.failed}:${listed.returned}`);
+}
+
+/**
+ * A refund of a charge the card paid, as Stripe lists the payment's refunds: true once enough is returned. The card gets
+ * back no more than it paid; of what is owed past that, what the credit balance paid goes back there.
+ */
+async function cardRefundSettled(id: string, pending: Pending, owed: Owed): Promise<boolean> {
+  const cents = owed.cents ?? pending.cents;
+  const listed = await refundsOnIntent(pending.pi);
+  if (!listed) return false;
+  const target = Math.min(cents, listed.paid);
+  if (listed.returned < target) {
+    if (listed.inFlight !== 0) return false;
+    // The first key while Stripe lists nothing and the amount is the one it was made for: had a refund been made under it,
+    // it would be listed.
+    const fresh = listed.failed === 0 && listed.returned === 0 && target === owed.cents;
+    const left = target - listed.returned;
+    if (!(await refundCharge(pending.pi, left, fresh ? owed.key : `${owed.key}:${listed.failed}:${listed.returned}`))) return false;
+  }
+  if (target === cents) return true;
+  const part = await partFromBalance(pending, listed.paid);
+  if (!part) console.error("a captions refund is more than the card paid, and the rest is not known to have been paid from the credit balance", id);
+  return part !== null && (part.cents === 0 || creditBack(part.credit, cents - target, part.cents, owed.key));
 }
 
 /**

@@ -20,8 +20,8 @@ export function CaptionsRefundsOwed({ rows }: { rows: { id: string; cents: numbe
           {rows.map((row) => (
             <li key={row.id}>
               {row.stuck
-                ? `A refund of $${(row.cents / 100).toFixed(2)} for AI captions was not confirmed by Stripe, and we have stopped checking it on our own. Write to ${SUPPORT_EMAIL} about it.`
-                : `A refund of $${(row.cents / 100).toFixed(2)} for AI captions was asked for, and Stripe has not confirmed it yet. We check it again on our own; you do not need to do anything.`}
+                ? `A refund of $${(row.cents / 100).toFixed(2)} for AI captions was not confirmed in full by Stripe, and we have stopped checking it on our own. Write to ${SUPPORT_EMAIL} about it.`
+                : `A refund of $${(row.cents / 100).toFixed(2)} for AI captions was asked for, and Stripe has not confirmed all of it yet. We check it again on our own; you do not need to do anything.`}
             </li>
           ))}
         </ul>

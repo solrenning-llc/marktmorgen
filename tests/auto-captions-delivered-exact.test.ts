@@ -160,7 +160,7 @@ async function main(): Promise<void> {
   part("Healthy controls: a known answer settles as before");
   reset();
   seed();
-  is("none delivered, past the give-up: refunded in full, once, and done", [await look(late), refundsAsked.length, refundsAsked[0]?.has("amount"), record()], ["done", 1, false, null]);
+  is("none delivered, past the give-up: refunded in full, once, and done", [await look(late), refundsAsked.length, refundsAsked[0]?.get("amount"), record()], ["done", 1, "12000", null]);
   reset();
   seed();
   video = { status: 200, body: { guid: VIDEO, status: 4, captions: [{ srclang: "en", label: "English" }] } };

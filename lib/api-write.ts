@@ -233,9 +233,14 @@ export async function giveAccess(
   const taken = await takeAllowance(store, "api", API_WRITE_UNITS - 1);
   if (!taken.ok) return refusedFigure(taken);
   // Checked again where it is written, in the same step (GRANT_UNLESS_ERASED): somebody deleted since gets nothing.
-  const answers = await grantUnlessErased(statsId, `api:${keyId}`, [{ email, productId: product.id, items }], { key: suppressedKey(listId), print: (e) => suppressionPrint(listId, e) }, store).catch((error: unknown) => {
+  const job = `api:${keyId}`;
+  const at = Math.floor(Date.now() / 1000);
+  const answers = await grantUnlessErased(statsId, job, [{ email, productId: product.id, items }], { key: suppressedKey(listId), print: (e) => suppressionPrint(listId, e) }, store, at).catch(async (error: unknown) => {
     if (error instanceof DataRoomError) throw error;
-    return null;
+    // Written all the same when only its answer was lost (#4035): a gift of this key and this second, which was not
+    // there above, is this one. Left as unknown, the same request made again would find it given and never email.
+    const now = await importedFor({ ...store, statsId, pastBuyers: true }, email).catch(() => []);
+    return now.some((p) => p.productId === product.id && p.job === job && p.at === at) ? (["new"] as const) : null;
   });
   if (!answers) return fail("unavailable");
   if (answers[0] === "erased") return fail("deleted");

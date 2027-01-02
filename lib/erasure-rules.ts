@@ -16,6 +16,12 @@
  */
 import type { Store } from "@/lib/store";
 
+/**
+ * How long a deletion of a person may still be running after its first step: a sign-up to a waitlist that close to one
+ * is taken back (lib/waitlist.ts, joinWaitlist), and no file is sent for a lesson (lib/submission-store.ts).
+ */
+export const ERASURE_SECONDS = 15 * 60;
+
 /** Everything an eraser needs to find one person in one store, worked out once. */
 export type ErasureScope = {
   store: Store;

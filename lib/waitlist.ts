@@ -52,6 +52,7 @@ import { noteForErasure } from "@/lib/erasure-index";
 import { blankInLists } from "@/lib/erasure-lists";
 import { personReturned } from "@/lib/crm";
 import { erasedWithinCommand } from "@/lib/suppression";
+import { ERASURE_SECONDS } from "@/lib/erasure-rules";
 
 const soonKey = (sid: string) => `nl:wl:${sid}:soon`;
 const listKey = (sid: string, pid: string) => `nl:wl:${sid}:${pid}`;
@@ -474,8 +475,7 @@ export async function confirmSpot(token: string, store: Store | null): Promise<{
   return { ok: true, productId: grant.p, first: !entry.ok };
 }
 
-/** How long a deletion of a person may still be running after its first step: a sign-up that close to one is taken back (joinWaitlist). */
-export const ERASURE_SECONDS = 15 * 60;
+export { ERASURE_SECONDS };
 
 /** Where one product's waitlist is counted in the store's data room (lib/store-data.ts). */
 const waitSlot = (productId: string) => `wl:${productId}`;

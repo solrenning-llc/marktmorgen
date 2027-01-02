@@ -201,9 +201,6 @@ type TwoStep = { s: string; since: number; codes: string[]; last: number; reset:
  */
 const generationOf = (record: TwoStep) => sha(`nimbus-2fa-generation:${record.s}`).slice(0, 32);
 
-/** A record that is there and says nothing this code writes. It turns nothing off either: resetIfDue reads it the same way. */
-export class UnreadableTwoStepError extends UnknownReplyError {}
-
 /**
  * The record as read: null only when Redis says there is none (GET null). A reply in any other shape, or a
  * record that does not parse, is unknown and throws (CX-123 rule 24): it is never read as "two-step login is
@@ -216,9 +213,9 @@ function parse(raw: unknown): TwoStep | null {
   try {
     v = JSON.parse(raw) as Partial<TwoStep>;
   } catch {
-    throw new UnreadableTwoStepError("the two-step record");
+    throw new UnknownReplyError("the two-step record");
   }
-  if (!v || typeof v !== "object" || typeof v.s !== "string") throw new UnreadableTwoStepError("the two-step record");
+  if (!v || typeof v !== "object" || typeof v.s !== "string") throw new UnknownReplyError("the two-step record");
   return {
     s: v.s,
     since: typeof v.since === "number" ? v.since : 0,
@@ -247,10 +244,10 @@ const TURNED_ON_FROM = Date.UTC(2026, 7, 15);
  */
 function resetOf(reset: unknown, since: unknown): number {
   if (reset === undefined || reset === 0) return 0;
-  if (typeof since !== "number" || !Number.isSafeInteger(since) || since < TURNED_ON_FROM) throw new UnreadableTwoStepError("the two-step record's turn-on time");
+  if (typeof since !== "number" || !Number.isSafeInteger(since) || since < TURNED_ON_FROM) throw new UnknownReplyError("the two-step record's turn-on time");
   // An hour of room for one server's clock behind another's between turning it on and the first request.
   if (typeof reset === "number" && Number.isSafeInteger(reset) && reset > 0 && reset >= since + RESET_DAYS * 86_400_000 - 3_600_000) return reset;
-  throw new UnreadableTwoStepError("the two-step record's turn-off day");
+  throw new UnknownReplyError("the two-step record's turn-off day");
 }
 
 async function read(email: string): Promise<TwoStep | null> {
@@ -697,15 +694,15 @@ async function keepLocked(email: string, now: number): Promise<void> {
  * or pressed Cancel. The locked sessions are logged out: true. "kept-locked"
  * when they could not be read, so they were not logged out and stay locked
  * until they end (endLocked); whoever says so to the owner never says they
- * were logged out (review of #2556). "unconfirmed" when the request may still wait: its write was not confirmed (#4355).
+ * were logged out (review of #2556).
  */
-export async function cancelReset(email: string, why: "login" | "studio" | "recovery"): Promise<boolean | "kept-locked" | "unconfirmed"> {
+export async function cancelReset(email: string, why: "login" | "studio" | "recovery"): Promise<boolean | "kept-locked"> {
   const called = await withTwoStep(email, async (held) => {
     const record = await read(email);
     if (!record || record.reset === 0) return false;
-    return (await writeHeld(held, email, { ...record, reset: 0 })) || "unconfirmed";
+    return writeHeld(held, email, { ...record, reset: 0 });
   });
-  if (called !== true) return called;
+  if (!called) return false;
   const ended = await endLocked(email);
   await endRecoveryLock(email);
   const canceled =
@@ -720,6 +717,21 @@ export async function cancelReset(email: string, why: "login" | "studio" | "reco
     ended ? `${canceled}, and the browsers let in without it were logged out.` : `${canceled}, but the browsers let in without it could not be logged out just now. ${STILL_LOCKED}`,
   );
   return ended ? true : "kept-locked";
+}
+
+/**
+ * Whether a request to turn two-step login off still waits: asked by a login that has just called it off, which is not
+ * done when that failed or was not confirmed (#4355). A record that does not read waits for nothing: resetIfDue turns
+ * nothing off by one.
+ */
+export async function resetWaits(email: string): Promise<boolean> {
+  const replies = repliesFor(await redisPipeline([["GET", recordKey(email)]]), 1);
+  if (!replies || (replies[0] !== null && typeof replies[0] !== "string")) throw new UnknownReplyError("the two-step record");
+  try {
+    return (parse(replies[0])?.reset ?? 0) > 0;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -7,7 +7,7 @@ import { isRedisConfigured } from "@/lib/redis";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { clientAddress, fromAnotherSite, limited, withinLimit, unknownLimit } from "@/lib/request-guard";
 import { PASSKEY_COOKIE, listPasskeys, pendingRemoval, signInOptions, signInWith, unlessSetToGo } from "@/lib/passkeys";
-import { UnreadableTwoStepError, cancelReset, endRecoveryAccess } from "@/lib/two-step";
+import { cancelReset, endRecoveryAccess, resetWaits } from "@/lib/two-step";
 
 const MAX_BODY_BYTES = 16_000;
 /** Tries one browser may make in ten minutes. */
@@ -101,18 +101,18 @@ export async function POST(request: NextRequest) {
       // Checked again under the account's lock, held while it runs (lib/passkeys.ts unlessSetToGo).
       const doomed = signed.doomed || waiting?.ids.includes(signed.id) === true;
       if (!doomed) {
+        const ran = await unlessSetToGo(email, signed.id, async () => {
+          await cancelReset(email, "login").catch(() => console.error("calling off a two-step reset failed"));
+          await endRecoveryAccess(email).catch(() => console.error("closing a recovery login failed"));
+        }).catch(() => {
+          console.error("calling off a two-step reset failed");
+          return true;
+        });
+        // Still waiting, or not known, it would turn two-step login off on its day although its owner logged in (#4355):
+        // the session just opened is closed, and the next login tries again.
         try {
-          await unlessSetToGo(email, signed.id, async () => {
-            const calledOff = await cancelReset(email, "login").then(
-              (said) => said !== "unconfirmed",
-              (error: unknown) => error instanceof UnreadableTwoStepError,
-            );
-            await endRecoveryAccess(email).catch(() => console.error("closing a recovery login failed"));
-            if (!calledOff) throw new UnknownReplyError("calling off a two-step reset");
-          });
+          if (ran && (await resetWaits(email))) throw new UnknownReplyError("calling off a two-step reset");
         } catch (error) {
-          // Not confirmed is not done (#4355): a request still waiting would turn two-step login off on its day although
-          // its owner logged in. The session just opened is closed, and the next login, with its proof, tries again.
           await endSession(id).catch(() => console.error("closing a passkey session whose second step was not applied failed"));
           throw error;
         }

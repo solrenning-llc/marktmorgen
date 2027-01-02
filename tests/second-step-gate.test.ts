@@ -1422,6 +1422,51 @@ async function main(): Promise<void> {
   is("and the session it opened is closed again, with the one from the recovery address", [await riaSessions(), await emailForSession(riaLocked)], [openBefore - 1, null]);
   is("the browser's earlier session stays", await emailForSession(riaEarlier), RIA4355);
   is("the reset still waits, for a later login to call off", (JSON.parse(String((await redis.pipeline([["GET", riaRecord]]))[0])) as { reset?: number }).reset, riaDue);
+  const riaWrite = (c: (string | number)[]) => (c[0] === "SET" || c[0] === "EVAL" || c[0] === "EVALSHA") && c.includes(riaRecord);
+  const riaFaulty = async (answer: (commands: (string | number)[][], run: typeof realPipeline) => Promise<unknown[]>) => {
+    await redis.pipeline([["SET", riaRecord, JSON.stringify({ ...JSON.parse(String(riaRaw)), reset: riaDue })]]);
+    (redis as unknown as { pipeline: unknown }).pipeline = (commands: (string | number)[][]) => answer(commands, realPipeline);
+    try {
+      return (await signInWithPasskey(riaKey)) !== "";
+    } finally {
+      (redis as unknown as { pipeline: typeof realPipeline }).pipeline = realPipeline;
+    }
+  };
+  let riaWritten = false;
+  is("called off with its answer lost: it waits no more, and the login goes on", await riaFaulty(async (commands, run) => {
+    const replies = await run(commands);
+    return commands.some(riaWrite) ? [] : replies;
+  }), true);
+  is("called off, and what comes after it fails: the login goes on", await riaFaulty(async (commands, run) => {
+    if (riaWritten && commands.some((c) => c[0] === "SMEMBERS")) {
+      riaWritten = false;
+      throw new Error("no answer");
+    }
+    riaWritten ||= commands.some(riaWrite);
+    return run(commands);
+  }), true);
+  is("(setup: that read was asked)", riaWritten, false);
+  let riaReads = 0;
+  is("not known whether it waits: no session", await riaFaulty(async (commands, run) => {
+    const ask = commands.length === 1 && commands[0][0] === "GET" && commands[0][1] === riaRecord;
+    return ask && (riaReads += 1) > 1 ? [7] : run(commands);
+  }), false);
+  // The account's passkeys held again once the session is open, to call the reset off.
+  const riaThen = (act: () => Promise<void>) => {
+    let opened = false;
+    return async (commands: (string | number)[][], run: typeof realPipeline) => {
+      if (opened && commands.some((c) => c[0] === "SET" && String(c[1]).startsWith("nl:pk:lock:"))) {
+        opened = false;
+        await act();
+      }
+      opened ||= commands.some((c) => c[0] === "SET" && String(c[1]).startsWith("nl:auth:session:"));
+      return run(commands);
+    };
+  };
+  is("the passkeys could not be held to call it off: no session", await riaFaulty(riaThen(async () => { throw new Error("no answer"); })), false);
+  is("set to be removed by then, this passkey calls nothing off: the login goes on", await riaFaulty(riaThen(async () => void (await scheduleRemoval(RIA4355, "cred-ria-4355", "a".repeat(64), false)))), true);
+  await cancelRemoval(RIA4355, "cred-ria-4355", await openSession(RIA4355, "app"));
+  await redis.pipeline([["SET", riaRecord, JSON.stringify({ ...JSON.parse(String(riaRaw)), reset: riaDue })]]);
   const riaAgain = await signInWithPasskey(riaKey);
   const riaCalledOff = String((await redis.pipeline([["GET", riaRecord]]))[0]);
   is("a later passkey login, with the record readable again, logs in", (await emailForSession(riaAgain)) === RIA4355, true);

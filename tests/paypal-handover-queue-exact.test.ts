@@ -89,7 +89,12 @@ async function buy(store: Store, productId: string, buyer: string, fault: (c: Co
   if (!opened.ok) throw new Error(`no order: ${opened.reason}`);
   buyerFor = buyer;
   const pipeline = redis.pipeline.bind(redis);
-  redis.pipeline = (async (commands: Commands) => fault(commands) ?? pipeline(commands)) as typeof redis.pipeline;
+  // The fault starts once the try is counted: before that the return reads the product itself (#4351).
+  let asked = false;
+  redis.pipeline = (async (commands: Commands) => {
+    asked ||= String(commands[0]?.[1]).startsWith("nl:ppsell:try:");
+    return (asked ? fault(commands) : null) ?? pipeline(commands);
+  }) as typeof redis.pipeline;
   try {
     await returnFor(store, opened.order);
   } finally {

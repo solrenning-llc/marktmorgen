@@ -48,7 +48,7 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { fairOff } from "@/lib/fair-price";
 import { admitOrders } from "@/lib/order-admission";
 import { countOrder } from "@/lib/orders";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { orderWrite } from "@/lib/order-data";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { releaseLock } from "@/lib/redis-lock";
@@ -56,6 +56,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { EMAIL_PATTERN } from "@/lib/auth";
 import { addressHash, grantImported, importedKey } from "@/lib/imported-purchases";
 import { plainAmount, formatMoney } from "@/lib/money";
+import { readListingsExact } from "@/lib/catalog";
 import { saleOff, salePrice } from "@/lib/store-sale";
 import { sendEmailPinned } from "@/lib/email";
 import { isPaidUp } from "@/lib/billing";
@@ -698,7 +699,12 @@ type Opened = {
   via?: { aff: string; rate: number };
   off?: number;
   sale?: number;
+  /** The print of the products in its bundle when the order was opened, or of none (#4351, bundlePrint). */
+  b?: string;
 };
+
+/** The products of a bundle, whatever their order, in sixteen characters: what an order keeps of them. */
+const bundlePrint = (ids: string[] | null | undefined): string => createHash("sha256").update([...(ids ?? [])].sort().join(",")).digest("hex").slice(0, 16);
 
 /** What a visit carried into an order, read by the checkout route. */
 export type OrderExtras = {
@@ -758,6 +764,7 @@ export async function openOrder(store: Store, product: Listing, origin: string, 
       // The yes first, so the cap on kept fields can never leave it out.
       meta: cleanMeta(digital && extras.digitalConsent ? { [CONSENT_META]: consentMetaValue(extras.digitalConsent, "digital"), ...fairNote, ...extras.meta } : { ...fairNote, ...extras.meta }),
       ...(extras.via && /^[a-z0-9]{12}$/.test(extras.via.aff) ? { via: { aff: extras.via.aff, rate: Math.max(0, Math.min(100, Number(extras.via.rate) || 0)) } } : {}),
+      b: bundlePrint(product.bundle),
       ...(salePercent > 0 ? { off: Math.max(0, product.priceCents - cents), sale: salePercent } : fairPercent > 0 ? { off: Math.max(0, product.priceCents - cents) } : {}),
     };
     await redisPipeline([["SET", orderKey(order), JSON.stringify(opened), "EX", PAYPAL_OPEN_ORDER_SECONDS]]);
@@ -792,8 +799,8 @@ export type Paid = {
 };
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
-  /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). */
-  | { ok: false; reason: "unknown" | "pending" | "declined" | "mismatch" | "error" | "confirming" };
+  /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). "changed": the products of its bundle did, and this return did not ask PayPal (bundleChanged). */
+  | { ok: false; reason: "unknown" | "pending" | "declined" | "mismatch" | "error" | "confirming" | "changed" };
 
 /** Whether PayPal is still being waited on for an order this store opened. */
 export async function stillPending(store: Store, order: string): Promise<boolean> {
@@ -1135,6 +1142,18 @@ async function standing(order: string, opened: Opened): Promise<CaptureResult> {
   return read[0] !== null ? { ok: false, reason: "pending" } : { ok: false, reason: "unknown" };
 }
 
+/**
+ * Whether the product's bundle was given other products since this order was opened, or became one: the hand-over gives
+ * what it holds by then (lib/paypal-delivery.ts), so the buyer would pay for one thing and get another (#4351, #6349).
+ * An order opened before this was kept is taken as before. At most one command; what does not read throws.
+ */
+async function bundleChanged(store: Store, opened: Opened): Promise<boolean> {
+  if (opened.b === undefined) return false;
+  if (typeof opened.b !== "string" || !/^[0-9a-f]{16}$/.test(opened.b)) throw new UnknownReplyError("the bundle of a PayPal order");
+  const [product] = await readListingsExact(store, [opened.p]);
+  return bundlePrint(product?.bundle) !== opened.b;
+}
+
 /** Writes a completed payment down, once. Returns it, and whether this call wrote it. */
 async function settle(order: string, opened: Opened, captureId: string, email: string): Promise<{ paid: Paid; fresh: boolean }> {
   const paid: Paid = {
@@ -1206,6 +1225,17 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
     return { ok: false, reason: "unknown" };
   };
   if (tries >= CAPTURE_TRIES_PER_ORDER) return standing(order, opened).catch((error) => unread(error, "standing"));
+  // Before a try is counted, so an answer that does not read spends none. An earlier try, or another return at this
+  // moment, may have taken the payment: paid, or waiting on PayPal, is said as it is.
+  try {
+    if (await bundleChanged(store, opened)) {
+      const now = await standing(order, opened);
+      return !now.ok && now.reason === "unknown" ? { ok: false, reason: "changed" } : now;
+    }
+  } catch (error) {
+    console.error("whether a PayPal order's bundle changed could not be read", order, error);
+    return { ok: false, reason: "unknown" };
+  }
   // Watched first: no capture is asked for an order the sweep could not find (watchFirst throws on anything unknown,
   // and a record ended since it was read, or less than a day from thirty past its opening, is no order to take a payment
   // for).

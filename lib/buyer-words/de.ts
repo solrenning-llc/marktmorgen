@@ -211,6 +211,10 @@ export const de: BuyerWords = {
       title: "PayPal hat die Zahlung nicht angenommen",
       body: "Es wurde nichts berechnet. Versuchen Sie es mit einer anderen Karte oder einem anderen Konto in PayPal, oder zahlen Sie hier mit Karte.",
     },
+    "paypal-changed": {
+      title: "Das gewählte Angebot hat sich gerade geändert",
+      body: "Der Anbieter hat es geändert, während Sie bei PayPal waren. Diese Seite hat die Zahlung deshalb nicht ausgeführt. Sehen Sie sich vor dem Kauf das Produkt noch einmal an und prüfen Sie Ihr PayPal-Konto. Steht diese Zahlung dort und kam keine Quittung, schreiben Sie dem Anbieter.",
+    },
     "paypal-confirming": {
       title: "Diese PayPal-Zahlung wird gerade bestätigt",
       body: "Ein anderer Tab oder ein zweiter Klick schließt sie gerade ab. Sieh in deinen E-Mails nach der Quittung, bevor du noch einmal zahlst. Wenn PayPal eine Abbuchung zeigt und keine Quittung kommt, schreib dem Shop, indem du auf die Quittung von PayPal antwortest.",

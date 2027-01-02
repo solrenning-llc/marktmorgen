@@ -1797,8 +1797,12 @@ export const NUMBERS_SUMMARY_RETRY_COMMANDS = NUMBERS_SUMMARY_RETRY.triesPerPeri
  * return already sends (the paid record's GET, then the order's record and its count in one round trip), under the
  * route's own limit per connection and store ("paypal-return", line orders). What the record and the count keep for
  * those thirty days is in tests/store-data-registry.ts (nl:ppsell:o:, nl:ppsell:try:).
+ * Each return that finds the count under the bound also reads the product's record, for what its bundle holds
+ * (bundleReadsPerReturnAtMost; none when the store's own record has it; #4351), before its try is counted: one that
+ * finds the bundle changed then reads where the order stands, two commands, and writes nothing. A cost per return too,
+ * under the same limit, whatever the order's state (tests/paypal-bundle-changed.test.ts).
  */
-export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCaptureAsked: 2, commandsPerCaptureAsked: 4, capturesAskedPerOrderAtMost: 3, commandsPerRefusedReturnAtMost: 2 } as const;
+export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCaptureAsked: 2, commandsPerCaptureAsked: 4, capturesAskedPerOrderAtMost: 3, commandsPerRefusedReturnAtMost: 2, bundleReadsPerReturnAtMost: 1 } as const;
 /**
  * The daily plans job (lib/plans.ts, settlePlans, from app/api/cron/plans/route.ts), per run, at the most:
  * - readCommandsPerRun: one pipeline reads both lines (SRANDMEMBER of the new plans, ZRANGEBYSCORE ... LIMIT of

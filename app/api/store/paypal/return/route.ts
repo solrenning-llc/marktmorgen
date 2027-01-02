@@ -34,5 +34,7 @@ export async function GET(request: NextRequest) {
   // Another load of the same order is taking the payment right now: neither the thanks page (nothing is under watch
   // for this one) nor "could not be matched" (it may be handed over a moment later).
   if (result.reason === "confirming") return away(`/@${store.handle}?status=paypal-confirming`);
+  // The creator changed the bundle while the buyer was on PayPal's page: this return did not ask PayPal for the money.
+  if (result.reason === "changed") return away(`/@${store.handle}?status=paypal-changed`);
   return away(`/@${store.handle}?status=paypal-error`);
 }

@@ -208,6 +208,10 @@ export const nl: BuyerWords = {
       title: "PayPal heeft de betaling niet aangenomen",
       body: "Er is niets afgeschreven. Probeer het opnieuw met een andere kaart of rekening in PayPal, of betaal hier met een kaart.",
     },
+    "paypal-changed": {
+      title: "Wat je wilde kopen is net veranderd",
+      body: "De maker heeft het gewijzigd terwijl je bij PayPal was. Deze pagina heeft de betaling daarom niet uitgevoerd. Bekijk voordat je koopt het product opnieuw en controleer je PayPal-account. Staat deze betaling daar en kwam er geen ontvangstbewijs, schrijf dan de maker.",
+    },
     "paypal-confirming": {
       title: "Deze PayPal-betaling wordt bevestigd",
       body: "Een ander tabblad of een tweede klik rondt hem nu af. Kijk in je e-mail of het ontvangstbewijs komt voordat je opnieuw betaalt. Als PayPal een afschrijving toont en er geen ontvangstbewijs komt, schrijf de winkel dan door op het ontvangstbewijs van PayPal te antwoorden.",

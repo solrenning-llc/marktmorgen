@@ -120,7 +120,6 @@ test('one contract more than the ledger may keep is refused, said once, and chan
   for (const [contracts, admitted] of [[CONTRACTS_A_LEDGER_MOST, false], [CONTRACTS_A_LEDGER_MOST - 1, true], [0, true]] as const) {
     const f = start();
     f.hash.set('contracts', String(contracts));
-    if (contracts) f.hash.set('reserved', String(Number(f.hash.get('carried')) + 1));
     const before = [...f.hash], said = mock.method(console, 'error', () => {});
     assert.equal((await f.admit('one')) !== null, admitted);
     assert.deepEqual(said.mock.calls.map((call) => call.arguments[1]), admitted ? [] : [CONTRACTS_A_LEDGER_MOST]);

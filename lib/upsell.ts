@@ -263,12 +263,12 @@ async function writeUpsell(session: string, slot: string, record: UpsellRecord):
 }
 
 /**
- * Writes the record naming the customer before Stripe is asked, or that an offer is paid (#4658): true on Redis's
- * exact "OK", or, when that reply is unclear, only when a read-back finds exactly this write's own payload (Codex's focal review on #3834: the SET may
+ * Writes the record naming the customer before Stripe is asked: true on Redis's exact "OK", or, when that reply is
+ * unclear, only when a read-back finds exactly this write's own payload (Codex's focal review on #3834: the SET may
  * have landed and only its reply been lost; refusing then would hold a claim that was never sent to Stripe). The
  * payload carries this press's own time and the claim is this press's alone (SET NX), so no other write matches it.
- * A paid one may match another look's, which wrote the same result.
  * A read-back that is lost, garbled or different is unknown: false, and the press is refused, nothing is sent.
+ * settleOne writes that an offer is paid the same way (#4658): false, and the offer is looked at again.
  */
 async function writeUpsellConfirmed(session: string, slot: string, record: UpsellRecord): Promise<boolean> {
   const key = recordKey(session, slot);
@@ -634,9 +634,7 @@ export async function takeUpsell(input: {
       return { kind: "checking" };
     }
     if (pi.status === "succeeded") {
-      // Off the job's watch, and handed over, only once how it went is written down (#4658): until then it is waiting
-      // like any other, and the next look does both, once.
-      if (!(await writeUpsellConfirmed(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() }))) return { kind: "checking" };
+      await writeUpsell(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() });
       await unwatchPending(store, session, slot);
       // Its place is given back only once the offer is counted (or covered by its share): a count not confirmed
       // keeps it held until its hours end, never given back as if counted (lib/orders.ts, countOrder).
@@ -656,7 +654,8 @@ export async function takeUpsell(input: {
       await writeUpsell(session, slot, { state: "pending", product: target.id, ...extra, pi: id, customer, at: Date.now(), waiting: "processing" });
       return { kind: "checking" };
     }
-    if (await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, pi: id, customer, at: Date.now() })) await unwatchPending(store, session, slot);
+    await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, pi: id, customer, at: Date.now() });
+    await unwatchPending(store, session, slot);
     return { kind: "failed" };
   } catch (error) {
     // Stripe answered and said no — a declined card, a refused request — so
@@ -672,7 +671,8 @@ export async function takeUpsell(input: {
       error.code !== "idempotency_error" &&
       error.code !== "idempotency_key_in_use"
     ) {
-      if (await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, customer, at: Date.now() })) await unwatchPending(store, session, slot);
+      await writeUpsell(session, slot, { state: "failed", product: target.id, ...extra, customer, at: Date.now() });
+      await unwatchPending(store, session, slot);
       return { kind: "failed" };
     }
     // Too many requests: not a word about the card, and the yes is not lost to it (outage drill, 13 November 2026).

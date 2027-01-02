@@ -69,7 +69,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 let shops = 0;
 /** One closing store with one member, owed half of `tot`, and what its refunds came to. */
-async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; final?: boolean }) {
+async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; tot?: number; final?: boolean; row?: Record<string, unknown> }) {
   redis.clear();
   charges = new Map(setup.charges);
   made = setup.made ?? [];
@@ -81,7 +81,7 @@ async function closing(setup: { charges: [string, Charge][]; made?: Refund[]; to
   const shop = { ...(await storeForEmail(email))!, stripeAccountId: "acct_closeshare1" } as Store;
   const folder = await storeFolder(email);
   await redis.pipeline([
-    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com" })],
+    ["HSET", paidKey(folder), SUB, JSON.stringify({ inv: INVOICE, amt: tot, tot, cur: "usd", ps: DAY_SECONDS - 15 * 86_400, pe: DAY_SECONDS + 15 * 86_400, e: "member@example.com", ...setup.row })],
     ["HSET", workKey(folder), "calls", 60, "rcalls", 60],
   ]);
   const out = await giveBackUnused(shop, DAY, { final: setup.final === true });
@@ -149,6 +149,8 @@ async function main() {
     run = await closing({ charges: [charge, held[1]] });
     is("before the closing day nobody is told yet", [run.saved.r, run.saved.want ?? null, run.saved.f ?? null, run.out.unmade], ["pending", null, null, []]);
   }
+  run = await closing({ charges: SPLIT, final: true, made: [refund(A, 1000, INVOICE, "pending")], row: { r: "pending", back: 1000, want: 4000, f: 1 } });
+  is("tried again before the letter went, and B gives the $40 by then: no rest is left to be told", [posts, run.saved.r, run.saved.back, run.saved.want ?? null, run.saved.f ?? null, run.out.unmade], [[[B, 4000]], "pending", 5000, null, null, []]);
   run = await closing({ charges: SPLIT });
   is("all of it on its way is settled as waiting, as before", [posts, run.saved.r, run.saved.back], [[[A, 1000], [B, 4000]], "pending", 5000]);
   answers = "succeeded";

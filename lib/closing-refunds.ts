@@ -568,8 +568,9 @@ export async function giveBackUnused(
         out.left += 1;
         continue;
       }
+      // What an earlier pass could not give (`want`, `f`) is worked out again: one given since is never told as not made.
       const settle = async (r: PaidPeriod["r"], amount?: number, rest = 0) =>
-        savePaidPeriod(store, row.sub, { ...row.paid, r, ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}), ...(rest > 0 && options.final ? { want: rest, f: 1 as const } : {}) });
+        savePaidPeriod(store, row.sub, { ...row.paid, want: undefined, f: undefined, r, ...((r === "short" || r === "over") && options.final ? { f: 1 as const } : {}), ...(amount ? (r === "short" || r === "over" ? { want: amount } : { back: amount }) : {}), ...(rest > 0 && options.final ? { want: rest, f: 1 as const } : {}) });
       const short = async (give: number) => {
         await settle("short", give);
         out.short.push({ sub: row.sub, amount: give, cur: row.paid.cur, email: row.paid.e });

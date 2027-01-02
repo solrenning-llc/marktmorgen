@@ -73,6 +73,7 @@ async function main(): Promise<void> {
   part("With no key to seal with");
   world.ok = true;
   delete process.env.STRIPE_SECRET_KEY;
+  delete process.env.NIMBUS_DATA_KEY;
   is("the deletion still answers, and its page says nothing", await says((await erase())!), [false, false]);
   done();
 }

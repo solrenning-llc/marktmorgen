@@ -85,13 +85,15 @@ async function main(): Promise<void> {
 
   part("A setting of the call saved again keeps the package");
   is("other minutes, same package", [(await setProductCall(OWNER, id, { ...weekly, minutes: 45 } as CallSetup)).ok, (await said(id)).pack], [true, PACK]);
-  const screen = async () => {
-    const product = (await readProduct((await storeForEmail(OWNER))!, id))!;
+  const screen = async (change: object = {}) => {
+    const product = { ...(await readProduct((await storeForEmail(OWNER))!, id))!, ...change };
     return renderToStaticMarkup(createElement(AppRouterContext.Provider, { value: {} as never }, createElement(CallEditor, { product, email: OWNER }))).replace(/<!-- -->/g, "");
   };
   const says = /<p id="(call-off-[^"]+)"[^>]*>If you stop selling it as a call, its package of sessions is erased too, if it has one\. Buyers who already paid for sessions cannot book the rest until you sell it as a call with weekly hours again\. Their last day to book stays the same\.<\/p>/;
-  const told = await screen();
-  is("the studio says what goes with it, on the button's own description", [says.test(told), told.includes(`aria-describedby="${says.exec(told)?.[1]}"`)], [true, true]);
+  const told = (page: string) => [says.test(page), page.includes(`aria-describedby="${says.exec(page)?.[1]}"`)];
+  is("the studio says what goes with it, on the button's own description", told(await screen()), [true, true]);
+  const dated = { call: { ...weekly, kind: "live", sessions: [{ id: "s1", start: Date.now() + 9 * 86_400_000, minutes: 60, seats: 5, room: null }] } };
+  is("also of sessions on set dates whose record has a package, and not of those without one", [told(await screen(dated)), told(await screen({ ...dated, callPackage: null }))], [[true, true], [false, false]]);
 
   part("Turned off");
   const off = await setProductCall(OWNER, id, null);
@@ -102,7 +104,7 @@ async function main(): Promise<void> {
   await setProductLink(OWNER, id, null);
   await setProductCall(OWNER, id, weekly);
   is("turned on again, it has no package until the creator asks for one", (await said(id)).pack, null);
-  is("the studio says it with no package on the page too: one may have been saved since it opened", says.test(await screen()), true);
+  is("the studio says it with no package on the page too: one may have been saved since it opened", told(await screen()), [true, true]);
   is("and then it has it", [(await setCallPackage(OWNER, id, PACK)).ok, (await said(id)).pack], [true, PACK]);
 
   part("For VAT in the EU and the UK (#6033)");

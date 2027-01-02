@@ -145,8 +145,8 @@ return 1`;
  * it in the same call. An empty `choice` takes the vote back, which is a
  * thing none of the four platforms checked allow.
  *
- * Returns false when the poll has closed, so a vote cannot land after the
- * count people have already read.
+ * Returns false when the poll has closed, asked first and again right before
+ * the vote is written.
  */
 export async function vote(
   id: string,
@@ -161,10 +161,10 @@ export async function vote(
   // One member's vote on one post at a time (Claude 1 cloud on #3820), and inside the lock each write only over the
   // record as read (#3955): a lock that stays taken, or whose answer is unproven, throws LockBusyError before anything
   // is read or written, and a change that still lands between the read and the write (a lock that ran out) is read again.
-  return withLock(voteLockKey(id, post, who), 10, 3_000, () => castVote(id, post, who, picked, room));
+  return withLock(voteLockKey(id, post, who), 10, 3_000, () => castVote(id, post, poll, who, picked, room));
 }
 
-async function castVote(id: string, post: string, who: string, picked: string[], room: DataStore): Promise<boolean> {
+async function castVote(id: string, post: string, poll: Poll, who: string, picked: string[], room: DataStore): Promise<boolean> {
   const what = "a poll vote";
   for (let i = 0; i < VOTE_TRIES; i += 1) {
     // Rule 24: no earlier vote only for Redis's null or the empty string; any
@@ -186,6 +186,12 @@ async function castVote(id: string, post: string, who: string, picked: string[],
     const traceOut = picked.length === 0 && before.length > 0;
     const taken = [...(grown > 0 ? [{ slot: `cm:p:${post}`, bytes: grown }] : []), ...(traceIn ? [TRACE_ENTRY] : [])];
     if (taken.length) await needData(room, taken);
+    // The poll may have closed while this vote waited on the lock, or read again (#4006): asked once more right before the write, by the
+    // clock that the page shows it closed by.
+    if (pollClosed(poll)) {
+      if (taken.length) await giveData(room, taken);
+      return false;
+    }
     // The record swapped and the tally moved in one step, only while the record still holds what was read: the same
     // vote sent several times at once counts once, and a take-back never takes off more than it added (#3955).
     const [swapped] = exactReplies(

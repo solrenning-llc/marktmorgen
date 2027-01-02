@@ -477,7 +477,7 @@ export const CONTACT_FENCED_WRITE_CALLS = CONTACT_WRITE_CALLS + 2;
  * The most database commands each path of this file's checked writes makes, a script counted as 1 plus its calls
  * (review of #3448, 9 November 2026; held in tests/contacts-write-cost.test.ts and named in
  * tests/plan-cost-registry.ts). Each is CONTACT_WRITE_TRIES rounds lost to a change made in between, and, once, the
- * read back of an answer in another shape; a sign-up a public request pays for pays each round past its first
+ * read back of an answer in another shape (noteProduct: the rounds lost, and one written); a sign-up a public request pays for pays each round past its first
  * (upsertPublic). The room's own charge scripts (lib/store-data.ts) are left out: the data
  * room's line prices them. A sign-up (upsertContact) is a public request's work, not an order's, unless its room is
  * an order's (orderRoom): there the checks add two reads inside ORDER_WRITE_IF_SAME, inside the order's own compute.

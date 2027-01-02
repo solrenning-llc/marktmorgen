@@ -14,7 +14,7 @@
  *   - a note that fails: the yes is never sent to be written;
  *   - a deleted person who checks the box again: no email while the store's print of them stands, one once they lifted it;
  *   - an answer that does not read, for each command, and two failures in a row: not said to be kept, nothing thrown;
- *   - the same yes sent twice: one yes, one email; a store from before lists has one once its reminders are switched on;
+ *   - the same yes sent twice: one yes, one email; a store from before lists keeps one with no list;
  *   - what a kept yes is billed.
  */
 import { ERASING_KEY, addProduct, claimHandle, ensureListId, ensureStatsId, erasingField, ownerKey, setAssistReminder, setAssistantPlan, setProductLink, setRecovery, setStripeAccount, setSubscription, storeForEmail, storeForHandle, storeRef, type Store } from "@/lib/store";

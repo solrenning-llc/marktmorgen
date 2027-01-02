@@ -1568,7 +1568,8 @@ export type AddOnMonth = {
  * and, when it could not go on, puts it back: lib/reminder-retry.ts REMINDER_RETRIES times after the first, and as many
  * passes again once its checkout was found still open. What a pass reads for a checkout found closed (its products, their
  * stock, the marks) is not here: it is in the public requests that the pass takes first
- * (ASSIST_REMIND_REQUEST_UNITS). tests/assistant-reminder-erasure-race.test.ts holds these figures to the real code.
+ * (ASSIST_REMIND_REQUEST_UNITS). tests/assistant-reminder-erasure-race.test.ts counts the commands and bytes of a
+ * yes, the passes and the commands of each.
  */
 export const ASSIST_REMIND_YES = { aDay: 50, windowsAMonth: 32, commands: 10, bytes: 4_096, passes: 8, passCommands: 10, passBytes: STORE_RECORD_BYTES + 4_096 } as const;
 /** What a month of those yeses costs at the most, in cents rounded up. */

@@ -149,8 +149,8 @@ return 1`;
  * checkout is noted first, and only once the note is confirmed is the yes, the one value that holds the address, written,
  * in one step with a look at both (KEEP_YES). With the print there, or the note taken, no yes is written; a deletion that
  * begins after that step finds the note. Two cases are left, as before: a deletion that is over before the note is written,
- * and the person back, lifting the print, before that step (#6364); and one that is over before the note is written and
- * is the first ever of a store from before lists, which had none when its checkout read it.
+ * and the person back, lifting the print, before that step (#6364); and the first ever
+ * of a store from before lists, which had none when its checkout read it, once it has passed the reminders.
  */
 export async function keepAssistReminder(input: { store: Store; session: string; email: unknown; version: unknown; now?: number }): Promise<KeepOutcome> {
   const { store } = input;

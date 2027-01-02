@@ -1811,7 +1811,7 @@ export async function moveBooking(input: {
       // not known kept that claim for good (Codex V's HIGH on #3490), and the same move asked again takes it as its own,
       // never as another store's time.
       const moveClaim = moveClaimId(callsId, session, start);
-      // The claims that earlier tries of this booking's moves kept (an answer lost). They stay, and never refuse it.
+      // The claims that earlier tries of a one-seat booking's moves kept (an answer lost). They stay, and never refuse it.
       const tried = new Set(claims.filter((c) => c.claim === moveClaimId(callsId, session, c.start)).map((c) => c.claim));
       // The booking's own claim at its old time never refuses it (#6320). Whether it is its own, or the one that a group
       // call's seats share, is told by the claim's time, not the booking's: after a move whose answer was lost, the diary

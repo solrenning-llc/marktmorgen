@@ -28,6 +28,9 @@ from test_contact_erasure_redis import pick_database, serve
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against the dedicated CI Redis on loopback port 16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_discord_forget_redis import main as discord_forget_main
+    discord_forget_main()
     root = Path(__file__).resolve().parents[1]
     db = pick_database()
     server, client = serve(db)

@@ -291,6 +291,8 @@ export type Member = {
   checked: number;
   /** Removals from the server Discord refused in a row, once their access ended (lib/discord-access.ts); absent for none. */
   k?: number;
+  /** Which join wrote the row, so two in one second are told apart (#4669); absent on one from before. */
+  j?: string;
 };
 
 /**
@@ -299,14 +301,19 @@ export type Member = {
  * so nothing takes an unknown read as "nobody", whose roles would never be taken back (sweep A2 finding 4).
  */
 export async function readMember(room: string, userId: string): Promise<Member | null> {
+  return (await readMemberRow(room, userId))?.member ?? null;
+}
+
+/** readMember with the row's text as read, so what is decided from it is done only to that row (forgetMemberIfSame). */
+export async function readMemberRow(room: string, userId: string): Promise<{ member: Member; raw: string } | null> {
   if (!SNOWFLAKE.test(userId)) return null;
   const raw = oneReply(await redisPipeline([["HGET", membersKey(room), userId]]), "a Discord member record");
   if (raw === null) return null;
   const member = parse<Record<string, unknown>>(raw);
-  if (!member || typeof member !== "object" || Array.isArray(member) || typeof member.e !== "string" || !Array.isArray(member.r) || !member.r.every((r) => typeof r === "string")) {
+  if (typeof raw !== "string" || !member || typeof member !== "object" || Array.isArray(member) || typeof member.e !== "string" || !Array.isArray(member.r) || !member.r.every((r) => typeof r === "string")) {
     throw new UnknownReplyError("a Discord member record");
   }
-  return member as unknown as Member;
+  return { member: member as unknown as Member, raw };
 }
 
 /** Everyone given roles in this store's server, newest first, at most `limit`. */
@@ -360,6 +367,34 @@ export async function forgetMember(room: string, sid: string, userId: string, em
   if (!replies || !replies.every((reply) => { const count = countOf(reply); return count === 0 || count === 1; })) {
     throw new UnknownReplyError("the deletion of a Discord member");
   }
+}
+
+/**
+ * One person forgotten while their row is the one read (KEYS[1], ARGV[1] the account, ARGV[2] the row): the link from
+ * their address (KEYS[3]) if it is still theirs, the row, and last their place in the line (KEYS[2], ARGV[3]), which is
+ * what finds them again if it stops halfway. Answers 1, or 0 when the row is another one, or 2 when the link is not a
+ * Discord id: then nothing goes. lib/redis-memory.ts runs it the same way.
+ */
+export const FORGET_IF_SAME = `-- marktmorgen:discord-forget-if-same:v1
+if redis.call("HGET", KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+local held = redis.call("GET", KEYS[3])
+if held and (string.find(held, "%D") or #held < 17 or #held > 20) then return 2 end
+if held == ARGV[1] then redis.call("DEL", KEYS[3]) end
+redis.call("HDEL", KEYS[1], ARGV[1])
+redis.call("ZREM", KEYS[2], ARGV[3])
+return 1`;
+
+/** What forgetting one person that way costs, as Upstash bills it: the EVAL and its five calls. */
+export const FORGET_IF_SAME_COMMANDS = 6;
+
+/**
+ * Forgets a person as forgetMember does, in one step and only while their row is still `raw` (#4669): one who joined
+ * again meanwhile keeps their row, link and place in the line, and so does another account that the address brought in
+ * meanwhile. An answer that is not known throws.
+ */
+export async function forgetMemberIfSame(room: string, sid: string, userId: string, raw: string, email: string): Promise<void> {
+  const reply = repliesFor(await redisPipeline([["EVAL", FORGET_IF_SAME, 3, membersKey(room), DUE_KEY, addressKey(room, email), userId, raw, `${sid}|${userId}`]]), 1)?.[0];
+  if (reply !== 0 && reply !== 1) throw new UnknownReplyError("the deletion of a Discord member");
 }
 
 /** Takes a person off the line when there is nobody left to check: their store, server or member record is gone. */

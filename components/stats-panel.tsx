@@ -620,6 +620,15 @@ export function StatsPanel({
   // Disputes the bank holds or the buyer won, by the channel of the sale disputed; only once every page was read.
   const disputes90 = new Map((data.disputesComplete ? data.disputes?.d90 ?? [] : []).map((row) => [row.source || "direct", row]));
   const withDisputeColumn = disputes90.size > 0;
+  // A channel with nothing sold or renewed in the 90 days has its row too when money was given back or is disputed
+  // there, or the totals would add up to more than was kept (#4375). "unrecorded" is no channel: a note says it.
+  const channelRows = [
+    ...data.revenueBySource,
+    ...[...new Set([...refunds90.keys(), ...disputes90.keys()])]
+      .filter((source) => source !== "unrecorded" && !data.revenueBySource.some((row) => row.source === source))
+      .map((source) => ({ source, cents: 0, sales: 0, renewalCents: 0, renewals: 0 })),
+  ];
+  const disputedElsewhere = data.revenueBySource.some((row) => row.source === "unrecorded") ? 0 : disputes90.get("unrecorded")?.cents ?? 0;
   // The few things worth acting on, in words (lib/insights.ts).
   const insights = range === "all" ? [] : insightsFrom(data, range, spendsKnown ?? [], 4, insightContext);
   const sid = useStudioStore();
@@ -942,8 +951,8 @@ export function StatsPanel({
         />
       ) : null}
 
-      {data.revenueBySource.length > 0 && (!paidFiguresComplete(data) || data.renewals?.partial || data.cashflowComplete !== true) ? <p className="mt-6 text-sm text-ink-soft" role="status">The 90-day money-by-source table waits for complete purchase, renewal and refund readings.</p> : null}
-      {paidFiguresComplete(data) && !data.renewals?.partial && data.cashflowComplete === true && data.revenueBySource.length ? (
+      {channelRows.length > 0 && (!paidFiguresComplete(data) || data.renewals?.partial || data.cashflowComplete !== true) ? <p className="mt-6 text-sm text-ink-soft" role="status">The 90-day money-by-source table waits for complete purchase, renewal and refund readings.</p> : null}
+      {paidFiguresComplete(data) && !data.renewals?.partial && data.cashflowComplete === true && channelRows.length ? (
         <div className="mt-6 overflow-x-auto" tabIndex={0} role="region" aria-labelledby="numbers-revenue-source">
           <table className="w-full text-left text-sm">
             <caption id="numbers-revenue-source" className="text-left text-sm font-bold text-ink">
@@ -980,7 +989,7 @@ export function StatsPanel({
               </tr>
             </thead>
             <tbody>
-              {data.revenueBySource.map((row) => (
+              {channelRows.map((row) => (
                 <tr key={row.source} className="border-b border-line/60">
                   <th scope="row" className="py-1 pr-3 font-medium text-ink">
                     {channelName(row.source)}
@@ -1018,6 +1027,7 @@ export function StatsPanel({
             {withRenewalColumn ? " A renewal counts under the channel its membership or plan was sold through." : ""}
             {withRefundColumn ? " A refund counts under the channel of the sale it gave back, on the day it was given." : ""}
             {withDisputeColumn ? " A dispute counts under the channel of the sale it takes back, on the day it was opened, before Stripe's dispute fee." : ""}
+            {disputedElsewhere ? ` Disputes we could not match to a channel are in no row: ${money(disputedElsewhere)} in these 90 days.` : ""}
             {!data.disputesComplete ? " Disputes could not all be read, so the totals do not take them out." : ""}
             {refunds90.get("unrecorded")?.cents
               ? ` Refunds of renewals, or of sales from before the last 180 days, are not under any channel: ${money(refunds90.get("unrecorded")!.cents)} in these 90 days.`

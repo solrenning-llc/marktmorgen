@@ -93,7 +93,7 @@ export async function recordHeard(store: Store, sessionId: unknown, answer: unkn
   const total = session.amount_total;
   const currency = typeof session.currency === "string" ? session.currency.toLowerCase() : "";
   if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0 || !/^[a-z]{3}$/.test(currency)) {
-    console.error("heard: a paid sale's total or currency could not be read; the answer is not counted now", sessionId);
+    console.error("heard: a paid sale's total or currency could not be read; the answer is not counted now", store.handle);
     return "unavailable";
   }
   // Read exactly (CX-123 rule 24): counted only on a mark that is ours; one that cannot be read is not counted now.

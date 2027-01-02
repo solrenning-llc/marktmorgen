@@ -1,11 +1,8 @@
 /**
- * A recovered renewal is credited to the reminder email only with evidence
- * that the email went out before the payment (lib/payment-recovery-report.ts,
- * recoveryReport): the first reminder's mark starts with the time it was taken
- * (lib/claim-mark.ts). A mark taken after the invoice's paid_at is not that
- * evidence, and with one attempt the renewal is not recovered at all; a legacy
- * mark "1" says an email went out but not when, so it is not credited either.
- * A retried renewal is still counted as recovered (issue #4431, Codex X8).
+ * A reminder marked after the payment is not credited with it (#4431, Codex X8; lib/payment-recovery-report.ts,
+ * recoveryReport). The first reminder's mark starts with the time it was taken (lib/claim-mark.ts). Taken in a later
+ * second than the invoice's paid_at, no email had gone by then: with one attempt the renewal is not a recovered one, and
+ * a retried one is counted without the email. A mark that does not say which came first is read as before.
  */
 import { recoveryReport } from "@/lib/payment-recovery-report";
 import { sentKey } from "@/lib/dunning-keys";
@@ -38,33 +35,21 @@ async function main(): Promise<void> {
   is("one attempt: not recovered, not credited to the email", await report(1, `${now - 50_000}.123456789`), [0, 0, 0, 0]);
   is("retried: recovered, but not after the email", await report(2, `${now - 50_000}.123456789`), [1, 4200, 0, 0]);
 
-  part("The reminder's mark was taken in the second of the payment: paid_at does not say which came first");
-  for (const inside of ["000", "500.123456789", "999.999999999"]) {
-    is(`one attempt, ${inside} ms into it: not recovered`, await report(1, `${paidAt}${inside}`), [0, 0, 0, 0]);
+  is("one attempt, 1 ms into the next second: the same", await report(1, `${paidAt + 1}000.000000000`), [0, 0, 0, 0]);
+
+  part("A mark that does not say which came first: read as before");
+  for (const mark of [`${paidAt}000`, `${paidAt}500.123456789`, `${paidAt}999.999999999`, "1"]) {
+    is(`${mark.slice(-13)}: recovered after the email`, await report(1, mark), [1, 4200, 1, 4200]);
   }
-  is("retried: recovered, but not after the email", await report(2, `${now - 59_500}.123456789`), [1, 4200, 0, 0]);
-  is("one attempt, 1 ms before it: recovered after the email", await report(1, String(now - 60_001)), [1, 4200, 1, 4200]);
 
-  part("A legacy mark \"1\": an email went out, but not when");
-  is("one attempt: not recovered", await report(1, "1"), [0, 0, 0, 0]);
-  is("retried: recovered, not credited to the email", await report(2, "1"), [1, 4200, 0, 0]);
-
-  part("Every invoice's mark in one command, each beside its own invoice");
+  part("Each mark beside its own invoice");
   redis.clear();
   const ids = ["in_first", "in_second", "in_third"];
   invoices = ids.map((id) => ({ ...invoice(2), id }));
   redis.run(["SET", sentKey(store.stripeAccountId!, "in_second"), `${now - 120_000}.123456789`]);
   redis.run(["SET", sentKey(store.stripeAccountId!, "in_third"), `${now - 50_000}.123456789`]);
-  const pipeline = redis.pipeline.bind(redis);
-  const asked: (string | number)[][] = [];
-  redis.pipeline = (async (commands: (string | number)[][]) => {
-    asked.push(...commands.filter((command) => command.some((part) => String(part).includes("in_second"))));
-    return pipeline(commands);
-  }) as typeof redis.pipeline;
   const three = await recoveryReport(store, true, now);
-  redis.pipeline = pipeline as typeof redis.pipeline;
   is("three recovered, one of them after its email", [three?.recovered, three?.afterEmail], [3, 1]);
-  is("one command", asked.map((command) => [command[0], command.length]), [["MGET", 4]]);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

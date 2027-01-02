@@ -22,7 +22,8 @@ globalThis.fetch = (async (input: string | URL | Request) => {
 
 async function main(): Promise<void> {
   redis.clear();
-  console.error = () => {};
+  const logged: unknown[][] = [];
+  console.error = (...words) => void logged.push(words);
   await claimHandle(OWNER, "heardamount", "Heard Shop", "");
   await ensureStatsId(OWNER);
   await setStripeAccount(OWNER, "acct_heardamount", true);
@@ -52,6 +53,7 @@ async function main(): Promise<void> {
     ["amount_total not whole", 12.5, "usd"],
     ["currency missing", 2500, undefined],
     ["currency in no shape a currency has", 2500, "us dollars"],
+    ["currency with a letter too many", 2500, "usdx"],
   ] as const) {
     n += 1;
     const session = `cs_test_heardamount000000${n}0`;
@@ -64,6 +66,8 @@ async function main(): Promise<void> {
     currency = "usd";
     is("read right later: counted, not already", await recordHeard(store, session, "friend"), "counted");
   }
+  part("What the log says of them");
+  is("the store, and never the order's id, which opens the order", [logged.length, logged.every((words) => words.includes("heardamount")), JSON.stringify(logged).includes("cs_test_")], [n, true, false]);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

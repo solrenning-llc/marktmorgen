@@ -7,7 +7,7 @@
  */
 import { eraseClosed, markDue } from "@/lib/closed-store-data";
 import { IDS_KEY, recountStep } from "@/lib/data-recount";
-import { claimHandle, addProduct, createStore, imageFolder, moveAccount, ownerKey, ownsFrom, setCommunity, setProductFile, storeFolder, storeForEmail, storeRef } from "@/lib/store";
+import { claimHandle, addProduct, createStore, imageFolder, moveAccount, ownerKey, setCommunity, setProductFile, storeFolder, storeForEmail, storeRef } from "@/lib/store";
 import { communityFolder } from "@/lib/community-image";
 import { listFiles } from "@/lib/file-store";
 import { removeStored } from "@/lib/plan-closing";
@@ -153,9 +153,11 @@ async function main(): Promise<void> {
   await one("SET", await ownerKey(OLD), JSON.stringify({ ...JSON.parse(whole), stays: [{ at: "x" }] }));
   const all = files.size;
   is("nothing is told to be the store's, and nothing goes", [await removeStored(OLD, undefined, undefined, true), files.size, videos.has(video(1)), hurt.own.every((path) => files.has(path))], [{ files: 0, clean: true, others: true }, all, true, true]);
-  const since = Date.now();
-  const stay = (from: unknown, to: unknown) => ownsFrom({ createdAt: new Date(since).toISOString(), stays: [{ at: "f", from, to } as { at: string; from: number; to: number }, { at: "g", from: since - 2, to: since }] }, "f", 5);
-  is("a stay that does not say from when, or to when, counts for no file; one that says both does", [stay(null, since), stay(1, undefined), stay(1, since)], [false, false, true]);
+  const half = await shared();
+  const [next] = (await pipe([["GET", await ownerKey(OLD)]])) as string[];
+  const opened = Date.parse(JSON.parse(next).createdAt);
+  await one("SET", await ownerKey(OLD), JSON.stringify({ ...JSON.parse(next), stays: [{ at: half.vault, from: null, to: opened }, { at: "another", from: opened, to: opened }] }));
+  is("a stay that does not say from when counts for no file", [(await removeStored(OLD, undefined, undefined, true)).others, half.theirs.every((path) => files.has(path)), half.own.some((path) => files.has(path))], [true, true, false]);
   redis.clear();
   await claimHandle(OLD, "firstone", "First", "");
   for (let n = 0; n < 21; n += 1) if (!(await moveAccount(n % 2 ? NEW : OLD, n % 2 ? OLD : NEW)).ok) throw new Error("not moved");

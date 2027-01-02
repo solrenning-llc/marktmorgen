@@ -489,14 +489,18 @@ async function main() {
     else row.tax = tax;
     is(`an invoice's tax ${label}: unknown, never read as no tax`, (await yx.read()).refund, { kind: "unknown", reason: "unreadable" });
   }
-  // The same paid invoice listed twice: never judged twice, never a guarantee above what the charge captured.
+  const young = await shop();
+  const youngPaid = pay(young, { at: NOW - 3 * DAY });
+  delete world.invoices.find((inv) => inv.id === youngPaid.inv)!.tax;
+  is("absent, inside the guarantee: the whole payment, which needs no tax", (await young.read()).refund, { kind: "guarantee", cents: 6_900 });
+  // The same paid invoice listed twice: one payment, never a guarantee above what the charge captured.
   const twice = await shop();
   const twicePaid = pay(twice, { at: NOW - 3 * DAY });
   const twiceRow = world.invoices.find((inv) => inv.id === twicePaid.inv)!;
   world.invoiceListReply = { object: "list", has_more: false, data: [twiceRow, twiceRow] };
-  is("a paid invoice listed twice: unknown, never the guarantee given twice", (await twice.read()).refund, { kind: "unknown", reason: "unreadable" });
-  world.invoiceListReply = { object: "list", has_more: false, data: [twiceRow, { ...twiceRow, id: `${twicePaid.inv}b` }] };
-  is("one charge named by two paid invoices: unknown", (await twice.read()).refund, { kind: "unknown", reason: "unreadable" });
+  is("a paid invoice listed twice: the guarantee once", await twice.read(), await (async () => { world.invoiceListReply = undefined; return twice.read(); })());
+  world.invoiceListReply = { object: "list", has_more: false, data: [twiceRow, twiceRow] };
+  is("of what was paid", (await twice.read()).refund, { kind: "guarantee", cents: 6_900 });
   // A trial's invoice is paid with no charge: two of them are two trials' worth of nothing, not one charge twice.
   world.invoiceListReply = { object: "list", has_more: false, data: [twiceRow, { ...twiceRow, id: "in_NoCharge1", charge: null }, { ...twiceRow, id: "in_NoCharge2", charge: null }] };
   is("two invoices paid with no charge beside it: the guarantee as before", (await twice.read()).refund, { kind: "guarantee", cents: 6_900 });

@@ -46,6 +46,10 @@ async function main(): Promise<void> {
   is("and as the buyer's last payment", (await readRenewalPayments(store, 0, 1)).rows[0]?.created, daysAgo(1) * 1000);
   is("one that does not say when is dated by when it was made", renewalEntries(store, [invoice("in_old", daysAgo(9), null)])[0]?.day, "2026-11-03");
 
+  for (const odd of [true, [5], "1793707200", 0, -5, 1.5, Infinity]) {
+    is(`nor one that says ${JSON.stringify(odd)}`, renewalEntries(store, [{ ...invoice("in_odd", daysAgo(9), null), status_transitions: { paid_at: odd } }])[0]?.day, "2026-11-03");
+  }
+
   part("The reading of 90 days");
   held = [
     invoice("in_now", daysAgo(5), daysAgo(5), 1),

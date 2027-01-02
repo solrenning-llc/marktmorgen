@@ -1438,8 +1438,11 @@ function paidAfterCheckout(invoice: Record<string, unknown>): boolean {
  * When a paid invoice's money came in, in seconds: a renewal paid after a retry is paid days after it was made (#4371).
  * Stripe says it of every paid invoice; one that does not say it is dated by its creation, as elsewhere.
  */
-const paidSeconds = (invoice: Record<string, unknown>): number =>
-  Number((invoice.status_transitions as { paid_at?: unknown } | null | undefined)?.paid_at) || Number(invoice.created) || 0;
+function paidSeconds(invoice: Record<string, unknown>): number {
+  const at = (invoice.status_transitions as { paid_at?: unknown } | null | undefined)?.paid_at;
+  if (typeof at === "number" && Number.isSafeInteger(at) && at > 0) return at;
+  return typeof invoice.created === "number" ? invoice.created : 0;
+}
 
 /** How long before a window the invoices paid in it are looked for: Stripe retries a payment for up to two months (https://docs.stripe.com/billing/revenue-recovery/smart-retries). */
 const RENEWAL_RETRY_SECONDS = 62 * 86_400;

@@ -202,8 +202,8 @@ source and currency only).
    readers is taken as it is. Stripe: the checkout-session and payment-intent lists that
    `readPaidSales` reads, with the same page caps, but never `readPaidSales` itself (it adds the
    store's PayPal sales, which would be counted twice, once as Stripe); every paid invoice of the
-   store's memberships and payment plans but `subscription_create`, dated by its invoice (as
-   `readRenewals` dates them, which keeps only `subscription_cycle`; "Renewal dates"); the refunds; and the disputes that took
+   store's memberships and payment plans but `subscription_create`, dated by its invoice
+   (`readRenewals` keeps only `subscription_cycle`, and dates it by its payment; "Renewal dates"); the refunds; and the disputes that took
    money, from their own balance transactions (never `DISPUTE_TAKES`), or, while that shape is not
    confirmed, disputes said not read with the money given back. PayPal: the same keys as
    `readPayPalSales` and `readPayPalRefundsWithCoverage`, read newest first. In both: a page or

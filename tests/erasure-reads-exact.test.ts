@@ -72,6 +72,13 @@ async function seed(): Promise<void> {
   ]);
 }
 
+test("forgetHealthPerson deletes one key, so any count but 0 and 1 throws", async () => {
+  for (const count of [2, -1, 0.5]) {
+    await seed();
+    assert.equal(await outcome((b) => b.length === 1 && b[0][0] === "DEL", () => [count], () => forgetHealthPerson(store, "a@example.com")), "threw");
+  }
+});
+
 for (const [label, pick, run] of steps) {
   for (const [shape, alter] of SHAPES) {
     test(`${label} read as ${shape}: throws, never a count standing for "erased"`, async () => {

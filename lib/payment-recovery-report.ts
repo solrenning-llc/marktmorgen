@@ -16,16 +16,13 @@
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { onAccount } from "@/lib/stripe-account";
-import { ERASING_KEY, erasingField, saleHandles, storeIdCommand, storeRef, type Store } from "@/lib/store";
+import { saleHandles, type Store } from "@/lib/store";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 import { countKey, monthOf, sentKey } from "@/lib/dunning-keys";
 
 const DAY = 86_400;
 const MAX_PAGES = 10;
 const CACHE_SECONDS = 10 * 60;
-const KEEP_REPORT_IF_LIVE = `-- marktmorgen:recovery-report-live:v1
-if redis.call("EXISTS", KEYS[1]) ~= 1 or redis.call("HGET", KEYS[2], ARGV[1]) then return 0 end
-redis.call("SET", KEYS[3], ARGV[2], "EX", ARGV[3])
-return 1`;
 const BILLING_REASONS = new Set([
   "automatic_pending_invoice_item_invoice", "manual", "quote_accept", "subscription",
   "subscription_create", "subscription_cycle", "subscription_threshold", "subscription_update", "upcoming",
@@ -35,6 +32,8 @@ const BILLING_REASONS = new Set([
 const cacheKey = (store: Store) => `nl:dun:report:${store.statsId}:v2`;
 
 export type RecoveryReport = {
+  /** 3: every source row proved its invoice kind and paid status, and none was left out for when it was created (#4732). Older aggregates are read again. */
+  v?: 3;
   /** When Stripe was read, in seconds. */
   at: number;
   currency: string;
@@ -57,6 +56,8 @@ export type RecoveryReport = {
 };
 
 type Invoice = {
+  object?: unknown;
+  status?: unknown;
   id?: unknown;
   currency?: unknown;
   amount_paid?: unknown;
@@ -78,6 +79,8 @@ const unknownReport = () => new Error("Recovered payment figures could not be co
 function invoiceEvidence(raw: unknown, now: number): raw is Invoice {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const invoice = raw as Invoice;
+  if (!Object.hasOwn(invoice, "object") || invoice.object !== "invoice" ||
+      !Object.hasOwn(invoice, "status") || invoice.status !== "paid") return false;
   if (typeof invoice.id !== "string" || !/^in_[A-Za-z0-9]+$/.test(invoice.id) ||
       typeof invoice.currency !== "string" || !/^[a-z]{3}$/.test(invoice.currency) ||
       !natural(invoice.amount_paid) || !natural(invoice.attempt_count) ||
@@ -90,11 +93,22 @@ function invoiceEvidence(raw: unknown, now: number): raw is Invoice {
   return true;
 }
 
+/**
+ * Whether an invoice was certainly paid before the 30 days this report is about. Nothing of it is counted, so nothing
+ * else of it has to be known: years of old invoices are listed too, and one odd row among them hides no figure.
+ */
+function paidBefore(raw: unknown, since: number): boolean {
+  const invoice = raw as Invoice | null | undefined;
+  if (typeof invoice?.id !== "string" || !/^in_[A-Za-z0-9]+$/.test(invoice.id)) return false;
+  const paidAt = invoice.status_transitions?.paid_at;
+  return natural(paidAt) && paidAt > 0 && paidAt < since;
+}
+
 /** A cached report is evidence too; malformed JSON is not a cache miss. */
 function reportEvidence(raw: unknown, store: Store, now: number): raw is RecoveryReport {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const report = raw as RecoveryReport;
-  return natural(report.at) && report.at <= Math.floor(now / 1000) && report.currency === store.currency &&
+  return (report.v === undefined || report.v === 3) && natural(report.at) && report.at <= Math.floor(now / 1000) && report.currency === store.currency &&
     [report.recovered, report.cents, report.afterEmail, report.afterEmailCents, report.elsewhere].every(natural) &&
     report.afterEmail <= report.recovered && report.afterEmailCents <= report.cents && typeof report.complete === "boolean" &&
     !!report.month && natural(report.month.failed) && natural(report.month.cards) && natural(report.month.failed + report.month.cards);
@@ -107,10 +121,13 @@ function countEvidence(raw: unknown): number {
   return Number(raw);
 }
 
+/** Where the report's 30 days begin, in Unix seconds. */
+const windowStart = (now: number) => Math.floor(now / 1000) - 30 * DAY;
+
 /** Pure: the recovered renewals among a store's paid invoices, given which were emailed about. */
 export function recoveredFrom(invoices: Invoice[], handles: Set<string>, currency: string, emailed: Set<string>, now: number) {
   if (!Number.isFinite(now)) throw unknownReport();
-  const since = Math.floor(now / 1000) - 30 * DAY;
+  const since = windowStart(now);
   const out = { recovered: 0, cents: 0, afterEmail: 0, afterEmailCents: 0, elsewhere: 0 };
   const seen = new Set<string>();
   for (const invoice of invoices) {
@@ -152,28 +169,30 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
     if (typeof cached === "string") {
       const report: unknown = JSON.parse(cached);
       if (!reportEvidence(report, store, now)) throw unknownReport();
-      return report;
+      // An older aggregate cannot prove what its source rows were. Refresh it in the same key and normal TTL.
+      if (report.v === 3) return report;
     }
   }
+  const since = windowStart(now);
   const invoices: Invoice[] = [];
   const seen = new Set<string>();
   let after = "";
   let complete = false;
-  // Created up to 60 days ago: a renewal that failed is retried for weeks
-  // before it is paid, and still lands in the last 30 days.
-  const createdSince = Math.floor(now / 1000) - 60 * DAY;
+  // The window is when each was paid (recoveredFrom). Stripe lists invoices by when they were created and has no filter
+  // on when they were paid, so none is left out by its age: one created long before the window can be paid in it (#4732).
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const query = new URLSearchParams({ status: "paid", limit: "100", "created[gte]": String(createdSince) });
+    const query = new URLSearchParams({ status: "paid", limit: "100" });
     if (after) query.set("starting_after", after);
     const listed = await onAccount("GET", account, `/invoices?${query}`);
     if (!listed || listed.object !== "list" || !Array.isArray(listed.data) || listed.data.length > 100 ||
         typeof listed.has_more !== "boolean" || (listed.has_more && listed.data.length === 0)) throw unknownReport();
     const rows = listed.data as Invoice[];
     for (const invoice of rows) {
-      if (!invoiceEvidence(invoice, now) || seen.has(invoice.id as string)) throw unknownReport();
+      const old = paidBefore(invoice, since);
+      if ((!old && !invoiceEvidence(invoice, now)) || seen.has(invoice.id as string)) throw unknownReport();
       seen.add(invoice.id as string);
+      if (!old) invoices.push(invoice);
     }
-    invoices.push(...rows);
     const last = rows[rows.length - 1];
     if (!listed.has_more) {
       complete = true;
@@ -200,26 +219,17 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
     if (!natural(month.failed + month.cards)) throw unknownReport();
   }
   const report: RecoveryReport = {
+    v: 3,
     at: Math.floor(now / 1000),
     currency: store.currency,
     ...recoveredFrom(ours, handles, store.currency, emailed, now),
     month,
     complete,
   };
-  if (isRedisConfigured()) {
-    await redisPipeline([
-      [
-        "EVAL",
-        KEEP_REPORT_IF_LIVE,
-        3,
-        storeIdCommand(store.sid)[1],
-        ERASING_KEY,
-        cacheKey(store),
-        await erasingField(storeRef(store)),
-        JSON.stringify(report),
-        CACHE_SECONDS,
-      ],
-    ]).catch(() => {});
-  }
+  // Kept through the shared fence (lib/live-fence.ts): a store with an id while its id key holds its own ref, one from
+  // before ids while its owner's record is still its own, never while it is being erased. The report's own script
+  // checked only the id key, so a store from before ids never kept it and read Stripe again on every view (board
+  // #5285, row #4887).
+  if (isRedisConfigured()) await setWhileStoreLive(store, cacheKey(store), JSON.stringify(report), CACHE_SECONDS).catch(() => {});
   return report;
 }

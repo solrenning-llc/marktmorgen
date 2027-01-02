@@ -7,7 +7,7 @@ import { done, is, part } from "./check";
 const now = Date.UTC(2026, 10, 5, 1);
 const store = { sid: "c0dec0dec0dec0dec0dec0dec0dec0e1", email: "owner-recovery-evidence@example.com", handle: "recovery-evidence", previousHandles: [], releasedHandles: [], stripeAccountId: "acct_test_recovery_evidence", statsId: "f".repeat(32), currency: "usd" } as unknown as Store;
 const cache = `nl:dun:report:${store.statsId}:v2`;
-const invoice = (id = "in_confirmed", extra: Record<string, unknown> = {}) => ({ id, currency: "usd", amount_paid: 1234, attempt_count: 2, paid_out_of_band: false, billing_reason: "subscription_cycle", status_transitions: { paid_at: now / 1000 - 60 }, parent: { subscription_details: { metadata: { store: store.handle } } }, ...extra });
+const invoice = (id = "in_confirmed", extra: Record<string, unknown> = {}) => ({ id, object: "invoice", status: "paid", currency: "usd", amount_paid: 1234, attempt_count: 2, paid_out_of_band: false, billing_reason: "subscription_cycle", status_transitions: { paid_at: now / 1000 - 60 }, parent: { subscription_details: { metadata: { store: store.handle } } }, ...extra });
 const page = (data: unknown, has_more: unknown = false) => ({ object: "list", data, has_more });
 const original = redis.pipeline;
 let replies: unknown[] = [];
@@ -34,8 +34,12 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     await original([["HSET", ERASING_KEY, await erasingField(storeRef(store)), String(Date.now())]]);
     markErasingDuringInvoiceRead = false;
   }
-  const body = replies[Math.min(reads, replies.length - 1)];
+  let body = replies[Math.min(reads, replies.length - 1)];
   reads += 1;
+  // As Stripe does with a creation date to start from: older rows are left out, and nothing says so.
+  const since = url.searchParams.get("created[gte]");
+  const listed = body as { data?: unknown } | null;
+  if (since !== null && Array.isArray(listed?.data)) body = { ...listed, data: listed.data.filter((row) => !(Number((row as { created?: unknown } | null)?.created) < Number(since))) };
   return new Response(JSON.stringify(body), { status: 200 });
 }) as typeof fetch;
 const reset = (pages: unknown[] = [page([invoice()])]) => { redis.clear(); redis.run(["SET", `nl:store:id:${store.sid}`, store.email]); replies = pages; reads = 0; writes = 0; fault = null; eraseStoreDuringInvoiceRead = false; };
@@ -48,6 +52,39 @@ async function refuses(name: string, fresh = true) {
 }
 async function main() {
   process.env.STRIPE_SECRET_KEY = "sk_test_recovery_evidence_only";
+  part("A renewal paid in the last 30 days can be on an invoice made long before (#4732)");
+  for (const days of [59, 61, 400]) {
+    reset([page([invoice("in_overdue", { created: now / 1000 - days * 86_400 })])]);
+    const report = await recoveryReport(store, true, now);
+    is(`an invoice made ${days} days ago and paid a minute ago is counted`, [report?.recovered, report?.cents, report?.complete], [1, 1234, true]);
+  }
+  reset([page([invoice("in_old", { created: now / 1000 - 61 * 86_400, status_transitions: { paid_at: now / 1000 - 31 * 86_400 } })])]);
+  is("one paid before the window is not", (await recoveryReport(store, true, now))?.recovered, 0);
+  part("An odd row paid before the window hides no figure");
+  {
+    const old = { created: now / 1000 - 500 * 86_400, status_transitions: { paid_at: now / 1000 - 31 * 86_400 } };
+    for (const [name, odd] of [
+      ["no currency", { currency: undefined }], ["no attempt count", { attempt_count: null }],
+      ["a reason not known", { billing_reason: "a_reason_of_years_ago" }], ["no amount", { amount_paid: undefined }],
+    ] as const) {
+      reset([page([invoice(), invoice("in_old", { ...old, ...odd })])]);
+      let asked = 0;
+      const line = redis.pipeline;
+      redis.pipeline = async (commands) => {
+        asked += commands.filter((c) => c[0] === "EXISTS" && String(c[1]) === sentKey(store.stripeAccountId!, "in_old")).length;
+        return line(commands);
+      };
+      const report = await recoveryReport(store, true, now);
+      redis.pipeline = line;
+      is(`${name}: the renewal paid now is still counted, and the old row is asked nothing`, [report?.recovered, report?.cents, report?.complete, asked], [1, 1234, true, 0]);
+      reset([page([invoice(), invoice("in_new", odd)])]);
+      await refuses(`the same row paid inside the window, ${name}`);
+    }
+    reset([page([invoice(), invoice("in_old", old), invoice("in_old", old)])]);
+    await refuses("an old row listed twice");
+    reset([page([invoice(), invoice("not-an-invoice", old)])]);
+    await refuses("an old row with no name of its own");
+  }
   part("An incomplete invoice page is not a complete zero result");
   for (const [name, reply] of [
     ["missing envelope", {}], ["null envelope", null], ["array envelope", []],
@@ -85,6 +122,21 @@ async function main() {
   }
   for (const reply of [[], [undefined], [0], [{}], ["{}"], ["broken JSON"], ["[]"]] as unknown[][]) {
     reset(); fault = { command: "GET", reply }; await refuses("Unknown cached reading " + JSON.stringify(reply), false); is("unknown cached response starts no provider work", reads, 0);
+  }
+  part("A kept report that is not this store's report of now is refused, and one that is, is read");
+  const kept = { v: 3, at: Math.floor(now / 1000), currency: "usd", recovered: 2, cents: 500, afterEmail: 0, afterEmailCents: 0, elsewhere: 0, month: { failed: 0, cards: 0 }, complete: true };
+  for (const [name, odd] of [["in another currency", { currency: "brl" }], ["read later than now", { at: Math.floor(now / 1000) + 1 }], ["read at no time", { at: "1790000000" }], ["of a version not known", { v: 2 }]] as const) {
+    reset([page([])]);
+    await original([["SET", cache, JSON.stringify({ ...kept, ...odd })]]);
+    is(`${name}: refused, with no provider work and nothing written`, [await recoveryReport(store, false, now).then(() => "shown", () => "refused"), reads, writes], ["refused", 0, 0]);
+  }
+  reset([page([])]);
+  await original([["SET", cache, JSON.stringify(kept)]]);
+  is("control: the store's own is shown as kept", [(await recoveryReport(store, false, now))?.cents, reads], [500, 0]);
+  part("An invoice whose payment has no time that reads is not one paid before the window");
+  for (const paid_at of [0, -1, 1.5]) {
+    reset([page([invoice(), invoice("in_untimed", { status_transitions: { paid_at } })])]);
+    await refuses(`paid at ${paid_at}`);
   }
   part("Confirmed zero, amounts, receipts and page cap retain their meaning");
   reset([page([])]);

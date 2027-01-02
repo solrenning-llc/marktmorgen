@@ -28,7 +28,6 @@ import { redisPipeline } from "@/lib/redis";
 import { ERASING_KEY, STORE_ID_PATTERN, erasingField, ownerKey, storeForHandle, storeIdCommand, type Store } from "@/lib/store";
 import { storeForRefExactly } from "@/lib/store-exact";
 import { SHARING_INDEX, owedOn, percentOf, planShareBps, shareBps, toGiveBack } from "@/lib/platform-share";
-import { DISPUTE_ID } from "@/lib/dispute-statuses";
 import { disputeMoneyGone } from "@/lib/retained-revenue";
 
 /**
@@ -238,7 +237,7 @@ export async function owedOnFee(fee: Fee, nowSeconds: number, live = COMMISSION_
       const row = raw as Record<string, unknown>;
       const disputedCharge = typeof row.charge === "string" ? row.charge : str((row.charge as { id?: unknown } | null)?.id);
       const id = str(row.id), status = str(row.status);
-      if (row.object !== "dispute" || !DISPUTE_ID.test(id) || seen.has(id)
+      if (row.object !== "dispute" || !/^du_[A-Za-z0-9]+$/.test(id) || seen.has(id)
         || disputedCharge !== fee.charge
         || str(row.currency).toLowerCase() !== str(charge.currency).toLowerCase()) {
         throw new Error("Dispute evidence does not match the charge");

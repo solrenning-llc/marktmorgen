@@ -7,8 +7,7 @@ import { type Store, saleHandles } from "@/lib/store";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { takeAllowance } from "@/lib/store-allowance";
 import { onAccount } from "@/lib/stripe-account";
-import { DISPUTE_ID } from "@/lib/dispute-statuses";
-import { bindStripeDisputePurchase, type StripePurchaseBinding } from "@/lib/dispute-purchase-binding";
+import { DISPUTE_ID, bindStripeDisputePurchase, type StripePurchaseBinding } from "@/lib/dispute-purchase-binding";
 
 type Row = Record<string, unknown>;
 function row(value: unknown): Row | null {

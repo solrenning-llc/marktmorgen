@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { guardStoreWrite } from "@/lib/store-request";
-import { DISPUTE_ID } from "@/lib/dispute-statuses";
+import { DISPUTE_ID } from "@/lib/dispute-purchase-binding";
 import { readDisputePurchaseReview } from "@/lib/dispute-purchase-review";
 import { readRetainedPreorderReview } from "@/lib/dispute-preorder-review";
 import { withCutoff } from "@/lib/fetch-timeout";

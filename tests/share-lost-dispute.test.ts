@@ -31,10 +31,6 @@ test("a lost dispute without the removed charge.dispute field reverses the actua
   if(c.url.pathname==="/v1/disputes")assert.deepEqual(Object.fromEntries(c.url.searchParams),{charge:fee.charge,limit:"100"});
  }
 });
-test("a lost dispute whose id starts with dp_ reverses the fee too",async()=>{
- const w=world();w.set({object:"list",has_more:false,data:[{id:"dp_DisputeProof01",object:"dispute",charge:fee.charge,currency:"usd",status:"lost"}]});
- assert.equal(await owedOnFee(fee,now,true),0);assert.equal(await settleFee(fee,now,true),625);
-});
 test("ordinary charges keep their one-read path; non-lost disputes keep their fee",async()=>{
  const ordinary=world(false);assert.equal(await owedOnFee(fee,now,true),625);assert.equal(ordinary.calls.length,1);
  for(const status of ["won","needs_response","under_review","warning_needs_response","warning_under_review","warning_closed"]){

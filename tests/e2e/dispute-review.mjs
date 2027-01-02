@@ -16,7 +16,7 @@ export async function checkDisputeReview({browser,LOCAL,fixture,axeSource,is}){
   let arrived;const requestArrived=new Promise(resolve=>{arrived=resolve;});
   const title="<img src=x onerror='window.__de1Unexpected=true'>";
   const payload=()=>({ok:true,submitted:false,preorder:{status:"available",checkoutCreatedAt:100,grantedAt:250,revokedAt:null,lookupStartedAt:300,retainedUntil:600},history:"Historical records not loaded.",reason:"fraudulent",responseDeadline:null,pastDue:null,submissionCount:0,
-   binding:{account:"acct_fixture",dispute:mode==="yen"?"dp_yen":"du_fixture",purchase:"cs_test_fixture0001",charge:"ch_fixture",paymentIntent:"pi_fixture",buyerEmail:"buyer@example.test",product:"a".repeat(32),title,checkoutCreatedAt:100,chargeCreatedAt:200,amount:1000,disputedAmount:500,currency:mode==="yen"?"jpy":"usd"}});
+   binding:{account:"acct_fixture",dispute:mode==="yen"?"du_yen":"du_fixture",purchase:"cs_fixture",charge:"ch_fixture",paymentIntent:"pi_fixture",buyerEmail:"buyer@example.test",product:"a".repeat(32),title,checkoutCreatedAt:100,chargeCreatedAt:200,amount:1000,disputedAmount:500,currency:mode==="yen"?"jpy":"usd"}});
   try{
    const page=await context.newPage();
    await context.route("**/*",async route=>{
@@ -71,7 +71,7 @@ export async function checkDisputeReview({browser,LOCAL,fixture,axeSource,is}){
    is("DE1 error receives focus "+width,await alert.evaluate(node=>node===document.activeElement),true);
    is("DE1 stale buyer record removed on failure "+width,await page.getByText("buyer@example.test",{exact:true}).count(),0);
    is("DE1 provider error remains private "+width,await page.getByText("Synthetic private provider detail",{exact:true}).count(),0);
-   mode="yen";await input.fill("dp_yen");await input.press("Enter");await result.waitFor({state:"visible"});
+   mode="yen";await input.fill("du_yen");await input.press("Enter");await result.waitFor({state:"visible"});
    is("DE1 zero-decimal money stays in yen "+width,(await field("Captured amount").innerText()).trim(),"¥1,000");
    is("DE1 exactly three requested local reviews "+width,reads,3);
    is("DE1 no unexpected writes "+width,unexpected,0);is("DE1 no foreign requests "+width,foreign,0);

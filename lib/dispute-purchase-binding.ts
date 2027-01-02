@@ -4,8 +4,6 @@
  * Server callers must supply the actual account used for all three Stripe reads,
  * and the store's saleHandles; none of those values may come from a buyer payload.
  */
-import { DISPUTE_ID } from "@/lib/dispute-statuses";
-
 type Row = Record<string, unknown>;
 function row(value: unknown): Row | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Row : null;
@@ -14,6 +12,11 @@ function id(value: unknown, prefix: string): string | null {
   const raw = typeof value === "string" ? value : row(value)?.id;
   return typeof raw === "string" && new RegExp("^" + prefix + "_[A-Za-z0-9]{1,128}$").test(raw) ? raw : null;
 }
+/**
+ * A dispute's id as Stripe gives it: du_ in the API reference (docs.stripe.com/api/disputes/object), dp_ in Stripe's own
+ * recorded dispute (stripe/openapi, openapi/fixtures3.json), both read 27 December 2026 (#6097).
+ */
+export const DISPUTE_ID = /^d[pu]_[A-Za-z0-9]{1,200}$/;
 /** A checkout's id as Stripe gives it, cs_live_ or cs_test_ and its own letters (#4713), as the store's other readers take it. */
 export const DISPUTED_CHECKOUT = /^cs_(?:test|live)_[A-Za-z0-9]{10,200}$/;
 /** A charge's id is ch_ for a card and py_ for some other ways to pay; the object is a charge in both (as lib/closing-refunds.ts). */

@@ -20,12 +20,11 @@
  * Nothing closes and nothing is deleted: the store's page, the studio,
  * exports and deletion stay open, as for an unpaid renewal.
  */
-import { DISPUTE_ID } from "@/lib/dispute-statuses";
 
 export type PlanDisputeStatus = "open" | "won" | "lost";
 
 export type PlanDispute = {
-  /** Stripe's dispute id (du_… or dp_…). */
+  /** Stripe's dispute id (du_…). */
   id: string;
   status: PlanDisputeStatus;
   /** When the dispute was opened, in seconds. */
@@ -39,6 +38,7 @@ export const PLAN_DISPUTES_KEPT = 10;
 /** The most read back from a record, far above what withPlanDispute keeps. */
 const PARSE_CAP = 100;
 const YEAR = 366 * 24 * 60 * 60;
+const DISPUTE_ID = /^du_[A-Za-z0-9]{1,200}$/;
 
 /**
  * Stripe's closed dispute statuses where the money went back to the creator,

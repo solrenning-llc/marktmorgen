@@ -24,7 +24,6 @@
  */
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { isAddOn, isBillingConfigured, onPlatformAt } from "@/lib/billing";
-import { DISPUTE_ID } from "@/lib/dispute-statuses";
 import { type PlanDisputeStatus, coveredUntil, disputeStatusOf } from "@/lib/plan-dispute-rules";
 import { recordPlanDispute, storeForHandle, storeForId, storeRef } from "@/lib/store";
 import { type StripePage, readStripePage } from "@/lib/stripe-list";
@@ -46,6 +45,7 @@ export const UNMATCHED_RETRY_DAYS = 7;
  */
 export const SEEN_KEY = "nl:plan-disputes:seen";
 const SEEN_SECONDS = 400 * 24 * 60 * 60;
+const DISPUTE_ID = /^du_[A-Za-z0-9]+$/;
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]+$/;
 
 export type DisputeCounts = { seen: number; recorded: number; unmatched: number; reread: number; failed: number; complete: boolean };

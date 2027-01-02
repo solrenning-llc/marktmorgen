@@ -1210,13 +1210,16 @@ export async function noteSignIn(
   return cookie;
 }
 
-/** Carries the browsers an account knows to its new address, when it moves. */
+/**
+ * Carries the browsers an account knows to its new address, when it moves. A list that could not be read stays where it
+ * is (#4227): this throws, as it does when the new address's list is not confirmed kept, with its end, when asked twice.
+ */
 export async function moveDevices(from: string, to: string): Promise<void> {
   if (!isRedisConfigured()) return;
-  const [members] = await redisPipeline([["SMEMBERS", await devicesKey(from)]]);
-  const list = Array.isArray(members) ? members.filter((m): m is string => typeof m === "string") : [];
-  await redisPipeline([
-    ...(list.length ? [["SADD", await devicesKey(to), ...list], ["EXPIRE", await devicesKey(to), DEVICE_TTL_SECONDS]] : []),
-    ["DEL", await devicesKey(from)],
-  ]);
+  const list = stringList(repliesFor(await redisPipeline([["SMEMBERS", await devicesKey(from)]]), 1)?.[0]);
+  if (!list) throw new UnknownReplyError("the browsers an account knows");
+  const key = await devicesKey(to);
+  const carry = list.length ? [["SADD", key, ...list], ["EXPIRE", key, DEVICE_TTL_SECONDS]] : [];
+  const moved = repliesFor(await redisPipeline([...carry, ["DEL", await devicesKey(from)]]).catch(() => null), carry.length + 1);
+  if (carry.length && moved?.[1] !== 1 && repliesFor(await redisPipeline(carry), 2)?.[1] !== 1) throw new UnknownReplyError("the browsers an account knows, carried");
 }

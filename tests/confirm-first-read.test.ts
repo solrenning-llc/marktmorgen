@@ -42,11 +42,12 @@ async function main(): Promise<void> {
   } as never);
   const offer = (reference: string) => confirmOffer(store, { reference, parent: "cs_test_parent00001", product, email: BUYER, amountCents: 1900, currency: "usd" });
   const real = redis.pipeline.bind(redis);
-  /** One confirmation with the first read of its mark answered with `answer`: what it says, its emails and the mark it leaves. */
-  const reading = async (answer: unknown[], key: string, confirm: () => Promise<string>) => {
+  /** One confirmation with the first read of its mark answered with `answer`, and the claim with `claim`: what it says, its emails and the mark it leaves. */
+  const reading = async (answer: unknown[], key: string, confirm: () => Promise<string>, claim?: unknown[]) => {
     const before = mail.sent.length;
     let asked = 0;
     redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (claim && commands[0][0] === "SET" && commands[0][1] === key && commands[0].includes("NX")) return claim;
       if (commands.length !== 1 || commands[0][0] !== "GET" || commands[0][1] !== key || (asked += 1) > 1) return real(commands);
       return answer;
     }) as typeof redis.pipeline;
@@ -70,6 +71,7 @@ async function main(): Promise<void> {
     const id = next("pi");
     is(`answered ${JSON.stringify(answer)}: sent, as the claim says it was not`, await reading(answer, confirmationKey(id), () => offer(id)), ["sent", 1, "sent", true]);
     is("answered so again: not sent twice", await reading(answer, confirmationKey(id), () => offer(id)), ["already", 0, "sent", true]);
+    is("and the claim answered so too: nothing is sent, and it stays marked as sent", await reading(answer, confirmationKey(id), () => offer(id), answer), ["failed", 0, "sent", true]);
   }
 
   part("The two words kept there are still enough");

@@ -940,6 +940,8 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   if (!letter) return "skip";
   const [claimed] = await redisPipeline([["SET", mark, "sending", "NX", "EX", SENDING_MARK_SECONDS]]);
   if (claimed === null) return "already";
+  // Neither answer read: it may have been sent, so nothing is sent, and the mark is left as it is.
+  if (seen !== null && claimed !== "OK") return "failed";
   let sent = false;
   try {
     sent = await sendEmail({ meter: { by: "order", store }, tags: stopTags(store),

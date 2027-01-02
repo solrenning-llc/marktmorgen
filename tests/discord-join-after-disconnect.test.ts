@@ -13,6 +13,7 @@ import { POST as press } from "@/app/api/store/discord/join/route";
 import { GET as comeBack } from "@/app/api/discord/callback/route";
 import { importedKey } from "@/lib/imported-purchases";
 import { COMMAND, laterPageCost } from "./traffic-cost";
+import { publicVisitLimit, requestLimitFor } from "@/lib/traffic-rules";
 import { DISCORD_JOIN_REQUEST_UNITS, MAX_DISCORD_PRODUCTS } from "@/lib/discord-rules";
 import { emailKey, storeKey } from "@/lib/learn";
 import { addProduct, setPastBuyers } from "@/lib/store";
@@ -229,6 +230,9 @@ async function main(): Promise<void> {
     is("requests taken of the store", taken, [DISCORD_JOIN_REQUEST_UNITS]);
     is("which are priced above those commands", DISCORD_JOIN_REQUEST_UNITS * laterPageCost() > billed * COMMAND, true);
     const [, month] = (await real([["SCAN", "0", "MATCH", "nl:traffic:r:*", "COUNT", 1_000]]))[0] as [string, string[]];
+    // Past what the public pages may use, buyers still have their own room.
+    for (const key of month) redis.run(["SET", key, String(publicVisitLimit(requestLimitFor(store, Date.now() / 1_000)))]);
+    is("a store whose public pages rest still lets a buyer start", new URL((await button()).headers.get("location")!).origin, "https://discord.com");
     for (const key of month) redis.run(["SET", key, "1000000000"]);
     const refused = await button();
     is("with no room for them: not started, and nothing is left counted", [month.length, new URL(refused.headers.get("location")!).searchParams.get("status"), month.map((key) => redis.run(["GET", key]))], [1, "failed", ["1000000000"]]);

@@ -22,7 +22,8 @@ import { type RequestTake, holdPublicRequests, takePublicRequestExact, takePubli
 /**
  * An unknown count throws UnknownReplyError, the short window's (withinLimit) or the store's public requests' (takePublicRequest),
  * never said as a spent window; callers read it with `.catch(unknownLimit)`. `units`: how many public requests it
- * takes; more than one is set aside for what the call starts, and is not left counted when it is refused.
+ * takes; more than one is set aside for what the call starts, is not
+ * left counted when it is refused, and is a no where the store's count is unknown (holdPublicRequests).
  */
 export async function withinStore(scope: string, who: string, limit: number, windowSeconds: number, store: Store, side: "public" | "buyer" = "public", units = 1): Promise<boolean> {
   if (!(await withinLimit(scope, who, limit, windowSeconds))) return false;

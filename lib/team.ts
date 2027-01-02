@@ -347,14 +347,17 @@ export const SECOND_STEP_WORDS: Readonly<Record<SecondStepWay, { title: string; 
   },
 };
 
+/** The rule was sent to be saved, and the answer does not say that it was (#4188): on or off, nobody knows until the team is read again. */
+export class RuleNotConfirmed extends UnknownReplyError {}
+
 /** The owner turns the requirement on or off; written into the team's activity log. */
 export async function setRequireTwoStep(store: Store, on: boolean, by: string): Promise<boolean> {
   if (!store.sid) return false;
   const sid = store.sid;
   await withTeam(sid, async () => {
     const team = await readTeam(sid);
-    // Logged only when Redis says that it was written (#4188): a rule taken for on while it is off lets a teammate in without it.
-    if (!(await saveTeam(sid, { ...team, requireTwoStep: on }))) throw new UnknownReplyError("the team's two-step rule");
+    // Not logged here (#4188): a rule taken for on while it is off lets a teammate in without it. The Team page's route reads it again.
+    if (!(await saveTeam(sid, { ...team, requireTwoStep: on }))) throw new RuleNotConfirmed("the team's two-step rule");
   });
   await logTwoStepRule(sid, on, by);
   return true;

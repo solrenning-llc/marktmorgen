@@ -2,7 +2,7 @@ import { type NextRequest, after } from "next/server";
 import { guardStoreWrite, text } from "@/lib/store-request";
 import { linkOrigin } from "@/lib/request-origin";
 import { noticeCreator } from "@/lib/account-notice";
-import { KeysNotSwept, inviteMember, logTeam, logTwoStepRule, readLogWhole, readTeam, removeMember, revokeInvite, setMemberRole, setRequireTwoStep } from "@/lib/team";
+import { KeysNotSwept, RuleNotConfirmed, inviteMember, logTeam, logTwoStepRule, readLogWhole, readTeam, removeMember, revokeInvite, setMemberRole, setRequireTwoStep } from "@/lib/team";
 import { applyPause, pauseForRule, pausePreview, planPause, tellPaused, undoPause } from "@/lib/api-key-pause";
 import { SESSION_COOKIE } from "@/lib/auth";
 import { hasSecondStep, liveSecondStep } from "@/lib/second-step-gate";
@@ -129,12 +129,13 @@ export async function POST(request: NextRequest) {
         if (on) return fail((await hasSecondStep(email)) ? "owner_step_session" : "owner_no_step");
         if (await hasSecondStep(email)) return fail("owner_step_session");
       }
-      // After a save that was not confirmed, nothing of it logged: is the rule on now? Null when the team does not read.
+      // After a save that was not confirmed: is the rule on now? Null when the team does not read.
       const ruleNow = () => readTeam(store.sid).then((t) => t.requireTwoStep === true, () => null);
       if (!on) {
         try {
           await setRequireTwoStep(store, false, email);
         } catch (error) {
+          if (!(error instanceof RuleNotConfirmed)) throw error;
           const still = await ruleNow();
           if (still === null) return fail("unsure");
           if (still) throw error;
@@ -176,7 +177,7 @@ export async function POST(request: NextRequest) {
           console.error("turning on the team's two-step rule failed; its pause is undone", error);
           return Response.json({ ok: false, error: "unsaved", undone: await undo() }, { status: ANSWERS.unsaved });
         }
-        await logTwoStepRule(store.sid, true, email);
+        if (error instanceof RuleNotConfirmed) await logTwoStepRule(store.sid, true, email);
       }
       return finish(store, email, role, first.length, origin);
     }

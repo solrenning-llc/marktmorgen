@@ -97,8 +97,10 @@ async function main(): Promise<void> {
 
   part("The write made, its answer not known, and the team read again");
   for (const [label, answer] of ODD) {
-    is(`${label}: turned on, and logged once`, await pressed(true, answer, true), ["done", true, 1, "paused"]);
-    is(`${label}: turned off, and logged once`, await pressed(false, answer, true), ["done", false, 1, "paused"]);
+    // No answer at all is a call that failed, and is handled as it was before.
+    const failed = answer === LOST;
+    is(`${label}: turned on${failed ? "" : ", and logged once"}`, await pressed(true, answer, true), ["done", true, failed ? 0 : 1, "paused"]);
+    is(`${label}: turned off${failed ? ", said as not saved" : ", and logged once"}`, await pressed(false, answer, true), [failed ? "server_error" : "done", false, failed ? 0 : 1, "paused"]);
   }
 
   part("Control: an exact answer");

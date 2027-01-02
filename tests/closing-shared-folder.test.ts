@@ -144,6 +144,17 @@ async function main(): Promise<void> {
   const again = await removeStored(OLD, undefined, undefined, true);
   is("its own are gone, and the others' are left", [again.clean, again.others, [...files.keys()].sort(), [...videos]], [true, true, [...back.own, elder].sort(), [video(2)]]);
 
+  part("a record whose last stay does not read, and the most stays that it keeps");
+  const hurt = await shared(true);
+  const [whole] = (await pipe([["GET", await ownerKey(OLD)]])) as string[];
+  await one("SET", await ownerKey(OLD), JSON.stringify({ ...JSON.parse(whole), stays: [{ at: "x" }] }));
+  const all = files.size;
+  is("nothing is told to be the store's, and nothing goes", [await removeStored(OLD, undefined, undefined, true), files.size, videos.has(video(1)), hurt.own.every((path) => files.has(path))], [{ files: 0, clean: true, others: true }, all, true, true]);
+  redis.clear();
+  await claimHandle(OLD, "firstone", "First", "");
+  for (let n = 0; n < 21; n += 1) if (!(await moveAccount(n % 2 ? NEW : OLD, n % 2 ? OLD : NEW)).ok) throw new Error("not moved");
+  is("21 moves: the last 20 stays", (await storeForEmail(NEW))?.stays?.length, 20);
+
   part("a store alone in its folders empties them, and says nothing of others");
   redis.clear();
   files.clear();

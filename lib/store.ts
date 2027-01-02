@@ -1040,15 +1040,12 @@ type Stay = { at: string; from: number; to: number };
 /** The stays a store's record keeps: what it left in an older folder is found there no more, should it come back. */
 const MOST_STAYS = 20;
 
-function staysOf(value: unknown): Stay[] {
-  return (Array.isArray(value) ? (value as Partial<Stay>[]) : [])
-    .filter((stay): stay is Stay => typeof stay?.at === "string" && Number.isSafeInteger(stay.from) && Number.isSafeInteger(stay.to))
-    .map(({ at, from, to }) => ({ at, from, to }));
-}
-
-/** Since when (ms) a store is at its address: its opening, or its last move. From the start of that second, since a file's own date may say no more. */
+/**
+ * Since when (ms) a store is at its address: its opening, or its last move. From the start of that second, since a
+ * file's own date may say no more. NaN when its last stay does not read: then nothing is told to be there since.
+ */
 function heldSince(store: Pick<Store, "createdAt" | "stays">): number {
-  return Math.floor(Math.max(Date.parse(store.createdAt) || 0, store.stays?.at(-1)?.to ?? 0) / 1000) * 1000;
+  return Math.floor(Math.max(Date.parse(store.createdAt) || 0, store.stays?.length ? store.stays.at(-1)!.to : 0) / 1000) * 1000;
 }
 
 /**
@@ -1259,7 +1256,7 @@ function parseStore(raw: unknown): Store | null {
       paypalStoppedAt: Number.isSafeInteger(value.paypalStoppedAt) && (value.paypalStoppedAt as number) > 0 ? (value.paypalStoppedAt as number) : 0,
       paypalPast: parsePayPalSeller(value.paypalPast),
       // Last, where a move writes it: what a broken move left is compared as text (settleDoubledStore).
-      ...(Array.isArray(value.stays) ? { stays: staysOf(value.stays) } : {}),
+      ...(Array.isArray(value.stays) ? { stays: value.stays as Stay[] } : {}),
     };
   } catch {
     return null;

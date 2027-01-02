@@ -804,7 +804,14 @@ async function settleOne(
   record: UpsellRecord,
   pages: number,
 ): Promise<string | null | typeof UNREAD> {
-  if (record.state !== "pending" || !store.stripeAccountId) return null;
+  if (!(record.state === "pending" || (record.state === "paid" && record.pi)) || !store.stripeAccountId) return null;
+  // How it went is written down first, and the offer leaves the job's list only once Redis confirms that (#4658): one
+  // not confirmed is looked at again. What follows a payment comes after that, so a result that is never written does
+  // not ask for it at every look.
+  const settle = async (state: "paid" | "failed", pi = record.pi) => {
+    if (!(await writeUpsell(session, slot, { ...record, ...(pi ? { pi } : {}), state }))) throw new UnknownReplyError("how an offer went");
+    await unwatchPending(store, session, slot);
+  };
   try {
     let pi: Record<string, unknown> | null;
     if (record.pi) {
@@ -813,10 +820,7 @@ async function settleOne(
       pi = await findOfferCharge(store, session, slot, record.customer, pages);
       if (!pi) {
         // Not there after long enough: the request never reached Stripe.
-        if (Date.now() - record.at > LOST_ANSWER_MS) {
-          await writeUpsell(session, slot, { ...record, state: "failed" });
-          await unwatchPending(store, session, slot);
-        }
+        if (Date.now() - record.at > LOST_ANSWER_MS) await settle("failed");
         return null;
       }
     } else {
@@ -832,19 +836,14 @@ async function settleOne(
     const meta = pi.metadata as Record<string, string> | null;
     if (meta?.parent !== session || (meta?.step ?? "") !== slot) return null;
     const id = typeof pi.id === "string" ? pi.id : record.pi;
-    // What follows, then how it went, then off the job's list (#4658): until the result is written, the offer is still
-    // waiting and listed, and the next look does it all again. Each thing that follows is done once for a payment.
-    const settle = async (state: "paid" | "failed") => {
-      if (await writeUpsell(session, slot, { ...record, pi: id, state })) await unwatchPending(store, session, slot);
-    };
     if (pi.status === "succeeded") {
+      await settle("paid", id);
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       if (target) await afterPaid(store, session, slot, target, pi, email);
       else await creditCharge(store, session, slot, pi);
-      await settle("paid");
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
-      await settle("failed");
+      await settle("failed", id);
     } else {
       // Still pending: told as checking while Stripe says processing, as not confirmed while it waits on the buyer.
       const waiting = pi.status === "processing" ? "processing" : pi.status === "requires_action" ? undefined : record.waiting;
@@ -923,7 +922,8 @@ export async function settlePendingOffers(
     counts.checked += 1;
     try {
       const record = await readUpsell(session, slot);
-      if (!record || record.state !== "pending") {
+      // A paid one still here: its record was written with no answer, and what follows the payment was not done (settle).
+      if (!record || (record.state !== "pending" && record.state !== "paid")) {
         await drop();
         continue;
       }
@@ -936,19 +936,20 @@ export async function settlePendingOffers(
       }
       const status = await settleOne(store, session, slot, record, OFFER_PAGES_IN_JOB);
       const after = await readUpsell(session, slot);
-      if (!after || after.state !== "pending") {
+      if (!after || (after.state !== "pending" && !(after.state === "paid" && status === UNREAD))) {
         counts.settled += 1;
         await drop();
       } else {
         // Looked at again later, less often the longer it waits (WATCH_AFTER_MS); past its watch, a payment still
         // clearing at the bank is looked at once a day, so a late success is handed over in full. An answer that
         // could not be read is unknown, not "not processing" (rule 24): it is looked at again the same way, a day
-        // later, still only inside PROCESSING_WATCH_MS, so its looks stay inside OFFER_WATCH_LOOKS_MOST.
+        // later, still only inside PROCESSING_WATCH_MS, so its looks stay inside OFFER_WATCH_LOOKS_MOST. XX: one that
+        // settleOne took off the list is not put back.
         const next = nextLook(after.at, Date.now());
         if (next !== null) {
-          await redisPipeline([["ZADD", PENDING_KEY, next, pendingMember(handle, session, slot)]]);
+          await redisPipeline([["ZADD", PENDING_KEY, "XX", next, pendingMember(handle, session, slot)]]);
         } else if ((status === "processing" || status === UNREAD) && Date.now() - after.at <= PROCESSING_WATCH_MS) {
-          await redisPipeline([["ZADD", PENDING_KEY, Date.now() + PROCESSING_RECHECK_MS, pendingMember(handle, session, slot)]]);
+          await redisPipeline([["ZADD", PENDING_KEY, "XX", Date.now() + PROCESSING_RECHECK_MS, pendingMember(handle, session, slot)]]);
         } else {
           await drop();
         }

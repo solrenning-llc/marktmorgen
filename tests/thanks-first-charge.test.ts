@@ -43,7 +43,7 @@ async function main(): Promise<void> {
     const tree = (await ThanksPage({ params: Promise.resolve({ handle: "@kiln" }), searchParams: Promise.resolve({ session_id: SESSION }) })) as React.ReactElement;
     const stream = await renderToReadableStream(tree, { onError: () => {} });
     await stream.allReady;
-    const html = (await new Response(stream).text()).replace(/<!--.*?-->/g, "");
+    const html = (await new Response(stream).text()).replaceAll("<!-- -->", "");
     if (!html.includes("Supper Club")) throw new Error("the page was not drawn");
     const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
     return ["$200", "$220", "$20", "$25"].filter((price) => new RegExp(`\\${price}(?![0-9])`).test(main));

@@ -38,10 +38,10 @@ async function main(): Promise<void> {
     const stats = (await readStats(store, NOW))!, sales = await readSales(store, NOW);
     return studioStats(store, stats, sales, "ok", [{ id: "p1", name: "A guide", priceCents: 5_000 }] as never);
   };
-  /** The panel as it is after "90 days" is pressed. */
-  const panel = async (data: StatsData) => {
+  /** The panel as it is after the button of a period is pressed. */
+  const panel = async (data: StatsData, period = "90 days") => {
     const shown = await mount(StatsPanel as never, { data, canExport: false, askHeard: false } as never);
-    const button = find(shown.tree(), (n) => n.type === "button" && texts(n).join("").trim() === "90 days")[0];
+    const button = find(shown.tree(), (n) => n.type === "button" && texts(n).join("").trim() === period)[0];
     (button.props as { onClick: () => void }).onClick();
     await shown.settle();
     const words = texts(shown.tree()).join("");
@@ -66,6 +66,8 @@ async function main(): Promise<void> {
   const table = (words: string) => words.slice(words.indexOf("Page views are the times"), words.indexOf("Take your numbers with you"));
   is("the table of products", table(await panel(waiting)).includes(SAID), true);
   is("not without its refunds", [table(await panel(failed)).includes("it has no sales."), table(await panel(failed)).includes(SAID)], [true, false]);
+  const week = table(await panel(waiting, "7 days"));
+  is("nor over 7 days, where the table has no refunds", [week.includes("it has no sales."), week.includes(SAID)], [true, false]);
   const told = (data: StatsData) => (numbersContext(data).discounts_last_90_days as Record<string, unknown>[]).map((row) => row.refunded_sales_including_pending_refunds);
   is("and what the AI is given about discounts", [told(waiting), told(failed)], [[1], [0]]);
   done();

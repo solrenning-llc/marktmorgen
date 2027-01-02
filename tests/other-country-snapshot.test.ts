@@ -79,8 +79,10 @@ test("no rate valid today, a cheaper rate, or another currency is unknown, or th
     [{ ...REVIEWS.fx[0], validThrough: "2026-11-18" }],
     [{ ...REVIEWS.fx[0], checkedOn: "2026-11-20" }],
     [{ ...REVIEWS.fx[0], source: "http://insecure.test" }],
+    [{ ...REVIEWS.fx[0], source: "https:///x" }],
     [{ ...REVIEWS.fx[0], numerator: 0 }],
     [{ ...REVIEWS.fx[0], denominator: 1.5 }],
+    [{ ...REVIEWS.fx[0], denominator: -2 }],
     [{ ...REVIEWS.fx[0], from: "EUR" }],
   ]) {
     assert.deepEqual(otherCountrySnapshotUnder({ ...REVIEWS, fx }, "CA", totals(1), sale(1), NOW), { status: "unknown" });

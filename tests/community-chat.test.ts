@@ -18,7 +18,7 @@ import {
   say,
   unsay,
 } from "@/lib/community-chat";
-import { advance } from "./redis-stub";
+import { advance, store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
 const ID = "cm1";
@@ -35,6 +35,9 @@ async function main() {
   is("links are allowed unless said otherwise", parseChatSetting({ on: true }).links, true);
   is("a cooldown past the limit is clamped", parseChatSetting({ on: true, slow: 9_999 }).slow, MAX_SLOW);
   is("a negative one is none", parseChatSetting({ on: true, slow: -5 }).slow, 0);
+
+  // A member is heard while their record is there (CHAT_SAY_IF_MEMBER); the creator has none.
+  await redis.pipeline([["HSET", `nl:cm:${ID}:m`, ANA, "{}", BIA, "{}"]]);
 
   part("Saying something");
   is("a closed room takes nothing", (await say(ID, parseChatSetting({ on: false }), ANA, false, "hi")).ok, false);

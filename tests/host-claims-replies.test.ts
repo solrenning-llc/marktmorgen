@@ -396,6 +396,51 @@ async function main(): Promise<void> {
   await claimHosts({ hosts: [host], start, end, claim: held, until: now + 40 * 60_000, ref: "callsA:p1", now });
   await releaseClaim([HOST], held);
   is("store B takes the released hour", (await storeB(now)).ok, true);
+
+  part("a booking's own claims at its other times never refuse its new one, nor count for the day");
+  redis.clear();
+  const [mine, moved, other] = [newClaimId(), newClaimId(), newClaimId()];
+  const take = (claim: string, from: number, cap: number, own?: string[]) =>
+    claimHosts({ hosts: [{ ...host, cap }], start: from, end: from + 3_600_000, claim, until: 0, ref: "callsA:p1", own, now });
+  is("control: the booking's first time", (await take(mine, start, 1)).ok, true);
+  is("control: half into it, under another id, is refused", await take(moved, start + 1_800_000, 9), { ok: false, reason: "taken", host: 0 });
+  is("naming a claim that is not in the way changes nothing", await take(moved, start + 1_800_000, 9, [other]), { ok: false, reason: "taken", host: 0 });
+  is("control: later the same day, the day is full", await take(moved, start + 7_200_000, 1), { ok: false, reason: "cap", host: 0 });
+  is("named as its own, neither refuses it", (await take(moved, start + 1_800_000, 1, [other, mine])).ok, true);
+  is("and both times stay taken", (await readClaims([HOST], now)).get(HOST)?.map((c) => c.claim).sort(), [mine, moved].sort());
+  for (const odd of ["", `${mine},${other}`]) {
+    redis.clear();
+    await redis.pipeline([["HSET", claimsKey(HOST), odd, `${start}|${end}|0|callsA:p1`]]);
+    is(`an entry named "${odd ? "two ids" : ""}" is nobody's own: its time stays taken`, [await take(moved, start, 9), await take(moved, start, 9, [mine, other])], [{ ok: false, reason: "taken", host: 0 }, { ok: false, reason: "taken", host: 0 }]);
+  }
+  redis.clear();
+  await take(mine, start, 9);
+  for (const odd of ["", "legacy", `${mine},${other}`]) {
+    const asked: unknown[] = [];
+    const real = redis.pipeline;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      asked.push(...commands);
+      return real.call(redis, commands);
+    }) as typeof redis.pipeline;
+    const answer = await take(moved, start, 9, [mine, odd]).finally(() => { redis.pipeline = real; });
+    is(`its own claims named as "${odd ? odd.replace(mine, "one").replace(other, "two") : ""}", which is no claim's id: refused before anything is asked`, [answer, asked], [{ ok: false, reason: "invalid", host: 0 }, []]);
+  }
+  is("and nothing was taken", (await readClaims([HOST], now)).get(HOST)?.map((c) => c.claim), [mine]);
+  await take(moved, start + 1_800_000, 9, [mine]);
+  is("somebody else's booking is refused all the same", await take(other, start + 1_800_000, 9, [mine]), { ok: false, reason: "taken", host: 0 });
+
+  part("the step itself refuses what is not whole, and writes nothing (scripts/test_host_claims_redis.py asks a real Redis the same)");
+  const whole: (string | number)[] = [now, start, end, newClaimId(), 0, "callsA:p1", "", 0, start, end, 1];
+  const step = async (argv: (string | number)[], keys = [claimsKey(HOST2)]) => (await real([["EVAL", CLAIM_HOST_TIMES, keys.length, ...keys, ...argv]]))[0];
+  const without = (at: number, value: string | number) => whole.map((arg, i) => (i === at ? value : arg));
+  const wrong: [string, unknown][] = [];
+  for (const at of [0, 1, 2, 4]) wrong.push([`no number at ${at}`, await step(without(at, "soon"))]);
+  wrong.push(["an end that is the start", await step(without(2, start))], ["no claim", await step(without(3, ""))]);
+  wrong.push(["the figures of a host left out", await step(whole.slice(0, -1))], ["with no word for the booking's own", await step(whole.filter((_, i) => i !== 6))], ["no host", await step(whole.slice(0, 7), [])]);
+  is("each is refused", wrong.filter(([, reply]) => JSON.stringify(reply) !== "[-3,0]"), []);
+  is("and nothing was written", await real([["EXISTS", claimsKey(HOST2)]]), [0]);
+  is("control: whole, it takes the time", await step(whole), [1, 0]);
+
   is("releasing a claim already gone resolves", await rejects(() => releaseClaim([HOST], newClaimId())), false);
   done();
 }

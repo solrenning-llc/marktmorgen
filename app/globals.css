@@ -880,6 +880,7 @@ html:has([data-studio-nav]) {
 .btn-wrap {
   max-width: 100%;
   white-space: normal;
+  overflow-wrap: anywhere;
   text-align: center;
   line-height: 1.25;
   padding-block: 0.6rem;

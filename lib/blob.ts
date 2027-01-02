@@ -13,7 +13,14 @@
  * download says it could not fetch the file, a removal is logged and left.
  *
  * Signing a URL (presignUrl) is worked out here without asking Blob, so it
- * is passed through as it is.
+ * has no limit.
+ *
+ * A file is read from an address made of its path. The SDK (2.8.0,
+ * constructBlobUrl) puts the path there as it is, so a "#", a "?" or a "%" in
+ * a creator's file name asked for another file, which is not there: here
+ * those are escaped, for `get` and for a signed address (issue #4199). It
+ * also reads the path a signed token names one byte at a time, so a name with
+ * an accent was refused as another path (asciiToken).
  *
  * Every write into a store's folder (stores/<folder>/) is tallied before it
  * is sent (lib/blob-tally.ts), because that folder is listed only once a day
@@ -27,8 +34,16 @@ import { BLOB_PUT_TOKEN_MAX_MS, talliedFolder, tallyBlobWrite } from "@/lib/blob
 
 type Options<F extends (...args: never[]) => unknown, I extends number> = NonNullable<Parameters<F>[I]>;
 
+/**
+ * The characters of a path that would change its meaning inside an address. An address escapes the others itself, but
+ * not a tab, a line break, a space at the end or a "." or ".." part: a path with one leads to another, as before.
+ */
+const IN_ADDRESS = /[%#?\\]/g;
+const isAddress = (path: string) => /^https?:\/\//.test(path);
+const inAddress = (path: string) => (isAddress(path) ? path : path.replace(IN_ADDRESS, encodeURIComponent));
+
 export function get(pathname: string, options: Options<typeof sdk.get, 1>): ReturnType<typeof sdk.get> {
-  return timed(BLOB_TIMEOUT_MS, (abortSignal) => sdk.get(pathname, { ...options, abortSignal }));
+  return timed(BLOB_TIMEOUT_MS, (abortSignal) => sdk.get(inAddress(pathname), { ...options, abortSignal }));
 }
 
 export function head(pathname: string, options: Options<typeof sdk.head, 1> = {}): ReturnType<typeof sdk.head> {
@@ -82,4 +97,24 @@ export async function issueSignedToken(options: Options<typeof sdk.issueSignedTo
   return timed(BLOB_TIMEOUT_MS, (abortSignal) => sdk.issueSignedToken({ ...options, abortSignal }));
 }
 
-export const presignUrl: typeof sdk.presignUrl = (...args) => sdk.presignUrl(...args);
+/** The first part of a signed token, plain JSON. */
+const tokenSays = (token: string) => Buffer.from(token.slice(0, Math.max(token.indexOf("."), 0)), "base64url").toString("utf8");
+/** The same token with every character of that part said as ASCII: the SDK reads it as if each byte were one. */
+const asciiToken = (token: string): string =>
+  Buffer.from(tokenSays(token).replace(/[^\0-\x7f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)).toString("base64url") + token.slice(token.indexOf("."));
+
+export const presignUrl: typeof sdk.presignUrl = async (token, options) => {
+  const { pathname, operation } = options;
+  if ((operation !== "get" && operation !== "head") || isAddress(pathname) || /^[^%#?\\\x80-\uffff]*$/.test(pathname)) return sdk.presignUrl(token, options);
+  // Signed for the path itself, and put at its escaped address with what the SDK added, by name: what followed a "?" in
+  // the path is in the SDK's address too, under any name it likes. The SDK says until when only when that is sooner than
+  // the token's own end. The token sent is the one Blob gave.
+  const made = await sdk.presignUrl({ ...token, delegationToken: asciiToken(token.delegationToken) }, options);
+  const signed = new URL(made.presignedUrl);
+  const sooner = options.validUntil !== undefined && Math.trunc(options.validUntil) < Math.trunc((JSON.parse(tokenSays(token.delegationToken)) as { validUntil: number }).validUntil);
+  const added = [...("useCache" in options && options.useCache === false && options.access === "private" ? ["cache"] : []), ...(sooner ? ["vercel-blob-valid-until"] : []), "vercel-blob-signature"];
+  const url = new URL(`${signed.origin}/${inAddress(pathname)}`);
+  for (const key of added) url.searchParams.set(key, signed.searchParams.get(key) ?? "");
+  url.searchParams.set("vercel-blob-delegation", token.delegationToken);
+  return { ...made, presignedUrl: url.toString() };
+};

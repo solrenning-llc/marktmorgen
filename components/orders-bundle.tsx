@@ -91,7 +91,7 @@ export function OrdersBundle({ reference, item, label, heading }: { reference: s
         <input type="hidden" name="bundle" value={`${reference}:${item}`} />
         <button
           type="submit"
-          className="btn btn-secondary btn-block btn-wrap mt-3 min-h-11 [overflow-wrap:anywhere]"
+          className="btn btn-secondary btn-block btn-wrap mt-3 min-h-11"
           aria-expanded={ready ? open : undefined}
           aria-controls={ready ? panel : undefined}
         >

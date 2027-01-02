@@ -55,7 +55,7 @@ import { windowCount, windowCountOf } from "@/lib/window-count";
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { deriveKey } from "@/lib/secret-box";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
 import { takeOnce } from "@/lib/redis-take-once";
 import { deleteIfHeldOnly } from "@/lib/redis-lock";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
@@ -743,18 +743,36 @@ export async function sendSignInLink(
   // No deployment secret, no code: the email carries the link alone (codeHash).
   const verifier = codeHash(request, code);
 
-  await redisPipeline([
-    ["SET", link, address, "EX", LINK_TTL_SECONDS],
-    ...(verifier
-      ? [
-          ["HSET", record, "k", link, "p", await linkCodeKey(token), "a", await lastCodeKey(address), "t", await codeTriesKey(address), "d", await codeDayKey(address), "h", verifier, "n", 0],
-          ["EXPIRE", record, LINK_TTL_SECONDS],
-          ["SET", await linkCodeKey(token), record, "EX", LINK_TTL_SECONDS],
-          // Only the newest code of an address opens (Claude 4 on 652 [WG12]): an older one is refused by this mark.
-          ["SET", await lastCodeKey(address), record, "EX", LINK_TTL_SECONDS],
-        ]
-      : [["DEL", await lastCodeKey(address)]]),
-  ]);
+  const pointer = await linkCodeKey(token);
+  const newest = await lastCodeKey(address);
+  const written = repliesFor(
+    await redisPipeline([
+      ["SET", link, address, "EX", LINK_TTL_SECONDS],
+      ...(verifier
+        ? [
+            ["HSET", record, "k", link, "p", pointer, "a", newest, "t", await codeTriesKey(address), "d", await codeDayKey(address), "h", verifier, "n", 0],
+            ["EXPIRE", record, LINK_TTL_SECONDS],
+            ["SET", pointer, record, "EX", LINK_TTL_SECONDS],
+            // Only the newest code of an address opens (Claude 4 on 652 [WG12]): an older one is refused by this mark.
+            ["SET", newest, record, "EX", LINK_TTL_SECONDS],
+          ]
+        : [["DEL", newest]]),
+    ]).catch(() => null),
+    verifier ? 5 : 2,
+  );
+  // Each write confirmed in its exact shape before anything is sent (CX-123 rule 24, #4231): a link that was not kept
+  // would open nothing, and a code whose expiry was not kept would stay for good when nobody uses it. Otherwise nothing
+  // is sent, the page says to try again, and this request's link and code are asked to be removed. When that is not
+  // confirmed either, they may stay, the code possibly with no expiry; the log says so. The code before it may be refused from
+  // then on, as it is after any newer request; its link still opens.
+  const kept = written?.[0] === "OK" && (verifier ? written[1] === 7 && written[2] === 1 && written[3] === "OK" && written[4] === "OK" : countWithin(written[1], ["DEL", newest]) !== null);
+  if (!kept) {
+    const forget = ["DEL", link, record, pointer];
+    const removed = repliesFor(await redisPipeline([forget]).catch(() => null), 1);
+    if (countWithin(removed?.[0], forget) === null) console.error("a login link was not sent: keeping it was not confirmed, nor was removing it");
+    else console.error("a login link was not sent: keeping it was not confirmed");
+    return { sent: false, request };
+  }
 
   // The link lands on a page that asks for one tap. It deliberately does not
   // land on something a mail filter could spend by merely opening it.

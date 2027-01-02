@@ -40,6 +40,11 @@ const CASES: Record<string, Case[]> = {
     { what: "as read", setup: [["HSET", "k:h", "a", "old"]], keys: ["k:h"], argv: ["a", "old", "new"] },
     { what: "changed meanwhile", setup: [["HSET", "k:h", "a", "other"]], keys: ["k:h"], argv: ["a", "old", "new"] },
   ],
+  "hash-swap-zrem-if:v1": [
+    { what: "as read, in line", setup: [["HSET", "k:h", "a", "old"], ["ZADD", "k:z", 1, "a", 2, "b"]], keys: ["k:h", "k:z"], argv: ["a", "old", "new", "a"] },
+    { what: "as read, in no line", setup: [["HSET", "k:h", "a", "old"]], keys: ["k:h", "k:z"], argv: ["a", "old", "new", "a"] },
+    { what: "changed meanwhile", setup: [["HSET", "k:h", "a", "other"], ["ZADD", "k:z", 1, "a"]], keys: ["k:h", "k:z"], argv: ["a", "old", "new", "a"] },
+  ],
   "hash-del-if:v1": [
     { what: "as read", setup: [["HSET", "k:h", "a", "old", "b", "2"]], keys: ["k:h"], argv: ["a", "old"] },
     { what: "changed meanwhile", setup: [["HSET", "k:h", "a", "other"]], keys: ["k:h"], argv: ["a", "old"] },
@@ -48,6 +53,11 @@ const CASES: Record<string, Case[]> = {
     { what: "as read, listed", setup: [["HSET", "k:m", "u1", "old"]], keys: ["k:m", "k:dir"], argv: ["u1", "old", "new", "1", 1700000000] },
     { what: "as read, taken off the directory", setup: [["HSET", "k:m", "u1", "old"], ["ZADD", "k:dir", 1, "u1"]], keys: ["k:m", "k:dir"], argv: ["u1", "old", "new", "0", 1700000000] },
     { what: "changed meanwhile", setup: [["HSET", "k:m", "u1", "other"]], keys: ["k:m", "k:dir"], argv: ["u1", "old", "new", "1", 1700000000] },
+  ],
+  "podcast-forget:v1": [
+    { what: "as read", setup: [["SET", "k:by1", "t1"], ["SET", "k:grant1", "g"], ["SET", "k:ok2", "1"]], keys: ["k:by1", "k:by2", "k:ok1", "k:ok2", "k:grant1"], argv: ["t1", ""] },
+    { what: "an index changed meanwhile", setup: [["SET", "k:by1", "t2"], ["SET", "k:grant1", "g"]], keys: ["k:by1", "k:ok1", "k:grant1"], argv: ["t1"] },
+    { what: "an index made meanwhile", setup: [["SET", "k:by1", "t1"]], keys: ["k:by1", "k:ok1"], argv: [""] },
   ],
   "recent-feed-live:v2": [
     { what: "a live store", setup: [["SET", "k:live", "ref1"]], keys: ["k:live", "k:erasing", "k:feed"], argv: ["f1", "[]", 300, "ref1"] },

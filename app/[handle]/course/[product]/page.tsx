@@ -232,7 +232,7 @@ export default async function CoursePage({ params, searchParams }: Params) {
               <p className="mt-1 text-sm">{w.ownBody}</p>
               {course.certificate ? (
                 <p className="mt-2 text-sm">
-                  <Link href={`/@${store.handle}/certificate/sample?product=${product.id}`} className="font-semibold underline underline-offset-4" style={{ color: "var(--st-text)" }}>
+                  <Link href={`/@${store.handle}/certificate/sample?product=${product.id}`} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4" style={{ color: "var(--st-text)" }}>
                     {w.seeSample}
                   </Link>
                 </p>
@@ -391,7 +391,7 @@ export default async function CoursePage({ params, searchParams }: Params) {
               {/* A free lesson leads to buying the course: not offered while the store is switched off after a report (lib/takedown.ts). */}
               {preview && !store.suspended ? (
                 <p className="text-sm">
-                  <Link href={`${base}/${preview.lesson.id}`} className="font-semibold underline underline-offset-2" style={{ color: "var(--st-text)" }}>
+                  <Link href={`${base}/${preview.lesson.id}`} className="inline-flex min-h-11 items-center [overflow-wrap:anywhere] font-semibold underline underline-offset-2" style={{ color: "var(--st-text)" }}>
                     {w.tryFree(preview.lesson.title)}
                   </Link>
                 </p>

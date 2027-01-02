@@ -5,6 +5,7 @@
  * Synthetic Stripe stand-in; no real account.
  */
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { NextRequest } from "next/server";
 import { POST as comeBack } from "@/app/api/store/come-back/route";
@@ -108,5 +109,12 @@ test("the three settings say that the discount was not confirmed, and keep what 
     assert.deepEqual([store.save, store.winback, store.welcomeOffer].filter((offer) => offer.coupon).length, offers.findIndex(([name]) => name === what), what);
     reply = right;
     assert.deepEqual(await save(route, body), [200, "saved"], what);
+  }
+});
+
+test("the three forms have words of their own for it", () => {
+  for (const form of ["save-offer", "winback", "welcome-offer"]) {
+    const source = readFileSync(`components/${form}-editor.tsx`, "utf8");
+    assert.match(source, /\n {2}other_coupon: "Stripe's answer did not confirm the discount that you chose, so your settings were not saved\. Try again in a moment\.",\n/, form);
   }
 });

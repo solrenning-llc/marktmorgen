@@ -1,6 +1,7 @@
 /**
- * A creator's tool gives a product through the API. When the access kept for that person and product did not read, the
- * answer was "already", while the person had no access to it, however many times it was asked (#4206).
+ * A creator's tool gives a product through the API. When the access kept for that person and product did not read and
+ * another of theirs did, the answer was "already", while the person had no access to it, however many times it was
+ * asked (#4206).
  *
  * The real route, with a real key and the in-memory Redis. Synthetic.
  */
@@ -71,7 +72,15 @@ async function main(): Promise<void> {
   is("asked again: given", await give("fay@example.com", guide), [200, "given"]);
 
   part("Everything reads");
+  let asked = 0;
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    asked += commands.filter((c) => c[0] === "HEXISTS" && c[1] === importedKey(store.statsId!, "dee@example.com")).length;
+    return answers(commands);
+  }) as typeof redis.pipeline;
   is("given, then already", [await give("dee@example.com", guide), await give("dee@example.com", guide)], [[200, "given"], [200, "already"]]);
+  is("the other product too", await give("dee@example.com", workbook), [200, "given"]);
+  redis.pipeline = answers;
+  is("and whether the row is there is not asked", asked, 0);
 
   part("Given by another request between the reading and the writing");
   const real = redis.pipeline.bind(redis);

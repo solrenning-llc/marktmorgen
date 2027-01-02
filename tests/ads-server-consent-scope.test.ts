@@ -81,7 +81,7 @@ async function main(): Promise<void> {
   await setStripeAccount(OWNER, "acct_1TestHarbor0003", true);
   await setPixels(OWNER, { ...NO_PIXELS, meta: "123456789012345", tiktok: "C4ABCDEFGH1234567890", google: "G-AB12CD34EF", pinterest: "2612345678901" });
   let store = (await storeForEmail(OWNER))!;
-  for (const p of ["meta", "tiktok", "google", "pinterest"] as const) await ads.setServerToken(store.statsId!, p, TOKENS[p], { account: "549755885175" });
+  for (const p of ["meta", "tiktok", "google", "pinterest"] as const) await ads.setServerToken(store, p, TOKENS[p], { account: "549755885175" });
   await setAdsServer(OWNER, ["meta", "tiktok", "google", "pinterest"]);
   store = (await storeForEmail(OWNER))!;
 
@@ -118,7 +118,7 @@ async function main(): Promise<void> {
   await setSubscription(LIST, { customerId: "cus_harborlist", subscriptionId: "sub_harborlist", active: true, tier: "pro", period: paidPeriod() });
   await setPixels(LIST, { ...NO_PIXELS, meta: "123456789012345", tiktok: "C4ABCDEFGH1234567890", google: "G-AB12CD34EF", pinterest: "2612345678901" });
   const lister = (await storeForEmail(LIST))!;
-  for (const p of ["meta", "tiktok", "google", "pinterest"] as const) await ads.setServerToken(lister.statsId!, p, TOKENS[p], { account: "549755885175" });
+  for (const p of ["meta", "tiktok", "google", "pinterest"] as const) await ads.setServerToken(lister, p, TOKENS[p], { account: "549755885175" });
   await setAdsServer(LIST, ["meta", "tiktok", "google", "pinterest"]);
   const made = await addProduct(LIST, "The Bread Book", "", "39", null);
   if (!made.ok) throw new Error("no product");

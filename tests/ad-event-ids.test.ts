@@ -275,7 +275,7 @@ async function main(): Promise<void> {
   await setStripeAccount(OWNER, "acct_1TestHarbor0001", true);
   await setPixels(OWNER, { ...NO_PIXELS, meta: "123456789012345", tiktok: "C4ABCDEFGH1234567890", google: "G-AB12CD34EF", pinterest: "2612345678901" });
   let store = (await storeForEmail(OWNER))!;
-  for (const p of ["meta", "tiktok", "google", "pinterest"] as const) await ads.setServerToken(store.statsId!, p, TOKENS[p], { account: "549755885175" });
+  for (const p of ["meta", "tiktok", "google", "pinterest"] as const) await ads.setServerToken(store, p, TOKENS[p], { account: "549755885175" });
   await setAdsServer(OWNER, ["meta", "tiktok", "google", "pinterest"]);
   store = (await storeForEmail(OWNER))!;
   const cookies = { [adsCookieName("harbor")]: nextAdsCookie(undefined, "", SEC - 3600), _fbp: "fb.1.1.1", _ga: "GA1.1.111.222" };

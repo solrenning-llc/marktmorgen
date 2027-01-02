@@ -65,6 +65,8 @@ import { toMajor } from "@/lib/money";
 import { bumpsFromMeta, bundleFromMeta } from "@/lib/bundle-rules";
 import { ADS_SERVER_PLATFORMS, type AdsServerPlatform, LEAD_ID, adsCookieName, readAdsCookie } from "@/lib/ad-consent";
 import { noteForErasure } from "@/lib/erasure-index";
+import { keepIfStoreLive } from "@/lib/live-fence";
+import { storeLiveFence } from "@/lib/store-live-cache";
 import { KEEP_UNLESS_ERASED, suppressedAmongCommand, suppressedCommand, suppressedKey, suppressionPrint, wholeErasedReply } from "@/lib/suppression";
 
 export const META_GRAPH_VERSION = "v25.0";
@@ -217,6 +219,24 @@ export async function serverSetup(statsId: string | null): Promise<ServerSetup> 
   };
 }
 
+/** What the fence of a change to a store's setup is built from (lib/store-live-cache.ts). */
+type SetupStore = Pick<Store, "email" | "sid" | "extra" | "statsId">;
+
+/**
+ * Keeps the setup only while the store is live, in one step with the write: a store erased while the studio's change
+ * was on its way gets no token of its back (#5195). Any answer but "kept" throws, so nothing is said to be saved.
+ */
+async function keepSetup(store: SetupStore, statsId: string, stored: Stored): Promise<void> {
+  const kept = await keepIfStoreLive(await storeLiveFence(store), configKey(statsId), JSON.stringify(stored));
+  if (kept !== "kept") throw new UnknownReplyError("the server conversions' setup, kept while its store is live");
+}
+
+/** The store's statsId; one with none has no setup to change. */
+function setupId(store: SetupStore): string {
+  if (!store.statsId) throw new UnknownReplyError("the server conversions' setup, of a store with no stats id");
+  return store.statsId;
+}
+
 /** The platforms with a token kept, for the store's own record (lib/store.ts adsServer). */
 export function platformsOn(setup: ServerSetup): ServerPlatform[] {
   return SERVER_PLATFORMS.filter((p) => setup.on[p]);
@@ -227,20 +247,22 @@ export function platformsOn(setup: ServerSetup): ServerPlatform[] {
  * that does not look like one is refused, so a pasted pixel id or a sentence
  * is said to be wrong at once rather than failing at the first sale.
  * Pinterest also needs the ad account its events go to. A setup that cannot
- * be read exactly throws before anything is written (the others' tokens stay).
+ * be read exactly throws before anything is written (the others' tokens stay),
+ * and so does one whose store is erased or being erased (keepSetup).
  */
 export async function setServerToken(
-  statsId: string,
+  store: SetupStore,
   platform: ServerPlatform,
   token: unknown,
   extra: { account?: unknown } = {},
 ): Promise<"saved" | "removed" | "invalid" | "account"> {
   const text = typeof token === "string" ? token.trim() : "";
+  const statsId = setupId(store);
   const stored = await readStored(statsId);
   if (!text) {
     delete stored[platform];
     if (platform === "pinterest") delete stored.pinterestAccount;
-    await redisPipeline([["SET", configKey(statsId), JSON.stringify(stored)]]);
+    await keepSetup(store, statsId, stored);
     return "removed";
   }
   if (!TOKEN.test(text)) return "invalid";
@@ -250,18 +272,19 @@ export async function setServerToken(
     stored.pinterestAccount = account;
   }
   stored[platform] = seal(text, context(statsId, platform));
-  await redisPipeline([["SET", configKey(statsId), JSON.stringify(stored)]]);
+  await keepSetup(store, statsId, stored);
   return "saved";
 }
 
-/** Meta's test event code, while the creator checks the events arrive (Events Manager, Test events); empty to stop. Throws, writing nothing, on a setup that cannot be read. */
-export async function setTestCode(statsId: string, code: unknown): Promise<boolean> {
+/** Meta's test event code, while the creator checks the events arrive (Events Manager, Test events); empty to stop. Throws, writing nothing, on a setup that cannot be read or a store erased or being erased (keepSetup). */
+export async function setTestCode(store: SetupStore, code: unknown): Promise<boolean> {
   const text = typeof code === "string" ? code.trim().toUpperCase() : "";
   if (text && !TEST_CODE.test(text)) return false;
+  const statsId = setupId(store);
   const stored = await readStored(statsId);
   if (text) stored.testCode = text;
   else delete stored.testCode;
-  await redisPipeline([["SET", configKey(statsId), JSON.stringify(stored)]]);
+  await keepSetup(store, statsId, stored);
   return true;
 }
 

@@ -127,7 +127,7 @@ export function wasSuppressed(reply: unknown): boolean {
   throw new UnknownReplyError("the check of a deleted address");
 }
 
-/** Whether this address was deleted from this store. Throws UnknownReplyError when Redis's answer is not exactly one 0 or 1. */
+/** Whether this address was deleted from this store. Throws UnknownReplyError when Redis's answer is not exactly one 0 or 1. Only the tests ask it alone. */
 export async function isSuppressed(listId: string | null | undefined, email: string): Promise<boolean> {
   if (!listId || !isRedisConfigured()) return false;
   const replies = repliesFor(await redisPipeline([suppressedCommand(listId, email)]), 1);

@@ -5,8 +5,8 @@
  * came back, and on an assignment nobody reviews the lesson was marked done for their email. A count compared between
  * the read and the write still missed a hand-in admitted before the erasure but read after it, or written between the
  * erasure's start and its read. Now the write is fenced by the student's erasure print, in the same Redis step: the
- * erasure puts the print first (lib/person-erasure.ts), so a write that lands after it is refused whenever the hand-in
- * read, and one that lands before it is deleted by forgetTasksPerson, which runs after the print. Synthetic,
+ * erasure puts the print first (lib/person-erasure.ts), so a write that lands in the 15 minutes after it is
+ * refused whenever the hand-in read, and one that lands before it is deleted by forgetTasksPerson, which runs after the print. Synthetic,
  * in-memory Redis only.
  */
 import assert from "node:assert/strict";

@@ -156,7 +156,8 @@ export async function readPlanRefund(store: Store, nowSeconds = Math.floor(Date.
       return { refund: { kind: "unknown", reason: "unreadable" } };
     }
     // An invoice sent twice in the list is one payment: judged twice, the refund would be double what was paid (#4257).
-    const paid = paidRows.filter((r, i) => idOf(r.charge) !== "" && paidRows.findIndex((other) => idOf(other.id) === idOf(r.id)) === i);
+    const charged = paidRows.filter((r) => idOf(r.charge) !== "");
+    const paid = charged.filter((r, i) => charged.findIndex((other) => idOf(other.id) === idOf(r.id)) === i);
     if (!paid.length) return { refund: { kind: "none", reason: "no_plan_payment" } };
 
     /** Reads an invoice's charge and judges it by the rules. */

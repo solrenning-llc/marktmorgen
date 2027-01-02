@@ -50,6 +50,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, repliesFor } from "@/lib/redis-reply";
 import { StripeError, onAccount } from "@/lib/stripe-account";
+import { erasedSince } from "@/lib/suppression";
 import {
   type FunnelStep,
   type StepAnswer,
@@ -697,7 +698,7 @@ export async function takeUpsell(input: {
  * (lib/sale-events.ts). None can undo the payment, so none failing is passed
  * on. Answers what counting it answered (lib/orders.ts, countOrder).
  */
-async function afterPaid(store: Store, session: string, slot: string, target: Listing, pi: Record<string, unknown>, email: string, since?: number): Promise<boolean | "unknown"> {
+async function afterPaid(store: Store, session: string, slot: string, target: Listing, pi: Record<string, unknown>, email: string, deleted = false): Promise<boolean | "unknown"> {
   await creditCharge(store, session, slot, pi);
   const reference = typeof pi.id === "string" ? pi.id : "";
   // What Stripe charged, read exactly (CX-123 rule 24; audit R48): a whole number of cents, never below zero, in a
@@ -710,7 +711,7 @@ async function afterPaid(store: Store, session: string, slot: string, target: Li
   const listed = bundleFromMeta(pi.metadata as Record<string, string> | null, "bundle");
   const items = listed.length ? (await contentsOf(store, listed).catch(() => null))?.items : undefined;
   const metadata = (pi.metadata as Record<string, string> | null) ?? null;
-  const sent = await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata, since }).catch((error) => {
+  const sent = await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata, deleted }).catch((error) => {
     console.error("sending an offer's confirmation failed", error);
     return "failed" as const;
   });
@@ -807,10 +808,13 @@ async function settleOne(
   if (!(record.state === "pending" || (record.state === "paid" && record.pi)) || !store.stripeAccountId) return null;
   // How it went is written down first, and the offer leaves the job's list only once Redis confirms that (#4658): one
   // not confirmed is looked at again. What follows a payment comes after that, so a result that is never written does
-  // not ask for it at every look.
-  const settle = async (state: "paid" | "failed", pi = record.pi) => {
+  // not ask for it at every look. Whether the buyer was deleted from the store since (#4762) is read in between: one
+  // that does not read is paid, and stays on the list for the next look to finish.
+  const settle = async (state: "paid" | "failed", pi = record.pi, email = ""): Promise<boolean> => {
     if (!(await writeUpsell(session, slot, { ...record, ...(pi ? { pi } : {}), state }))) throw new UnknownReplyError("how an offer went");
+    const deleted = Boolean(email && store.listId) && (await erasedSince(store.listId as string, email, Math.floor(record.at / 1000)));
     await unwatchPending(store, session, slot);
+    return deleted;
   };
   try {
     let pi: Record<string, unknown> | null;
@@ -837,10 +841,10 @@ async function settleOne(
     if (meta?.parent !== session || (meta?.step ?? "") !== slot) return null;
     const id = typeof pi.id === "string" ? pi.id : record.pi;
     if (pi.status === "succeeded") {
-      await settle("paid", id);
-      const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
-      if (target) await afterPaid(store, session, slot, target, pi, email, Math.floor(record.at / 1000));
+      const deleted = await settle("paid", id, email);
+      const target = await readListing(store, record.product);
+      if (target) await afterPaid(store, session, slot, target, pi, email, deleted);
       else await creditCharge(store, session, slot, pi);
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
       await settle("failed", id);
@@ -922,7 +926,7 @@ export async function settlePendingOffers(
     counts.checked += 1;
     try {
       const record = await readUpsell(session, slot);
-      // A paid one still here: its record was written with no answer, and what follows the payment was not done (settle).
+      // A paid one still here: what follows the payment was not done (settle).
       if (!record || (record.state !== "pending" && record.state !== "paid")) {
         await drop();
         continue;

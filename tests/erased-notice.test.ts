@@ -74,7 +74,9 @@ async function main(): Promise<void> {
   world.ok = true;
   delete process.env.STRIPE_SECRET_KEY;
   delete process.env.NIMBUS_DATA_KEY;
-  is("the deletion still answers, and its page says nothing", await says((await erase())!), [false, false]);
+  const bare = await erase();
+  is("the deletion still answers", bare, `/studio/people?store=${world.store.sid}&erased=`);
+  is("and its page says nothing", await says(bare!), [false, false]);
   done();
 }
 main().catch((error) => {

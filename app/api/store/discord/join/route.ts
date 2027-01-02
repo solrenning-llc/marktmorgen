@@ -6,6 +6,7 @@ import { fromAnotherSite, limited, clientAddress, unknownLimit, limitUnknownResp
 import { readOrder } from "@/lib/store-checkout";
 import { ordersGrantExactly } from "@/lib/buyer-orders";
 import { authorizeUrl, isDiscordConfigured, redirectUri } from "@/lib/discord";
+import { DISCORD_JOIN_REQUEST_UNITS } from "@/lib/discord-rules";
 import { readServerOrThrow, startTrip } from "@/lib/discord-store";
 import { storeKey } from "@/lib/learn";
 
@@ -43,7 +44,7 @@ export async function POST(request: NextRequest) {
     return page("failed");
   }
   if (!server) return page("off");
-  const room = await withinStore("discord-join", clientAddress(request), 20, 600, store, "buyer").catch(unknownLimit);
+  const room = await withinStore("discord-join", clientAddress(request), 20, 600, store, "buyer", DISCORD_JOIN_REQUEST_UNITS).catch(unknownLimit);
   if (room === "unknown") return limitUnknownResponse();
   if (!room) return page("failed");
 

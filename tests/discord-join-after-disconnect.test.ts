@@ -7,8 +7,15 @@
 import { normaliseEmail } from "@/lib/auth";
 import { checkMember, joinServer } from "@/lib/discord-access";
 import { forgetServer } from "@/lib/discord-store";
+import { createHash } from "node:crypto";
+import { NextRequest } from "next/server";
+import { POST as press } from "@/app/api/store/discord/join/route";
+import { GET as comeBack } from "@/app/api/discord/callback/route";
+import { COMMAND, laterPageCost } from "./traffic-cost";
+import { DISCORD_JOIN_REQUEST_UNITS, MAX_DISCORD_PRODUCTS } from "@/lib/discord-rules";
 import { emailKey, storeKey } from "@/lib/learn";
-import { makeWorld } from "./erasure-world";
+import { addProduct } from "@/lib/store";
+import { OWNER, makeWorld } from "./erasure-world";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 
@@ -19,6 +26,8 @@ let refuses: (() => Promise<unknown>) | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input));
   if (!url.hostname.includes("discord")) return Response.json({ object: "list", data: [], has_more: false });
+  if (url.pathname.endsWith("/oauth2/token")) return Response.json({ access_token: "synthetic-access" });
+  if (url.pathname.endsWith("/users/@me")) return Response.json({ id: USER, username: "buyer" });
   if (init?.method === "PUT" && /\/members\/\d+$/.test(url.pathname)) {
     const run = meanwhile;
     meanwhile = null;
@@ -105,23 +114,37 @@ async function main(): Promise<void> {
   part("Only the server's name or option changed meanwhile: they are in, and kept");
   connect(SERVER);
   const option = (kick: boolean) => void redis.run(["SET", `nl:dc:srv:${room}`, JSON.stringify({ id: SERVER, name: "Server", at: 1, kick })]);
+  /** What Redis bills for `work`, the commands inside its scripts too. */
+  const billing = async (work: () => Promise<unknown>) => {
+    let billed = 0;
+    redis.pipeline = (async (commands: Command[]) => {
+      const inside = redis.scriptCalls;
+      const out = await real(commands);
+      billed += commands.length + redis.scriptCalls - inside;
+      return out;
+    }) as typeof redis.pipeline;
+    await work();
+    redis.pipeline = real;
+    return billed;
+  };
+  const plain = await billing(join);
   meanwhile = async () => option(true);
-  is("once", [(await join()).ok, left()], [true, kept]);
+  const changed = await billing(join);
+  is("once", left(), kept);
+  is("three commands more than before the server was looked at, where it is one when nothing changed (tests/plan-cost-registry.ts DISCORD_DUE_PER_RUN)", changed - (plain - 1), 3);
   await forgetServer(room, store.sid);
   connect(SERVER);
   /** Changes it again each time that the join has just read it, so no write ever finds it as read. */
-  const busy = (on: () => void) => {
-    redis.pipeline = (async (commands: Command[]) => {
-      const out = await real(commands);
-      if (commands[0][0] === "GET" && commands[0][1] === `nl:dc:srv:${room}`) on();
-      return out;
-    }) as typeof redis.pipeline;
-  };
   let looks = 0;
-  busy(() => option((looks += 1) % 2 === 1));
-  const never = await join().then(() => "answered", (error: Error) => error.name);
+  redis.pipeline = (async (commands: Command[]) => {
+    const out = await real(commands);
+    if (commands[0][0] === "GET" && commands[0][1] === `nl:dc:srv:${room}`) option((looks += 1) % 2 === 1);
+    return out;
+  }) as typeof redis.pipeline;
+  const busy = await join();
   redis.pipeline = real;
-  is("at each look: it stops, and says that it is not known", [never, looks, left()], ["UnknownReplyError", 4, clean]);
+  is("at each look: they have the role, and are kept to take it back from", [busy.ok, looks, left()], [true, 2, kept]);
+  await forgetServer(room, store.sid);
 
   part("An earlier account whose role Discord would not take back, and a disconnect meanwhile: its row is not written back");
   const EARLIER = "123456789012345679";
@@ -167,6 +190,38 @@ async function main(): Promise<void> {
     const said = await join().then(() => "answered", () => "failed");
     redis.pipeline = real;
     is("nothing is left", [said, left()], ["failed", clean]);
+  }
+
+  part("What a join is billed at the most, from the button to the return, against the public requests set aside for it");
+  {
+    const token = "a".repeat(64);
+    connect(SERVER);
+    for (let i = 1; i < MAX_DISCORD_PRODUCTS; i += 1) {
+      const more = await addProduct(OWNER, `Room ${i}`, "", "20", null);
+      if (!more.ok) throw new Error("no product");
+      redis.run(["HSET", `nl:dc:prod:${room}`, more.product.id, JSON.stringify([ROLE])]);
+    }
+    redis.run(["SET", `nl:orders:link:${createHash("sha256").update(`nimbus-orders:${token}`).digest("hex").slice(0, 40)}`, JSON.stringify({ a: store.stripeAccountId, e: EMAIL })]);
+    redis.run(["HSET", `nl:dc:mem:${room}`, EARLIER, JSON.stringify({ e: EMAIL, n: "earlier", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
+    redis.run(["SET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`, EARLIER]);
+    let billed = 0, taken: unknown[] = [];
+    redis.pipeline = (async (commands: Command[]) => {
+      const inside = redis.scriptCalls;
+      const out = await real(commands);
+      billed += commands.length + redis.scriptCalls - inside;
+      taken.push(...commands.filter((c) => c[0] === "INCRBY" && String(c[1]).startsWith("nl:traffic:r:")).map((c) => c[2]));
+      return out;
+    }) as typeof redis.pipeline;
+    const headers = { host: "marktmorgen.com", origin: "https://marktmorgen.com", "content-type": "application/x-www-form-urlencoded" };
+    const start = await press(new NextRequest("https://marktmorgen.com/api/store/discord/join", { method: "POST", headers, body: new URLSearchParams({ handle: store.handle, token }) }));
+    const state = new URL(start.headers.get("location")!).searchParams.get("state") ?? "";
+    meanwhile = async () => option(true);
+    const end = await comeBack(new NextRequest(`https://marktmorgen.com/api/discord/callback?state=${state}&code=synthetic`, { headers }));
+    redis.pipeline = real;
+    is("they are in, and kept", [new URL(end.headers.get("location")!).searchParams.get("status"), left()], ["joined", kept]);
+    is("commands", billed, 87);
+    is("requests taken of the store", taken, [DISCORD_JOIN_REQUEST_UNITS]);
+    is("which are priced above those commands", DISCORD_JOIN_REQUEST_UNITS * laterPageCost() > billed * COMMAND, true);
   }
 
   done();

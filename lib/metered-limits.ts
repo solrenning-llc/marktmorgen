@@ -21,11 +21,11 @@ import { type RequestTake, takePublicRequestExact, takePublicRequestWhy } from "
 
 /**
  * An unknown count throws UnknownReplyError, the short window's (withinLimit) or the store's public requests' (takePublicRequest),
- * never said as a spent window; callers read it with `.catch(unknownLimit)`.
+ * never said as a spent window; callers read it with `.catch(unknownLimit)`. `units`: how many public requests it takes.
  */
-export async function withinStore(scope: string, who: string, limit: number, windowSeconds: number, store: Store, side: "public" | "buyer" = "public"): Promise<boolean> {
+export async function withinStore(scope: string, who: string, limit: number, windowSeconds: number, store: Store, side: "public" | "buyer" = "public", units = 1): Promise<boolean> {
   if (!(await withinLimit(scope, who, limit, windowSeconds))) return false;
-  return takePublicRequestExact(store, side);
+  return takePublicRequestExact(store, side, Date.now(), units);
 }
 
 /**

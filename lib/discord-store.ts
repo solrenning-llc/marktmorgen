@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { orderWriteIfHeld } from "@/lib/order-data";
+import { orderWrite, orderWriteIfHeld } from "@/lib/order-data";
 import { emailKey, storeKey } from "@/lib/learn";
 import { normaliseEmail } from "@/lib/auth";
 import type { Store } from "@/lib/store";
@@ -336,9 +336,9 @@ export async function accountOf(room: string, email: string): Promise<string | n
 /**
  * Keeps a person, and when they are checked next, only while the store is still connected to `server`, in one step
  * (#4669): a join, or a check, waited on Discord since it read it. When it is not, nothing is written: the disconnect
- * forgot everybody it found, and nobody would find this one. A server whose name or option alone changed meanwhile is
- * read again, at most twice before it throws. A person given roles is kept for good: counted in the store's room at
- * what it adds (lib/order-data.ts).
+ * forgot everybody it found, and nobody would find this one. When only the server's name or option changed meanwhile,
+ * they are written as they were before this check was here, since Discord has given them the roles already. A person
+ * given roles is kept for good: counted in the store's room at what it adds (lib/order-data.ts).
  */
 export async function keepMember(server: DiscordServer, room: string, sid: string, userId: string, member: Member, now = Date.now()): Promise<void> {
   const writes = [
@@ -346,18 +346,14 @@ export async function keepMember(server: DiscordServer, room: string, sid: strin
     ["SET", addressKey(room, member.e), userId],
     ["ZADD", DUE_KEY, Math.floor(now / 1000) + CHECK_HOURS * 3_600, `${sid}|${userId}`],
   ];
-  let held = JSON.stringify(server);
-  for (let tries = 0; tries < 3; tries += 1) {
-    if (await orderWriteIfHeld({ sid }, writes, serverKey(room), held)) return;
-    const raw = oneReply(await redisPipeline([["GET", serverKey(room)]]), "the connected Discord server");
-    if (raw === null) return;
-    const current = parseServer(parse(raw));
-    if (!current) throw new UnknownReplyError("the connected Discord server");
-    // Connected again, to this server or to another: this was for the earlier connection.
-    if (current.id !== server.id || current.at !== server.at) return;
-    held = raw as string;
-  }
-  throw new UnknownReplyError("the connected Discord server, changed at each look");
+  if (await orderWriteIfHeld({ sid }, writes, serverKey(room), JSON.stringify(server))) return;
+  const raw = oneReply(await redisPipeline([["GET", serverKey(room)]]), "the connected Discord server");
+  if (raw === null) return;
+  const current = parseServer(parse(raw));
+  if (!current) throw new UnknownReplyError("the connected Discord server");
+  // Connected again, to this server or to another: this was for the earlier connection.
+  if (current.id !== server.id || current.at !== server.at) return;
+  await orderWrite({ sid }, writes);
 }
 
 /** Forgets a person: their access ended and their roles were taken back, or they left. */

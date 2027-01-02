@@ -189,7 +189,7 @@ async function main(): Promise<void> {
         const from = emails.length;
         ahead = 5 * 60_000;
         await unwritten(state, how, job);
-        is(`${ends}, the write ${how}: still waiting, on the list`, [...(await standing(session)), emails.length - from], ["pending", true, state === "paid" && how === "refused" ? 1 : 0]);
+        is(`${ends}, the write ${how}: still waiting, on the list`, [...(await standing(session)), emails.length - from], ["pending", true, 0]);
         ahead = 3 * 60 * 60_000;
         await job();
         is("the next look writes it down and hands over what was paid, once", [...(await standing(session)), emails.length - from], [state, false, state === "paid" ? 1 : 0]);
@@ -209,16 +209,16 @@ async function main(): Promise<void> {
       is("and let go once it is written", await standing(lost), ["failed", false]);
     }
     // Answered at once, as the buyer presses.
-    for (const [charge, state, kind] of [["succeeded", "paid", "done"], ["requires_payment_method", "failed", "failed"], ["declined", "failed", "failed"]] as const) {
+    for (const [charge, state, kind] of [["succeeded", "paid", "checking"], ["requires_payment_method", "failed", "failed"], ["declined", "failed", "failed"]] as const) {
       const session = `cs_test_settlelate0000${(n += 1)}`;
       ahead = 0;
       nextCharge = charge;
       sessions[session] = paidCheckout(session, front, browser.fingerprint);
       const from = emails.length;
-      is(`${charge} as the buyer presses, not written: told the same, and still on the list`, [(await unwritten(state, "refused", () => take(session, "kit001", "yes"))).kind, ...(await standing(session))], [kind, "pending", true]);
+      is(`${charge} as the buyer presses, not written: still on the list, and nothing handed over`, [(await unwritten(state, "refused", () => take(session, "kit001", "yes"))).kind, ...(await standing(session)), emails.length - from], [kind, "pending", true, 0]);
       ahead = 60 * 60_000;
       await job();
-      is("the next look writes it down, and no second email goes", [...(await standing(session)), emails.length - from], [state, false, state === "paid" ? 1 : 0]);
+      is("the next look writes it down, and hands over what was paid, once", [...(await standing(session)), emails.length - from], [state, false, state === "paid" ? 1 : 0]);
     }
     // The buyer's own thanks page finds it first, and nothing there puts an offer back on the list.
     for (const how of ["refused", "thrown"] as const) {
@@ -246,13 +246,25 @@ async function main(): Promise<void> {
     made[made.length - 1].status = "succeeded";
     const from = emails.length;
     ahead = 5 * 60_000;
-    redis.pipeline = async (list: (string | number)[][]) => {
-      const reply = await plain(list);
-      return list[0]?.[0] === "SET" && String(list[0][2]).startsWith('{"state":"paid"') ? [null] : reply;
+    const unclear = async <T>(body: () => Promise<T>): Promise<T> => {
+      redis.pipeline = async (list: (string | number)[][]) => {
+        const reply = await plain(list);
+        return list[0]?.[0] === "SET" && String(list[0][2]).startsWith('{"state":"paid"') ? [null] : reply;
+      };
+      try {
+        return await body();
+      } finally {
+        redis.pipeline = plain;
+      }
     };
-    await job();
-    redis.pipeline = plain;
+    await unclear(job);
     is("written, and not said so: off the list, and the confirmation goes, once", [...(await standing(landed)), emails.length - from], ["paid", false, 1]);
+    const pressed = `cs_test_settlelate0000${(n += 1)}`;
+    ahead = 0;
+    nextCharge = "succeeded";
+    sessions[pressed] = paidCheckout(pressed, front, browser.fingerprint);
+    is("the same as the buyer presses: done", (await unclear(() => take(pressed, "kit001", "yes"))).kind, "done");
+    is("off the list, and the confirmation goes, once", [...(await standing(pressed)), emails.length - from], ["paid", false, 2]);
     // Past the second day, a look whose write is refused is no answer: the offer is not let go on it.
     for (const [ends, state] of [["succeeded", "paid"], ["canceled", "failed"], ["nowhere", "failed"]] as const) {
       const late = `cs_test_settlelate0000${(n += 1)}`;

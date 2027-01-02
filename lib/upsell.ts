@@ -263,10 +263,11 @@ async function writeUpsell(session: string, slot: string, record: UpsellRecord):
 }
 
 /**
- * Writes the record naming the customer before Stripe is asked: true on Redis's exact "OK", or, when that reply is
- * unclear, only when a read-back finds exactly this write's own payload (Codex's focal review on #3834: the SET may
+ * Writes the record naming the customer before Stripe is asked, or that an offer is paid (#4658): true on Redis's
+ * exact "OK", or, when that reply is unclear, only when a read-back finds exactly this write's own payload (Codex's focal review on #3834: the SET may
  * have landed and only its reply been lost; refusing then would hold a claim that was never sent to Stripe). The
  * payload carries this press's own time and the claim is this press's alone (SET NX), so no other write matches it.
+ * A paid one may match another look's, which wrote the same result.
  * A read-back that is lost, garbled or different is unknown: false, and the press is refused, nothing is sent.
  */
 async function writeUpsellConfirmed(session: string, slot: string, record: UpsellRecord): Promise<boolean> {
@@ -633,8 +634,10 @@ export async function takeUpsell(input: {
       return { kind: "checking" };
     }
     if (pi.status === "succeeded") {
-      // Off the job's watch only once how it went is written down (#4658): until then the job looks again.
-      if (await writeUpsell(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() })) await unwatchPending(store, session, slot);
+      // Off the job's watch, and handed over, only once how it went is written down (#4658): until then it is waiting
+      // like any other, and the next look does both, once.
+      if (!(await writeUpsellConfirmed(session, slot, { state: "paid", product: target.id, ...extra, pi: id, customer, at: Date.now() }))) return { kind: "checking" };
+      await unwatchPending(store, session, slot);
       // Its place is given back only once the offer is counted (or covered by its share): a count not confirmed
       // keeps it held until its hours end, never given back as if counted (lib/orders.ts, countOrder).
       if ((await afterPaid(store, session, slot, target, pi, email)) !== "unknown") await settleAdmitted(store, admitted.hour);
@@ -831,14 +834,13 @@ async function settleOne(
     if (meta?.parent !== session || (meta?.step ?? "") !== slot) return null;
     const id = typeof pi.id === "string" ? pi.id : record.pi;
     if (pi.status === "succeeded") {
-      // Off the job's watch only once it is written down (#4658); until then the job looks again.
-      const written = await writeUpsell(session, slot, { ...record, pi: id, state: "paid" });
-      if (written) await unwatchPending(store, session, slot);
+      // Off the job's watch, and handed over, only once it is written down (#4658): until then the next look does both, once.
+      if (!(await writeUpsellConfirmed(session, slot, { ...record, pi: id, state: "paid" }))) return UNREAD;
+      await unwatchPending(store, session, slot);
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       if (target) await afterPaid(store, session, slot, target, pi, email);
       else await creditCharge(store, session, slot, pi);
-      if (!written) return UNREAD;
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
       if (!(await writeUpsell(session, slot, { ...record, pi: id, state: "failed" }))) return UNREAD;
       await unwatchPending(store, session, slot);

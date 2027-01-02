@@ -4950,6 +4950,14 @@ export class MemoryRedis {
         }
         return [...out];
       }
+      case "SUNIONSTORE": {
+        // Every source read before anything is written; the destination loses its end, and with no member it is deleted.
+        const out = new Set(this.run(["SUNION", ...args]) as string[]);
+        if (out.size) this.data.set(key, out);
+        else this.data.delete(key);
+        this.until.delete(key);
+        return out.size;
+      }
       case "SCARD":
         return this.set(key).size;
       case "SSCAN":

@@ -1,6 +1,6 @@
 /**
- * The browsers an account knows, carried to its new address (moveDevices in lib/auth.ts, #4227): a list that could not
- * be read is never taken for an empty one and deleted, and what is carried is kept with its end.
+ * The browsers an account knows, carried to its new address (moveDevices in lib/auth.ts, #4227): the old list is
+ * deleted only once its copy, with its end, is confirmed.
  *
  * Synthetic addresses.
  */
@@ -29,29 +29,28 @@ async function moved(first: string, how: (batch: Batch) => Promise<unknown[]>, t
 const lost = async (): Promise<unknown[]> => { throw new Error("synthetic: no answer"); };
 
 async function main(): Promise<void> {
-  part("A list that could not be read stays where it is");
-  for (const [what, how] of [["not a list", async () => [null]], ["a member that is not text", async () => [["x", 7]]], ["no answer", async () => []], ["refused", lost]] as [string, () => Promise<unknown[]>][]) {
-    is(what, [await moved("SMEMBERS", how), lists()], [["failed", 1], [[2, true]]]);
-  }
-
-  part("A list that was read is carried, with its end");
+  const both = [[2, true], [2, true]];
+  part("The old list goes once the new one is there, with its end");
   is("control", [await moved("-", lost), lists()], [["done", 0], [[2, true]]]);
   const [key] = redis.keys().filter((one) => one.startsWith("nl:auth:devices:"));
   await moveDevices(OLD, NEW);
-  is("an address with none: nothing is written, and the new one's list stays", [lists(), redis.keys().includes(key)], [[[2, true]], true]);
-  is("carried, its answer lost: asked again", [await moved("SADD", async (batch) => { await send(batch); return lost(); }), lists()], [["done", 2], [[2, true]]]);
-  is("the new one refused each time: failed, and the old list stays", [await moved("SADD", async (batch) => [null, ...(await send(batch.slice(1)))], 2), lists()], [["failed", 2], [[2, true]]]);
-  is("its end not kept: asked again", [await moved("SADD", async (batch) => [...(await send([batch[0]])), 0]), lists()], [["done", 2], [[2, true]]]);
-  is("nothing written, twice: failed, and the old list stays", [await moved("SADD", lost, 2), lists()], [["failed", 2], [[2, true]]]);
-  is("its end not kept, twice: failed, and the old list stays", [await moved("SADD", async () => [2, 0], 2), lists()], [["failed", 2], [[2, true]]]);
-  is("the old list not confirmed deleted: asked again", [await moved("DEL", async () => [null]), lists()], [["done", 2], [[2, true]]]);
-  is("nor the second time: failed, with the browsers known at both", [await moved("DEL", async () => [null], 2), lists()], [["failed", 2], [[2, true], [2, true]]]);
-  is("the new list refused, its end confirmed: asked again", [await moved("SADD", async () => [null, 1]), lists()], [["done", 2], [[2, true]]]);
+  is("an address with none: the new one's list stays", [lists(), redis.keys().includes(key)], [[[2, true]], true]);
+  await noteSignIn(OLD, "c".repeat(64), "link", "");
+  await moveDevices(OLD, NEW);
+  is("a list on each side: one list of both", lists(), [[3, true]]);
   redis.clear();
-  let asked = 0;
-  redis.pipeline = (async (batch: Batch) => (batch[0][0] === "DEL" && (asked += 1) ? lost() : send(batch))) as typeof redis.pipeline;
-  is("an address with none, its deletion never answered: failed", [await moveDevices(OLD, NEW).then(() => "done", () => "failed"), asked], ["failed", 2]);
-  redis.pipeline = send as typeof redis.pipeline;
+  await moveDevices(OLD, NEW);
+  is("none on either: done, and no list is made", redis.keys(), []);
+  is("copied, its answer lost: asked again", [await moved("SUNIONSTORE", async (batch) => { await send(batch); return lost(); }), lists()], [["done", 2], [[2, true]]]);
+  is("its end not kept: asked again", [await moved("SUNIONSTORE", async (batch) => [...(await send([batch[0]])), 0]), lists()], [["done", 2], [[2, true]]]);
+  is("the old list not confirmed deleted: asked again", [await moved("DEL", async () => [null]), lists()], [["done", 2], [[2, true]]]);
+
+  part("A copy that is not confirmed leaves the old list where it is");
+  for (const [what, answer] of [["refused, with no new list", [null, 0]], ["refused, with a list there from before", [null, 1]], ["of no list, with an end", [0, 1]], ["of a list, with no end", [2, 0]], ["with one answer short", [2]], ["that is text", ["2", 1]]] as [string, unknown[]][]) {
+    is(`one ${what}, twice: failed`, [await moved("SUNIONSTORE", async () => answer, 2), lists()], [["failed", 2], [[2, true]]]);
+  }
+  is("one never answered: failed", [await moved("SUNIONSTORE", lost, 2), lists()], [["failed", 2], [[2, true]]]);
+  is("copied, and the old list never confirmed deleted: failed, with the browsers known at both", [await moved("DEL", async () => [null], 2), lists()], [["failed", 2], both]);
   done();
 }
 main().catch((error) => { console.error(error); process.exit(1); });

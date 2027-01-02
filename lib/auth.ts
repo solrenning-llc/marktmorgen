@@ -1211,20 +1211,19 @@ export async function noteSignIn(
 }
 
 /**
- * Carries the browsers an account knows to its new address, when it moves. A list that could not be read stays where it
- * is, and so does one whose new copy, with its end, was not confirmed when asked twice (#4227): this throws then.
+ * Carries the browsers an account knows to its new address, when it moves. The database copies the list itself, and the
+ * old one goes only once the copy, with its end, is confirmed (#4227): otherwise it stays, and this throws.
  */
 export async function moveDevices(from: string, to: string): Promise<void> {
   if (!isRedisConfigured()) return;
-  const list = stringList(repliesFor(await redisPipeline([["SMEMBERS", await devicesKey(from)]]), 1)?.[0]);
-  if (!list) throw new UnknownReplyError("the browsers an account knows");
-  const key = await devicesKey(to);
-  const confirmed = async (steps: (string | number)[][]) => {
-    const replies = repliesFor(await redisPipeline(steps).catch(() => null), steps.length);
-    return replies !== null && replies.every((reply) => countOf(reply) !== null) && (steps.length < 2 || replies[1] === 1);
+  const [old, key] = [await devicesKey(from), await devicesKey(to)];
+  const counts = async (commands: (string | number)[][]) =>
+    repliesFor(await redisPipeline(commands).catch(() => null), commands.length)?.map(countOf);
+  const copied = async () => {
+    const [known, ends] = (await counts([["SUNIONSTORE", key, key, old], ["EXPIRE", key, DEVICE_TTL_SECONDS]])) ?? [];
+    return typeof known === "number" && ends === (known > 0 ? 1 : 0);
   };
-  // The old list goes only once the new one is there.
-  for (const steps of [...(list.length ? [[["SADD", key, ...list], ["EXPIRE", key, DEVICE_TTL_SECONDS]]] : []), [["DEL", await devicesKey(from)]]]) {
-    if (!(await confirmed(steps)) && !(await confirmed(steps))) throw new UnknownReplyError("the browsers an account knows, carried");
-  }
+  const deleted = async () => typeof (await counts([["DEL", old]]))?.[0] === "number";
+  if (!(await copied()) && !(await copied())) throw new UnknownReplyError("the browsers an account knows, carried");
+  if (!(await deleted()) && !(await deleted())) throw new UnknownReplyError("the browsers an account knew, deleted");
 }

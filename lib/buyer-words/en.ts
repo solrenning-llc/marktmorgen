@@ -240,6 +240,10 @@ export const en = {
       title: "PayPal did not take the payment",
       body: "Nothing was charged. Try again with another card or account in PayPal, or pay with a card here.",
     },
+    "paypal-changed": {
+      title: "What you were buying just changed",
+      body: "The creator changed it while you were on PayPal, so this page did not take the payment. Before you buy, look at the product again and check your PayPal account. If it shows this payment and no receipt came, write to the creator.",
+    },
     "paypal-confirming": {
       title: "This PayPal payment is being confirmed",
       body: "Another tab or a second press is finishing it now. Check your email for the receipt before you pay again. If PayPal shows money taken and no receipt comes, write to the store by replying to PayPal's receipt.",

@@ -48,7 +48,7 @@ import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { fairOff } from "@/lib/fair-price";
 import { admitOrders } from "@/lib/order-admission";
 import { countOrder } from "@/lib/orders";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { orderWrite } from "@/lib/order-data";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { releaseLock } from "@/lib/redis-lock";
@@ -56,6 +56,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { EMAIL_PATTERN } from "@/lib/auth";
 import { addressHash, grantImported, importedKey } from "@/lib/imported-purchases";
 import { plainAmount, formatMoney } from "@/lib/money";
+import { readListingsExact } from "@/lib/catalog";
 import { saleOff, salePrice } from "@/lib/store-sale";
 import { sendEmailPinned } from "@/lib/email";
 import { isPaidUp } from "@/lib/billing";
@@ -698,7 +699,14 @@ type Opened = {
   via?: { aff: string; rate: number };
   off?: number;
   sale?: number;
+  /** The print of the products in its bundle when the order was opened, or of none (#4351, bundlePrint). */
+  b?: string;
+  /** Its bundle was found changed, and PayPal is not asked for the money any more (captureOrder). */
+  x?: 1;
 };
+
+/** The products of a bundle, whatever their order, in sixteen characters: what an order keeps of them. */
+const bundlePrint = (ids: string[] | null | undefined): string => createHash("sha256").update([...(ids ?? [])].sort().join(",")).digest("hex").slice(0, 16);
 
 /** What a visit carried into an order, read by the checkout route. */
 export type OrderExtras = {
@@ -758,6 +766,7 @@ export async function openOrder(store: Store, product: Listing, origin: string, 
       // The yes first, so the cap on kept fields can never leave it out.
       meta: cleanMeta(digital && extras.digitalConsent ? { [CONSENT_META]: consentMetaValue(extras.digitalConsent, "digital"), ...fairNote, ...extras.meta } : { ...fairNote, ...extras.meta }),
       ...(extras.via && /^[a-z0-9]{12}$/.test(extras.via.aff) ? { via: { aff: extras.via.aff, rate: Math.max(0, Math.min(100, Number(extras.via.rate) || 0)) } } : {}),
+      b: bundlePrint(product.bundle),
       ...(salePercent > 0 ? { off: Math.max(0, product.priceCents - cents), sale: salePercent } : fairPercent > 0 ? { off: Math.max(0, product.priceCents - cents) } : {}),
     };
     await redisPipeline([["SET", orderKey(order), JSON.stringify(opened), "EX", PAYPAL_OPEN_ORDER_SECONDS]]);
@@ -792,8 +801,8 @@ export type Paid = {
 };
 export type CaptureResult =
   | { ok: true; paid: Paid; fresh: boolean }
-  /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). */
-  | { ok: false; reason: "unknown" | "pending" | "declined" | "mismatch" | "error" | "confirming" };
+  /** "confirming": another return of the same order holds its last try right now (captureOrder's "spent"). "changed": the products of its bundle did, so PayPal is not asked (bundleChanged). */
+  | { ok: false; reason: "unknown" | "pending" | "declined" | "mismatch" | "error" | "confirming" | "changed" };
 
 /** Whether PayPal is still being waited on for an order this store opened. */
 export async function stillPending(store: Store, order: string): Promise<boolean> {
@@ -1089,7 +1098,7 @@ async function watchLater(order: string, opened: Opened): Promise<void> {
  * every return sends; the record's thirty days are in tests/store-data-registry.ts (nl:ppsell:o:), and the count's
  * (nl:ppsell:try:).
  */
-async function watchFirst(order: string, opened: Opened): Promise<"added" | "there" | "gone" | "spent"> {
+async function watchFirst(store: Store, order: string, opened: Opened): Promise<"added" | "there" | "gone" | "spent" | "changed"> {
   const until = keptUntil(opened);
   if (Math.floor(Date.now() / 1000) + CAPTURE_ROOM_SECONDS >= until) return "gone";
   const counted = repliesFor(
@@ -1103,6 +1112,8 @@ async function watchFirst(order: string, opened: Opened): Promise<"added" | "the
     throw new UnknownReplyError("counting a PayPal order's capture tries");
   }
   if (counted[0] > CAPTURE_TRIES_PER_ORDER) return "spent";
+  // Counted by now, so at most CAPTURE_TRIES_PER_ORDER times an order; and nothing is put in pending for it.
+  if (await bundleChanged(store, opened)) return "changed";
   const replies = repliesFor(
     await redisPipeline([
       ["ZADD", pendingKey(opened.s), String(Math.floor(Date.now() / 1000)), order],
@@ -1133,6 +1144,39 @@ async function standing(order: string, opened: Opened): Promise<CaptureResult> {
   if (paid === "unknown") throw new UnknownReplyError("where a PayPal order stands after its tries");
   if (paid) return { ok: true, paid, fresh: false };
   return read[0] !== null ? { ok: false, reason: "pending" } : { ok: false, reason: "unknown" };
+}
+
+/**
+ * Whether the product's bundle was given other products since this order was opened, or became one: the hand-over gives
+ * what it holds by then (lib/paypal-delivery.ts), so the buyer would pay for one thing and get another (#4351, #6349).
+ * At most one command. An order from before the print, and a product that does not read now, are taken as before.
+ */
+async function bundleChanged(store: Store, opened: Opened): Promise<boolean> {
+  if (typeof opened.b !== "string") return false;
+  try {
+    const [product] = await readListingsExact(store, [opened.p]);
+    return bundlePrint(product?.bundle) !== opened.b;
+  } catch (error) {
+    console.error("whether a PayPal order's bundle changed could not be read", opened.p, error);
+    return false;
+  }
+}
+
+/**
+ * What a return that found the bundle changed says. An earlier try, or another return at this moment, may have taken
+ * the payment: paid, or waiting on PayPal, is said as it is. Otherwise the order is marked, in its own record, and only
+ * once that is confirmed is "changed" said: every return after it says the same from the record alone.
+ */
+async function refuseChanged(order: string, opened: Opened): Promise<CaptureResult> {
+  try {
+    const now = await standing(order, opened);
+    if (now.ok || now.reason !== "unknown") return now;
+    const [kept] = repliesFor(await redisPipeline([["SET", orderKey(order), JSON.stringify({ ...opened, x: 1 }), "XX", "EXAT", String(keptUntil(opened))]]), 1) ?? [];
+    return { ok: false, reason: kept === "OK" ? "changed" : "unknown" };
+  } catch (error) {
+    console.error("a PayPal order whose bundle changed could not be marked", order, error);
+    return { ok: false, reason: "unknown" };
+  }
 }
 
 /** Writes a completed payment down, once. Returns it, and whether this call wrote it. */
@@ -1193,6 +1237,7 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   if (already) return { ok: true, paid: already, fresh: false };
   const { opened, tries } = await readOpenedAndTries(order);
   if (!opened || opened === "unknown" || opened.s !== store.statsId || tries === "unknown") return { ok: false, reason: "unknown" };
+  if (opened.x === 1) return { ok: false, reason: "changed" };
   // Asked for as many times as an order may be (CAPTURE_TRIES_PER_ORDER; Claude 7's cost MEDIUM on #3411): PayPal is not
   // asked again and nothing is written. Only an order still in pending goes to the thanks page, where the sweep writes
   // down a payment PayPal completes; one every try was refused for, or the sweep let go of, has nothing under watch,
@@ -1211,11 +1256,12 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   // for).
   let watched: Awaited<ReturnType<typeof watchFirst>>;
   try {
-    watched = await watchFirst(order, opened);
+    watched = await watchFirst(store, order, opened);
   } catch (error) {
     return unread(error, "watch");
   }
   if (watched === "gone") return { ok: false, reason: "unknown" };
+  if (watched === "changed") return refuseChanged(order, opened);
   // Two returns at once can both read a count under the bound; the count this step took decides (the INCR), so PayPal
   // is never asked more than CAPTURE_TRIES_PER_ORDER times an order, as above, and a refused one wrote nothing past its
   // count. A refused return proves no capture is under watch: the one that took the last try may not have written the

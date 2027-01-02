@@ -21,7 +21,7 @@ const COUPON_PATTERN = /^[A-Za-z0-9_-]{3,64}$/;
 export async function couponStillFits(store: Store, coupon: string, percent: number, months: number): Promise<boolean> {
   const account = store.stripeAccountId;
   if (!account || !COUPON_PATTERN.test(coupon)) return false;
-  let read: Record<string, unknown>;
+  let read: Record<string, unknown> | null;
   try {
     read = await onAccount("GET", account, `/coupons/${encodeURIComponent(coupon)}`);
   } catch (error) {
@@ -30,6 +30,8 @@ export async function couponStillFits(store: Store, coupon: string, percent: num
     console.error("whether an offer's coupon is still on the store's Stripe account could not be read", error);
     return true;
   }
+  // An answer that is no coupon at all says nothing of this one.
+  if (!read || typeof read.id !== "string") return true;
   if (read.id !== coupon || read.valid !== true || read.deleted === true) return false;
   if (read.percent_off !== percent || (read.amount_off !== undefined && read.amount_off !== null)) return false;
   if (months === 1) return read.duration === "once";

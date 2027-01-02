@@ -27,7 +27,7 @@ const made: string[] = [];
 const held = new Map<string, Record<string, unknown>>();
 let reads = 0;
 /** Stripe answers a reading of a coupon with this status, when set. */
-let readFails: number | "network" | "html" = 0;
+let readFails: number | "network" | "html" | "null" | "empty" | "list" = 0;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
@@ -54,6 +54,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   if (one && (init?.method ?? "GET") === "GET") {
     if (readFails === "network") throw new TypeError("fetch failed");
     if (readFails === "html") return new Response("<html>Bad gateway</html>", { status: 502 });
+    if (readFails === "null") return json(null);
+    if (readFails === "empty") return json({});
+    if (readFails === "list") return json([]);
     if (readFails) return json({ error: { message: "try again" } }, readFails);
     const coupon = held.get(`${account}:${one[1]}`);
     return coupon ? json(coupon) : json({ error: { message: `No such coupon: '${one[1]}'`, code: "resource_missing" } }, 404);
@@ -96,10 +99,11 @@ async function main(): Promise<void> {
   part("The store disconnects A, connects B, and saves the same offers");
   await clearStripeAccount(OWNER);
   await setStripeAccount(OWNER, B, true);
+  reads = 0;
   const onB = [await welcome(), await stay(), await comeBack()];
   is("each offer now carries a coupon made on B", onB.map((c) => c?.startsWith("coupon_b_")), [true, true, true]);
   is("each coupon it carries is held by B", onB.map((c) => held.has(`${B}:${c}`)), [true, true, true]);
-  is("the stored coupons were read on B before any was kept", reads > 0, true);
+  is("each stored coupon was asked of B, once", reads, 3);
 
   part("A coupon on the account connected now that is no longer the offer's");
   const kept = async () => { const before = (await stay())!; return { before, coupon: held.get(`${B}:${before}`)! }; };
@@ -131,7 +135,7 @@ async function main(): Promise<void> {
     return [saved?.coupon, saved?.address];
   };
   const back = (await comeBack())!;
-  for (const [what, how] of [["refused", 403], ["down", 500], ["not reached", "network"], ["a page that is not JSON", "html"]] as const) {
+  for (const [what, how] of [["refused", 403], ["down", 500], ["not reached", "network"], ["a page that is not JSON", "html"], ["nothing", "null"], ["an empty answer", "empty"], ["a list", "list"]] as const) {
     readFails = how;
     is(what, [await reminds(`${what} 2 Harbor Way, Portland, OR 97201`), made.length], [[back, `${what} 2 Harbor Way, Portland, OR 97201`], asked]);
   }

@@ -45,9 +45,9 @@ export type DepositCode = {
   /** The promotion code's own limit on uses, or the coupon's. */
   limited: boolean;
   firstOrder: boolean;
-  /** A minimum the code asks for, in one currency. */
-  minimum: { cents: number; currency: string } | null;
-  /** A rule this file does not read (a minimum per currency, a minimum in another shape, a coupon limited to products or ending). */
+  /** The least price the code asks for, in its currency, and in each other currency the creator set one in. */
+  minimum: { cents: number; currency: string; options: Record<string, number> } | null;
+  /** A rule this file does not read (a minimum with no currency of its own, a minimum in another shape, a coupon limited to products or ending). */
   otherRules: boolean;
   off: { kind: "percent"; percent: number } | { kind: "amount"; cents: number; currency: string; options: Record<string, number> } | null;
 };
@@ -66,29 +66,53 @@ export type DepositFigures = {
 };
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+/** A field Stripe sent with something in it (not absent, not null): a rule, whether it reads as a number or not (#4699). */
+const set = (v: unknown) => v !== undefined && v !== null;
+/** Fields Stripe always sends, null where the creator set none: one that did not come was not read, never "none" (#4699). */
+const allSent = (of: Record<string, unknown>, fields: readonly string[]) => fields.every((field) => field in of);
 
 /** Reads one promotion code row, with its coupon expanded, strictly: anything not read as expected is a rule not read. */
 export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | null {
   if (typeof row.id !== "string" || !row.id || typeof row.code !== "string" || !row.code) return null;
   const promotion = row.promotion as { coupon?: unknown } | null | undefined;
   const coupon = (promotion?.coupon ?? row.coupon) as Record<string, unknown> | string | null | undefined;
-  if (!coupon || typeof coupon === "string") return null;
-  const restrictions = (row.restrictions ?? {}) as Record<string, unknown>;
+  if (!coupon || typeof coupon !== "object") return null;
+  // Stripe always sends restrictions, with whether the code is for a first order in it: where that is not there, or is
+  // not a yes or a no, the rules were not read, and that is never none (#4699).
+  const restrictions = (row.restrictions && typeof row.restrictions === "object" ? row.restrictions : {}) as Record<string, unknown>;
   const minimumCents = restrictions.minimum_amount;
   const minimumCurrency = restrictions.minimum_amount_currency;
   const minimum =
     typeof minimumCents === "number" && Number.isSafeInteger(minimumCents) && minimumCents > 0 && typeof minimumCurrency === "string" && /^[a-z]{3}$/i.test(minimumCurrency)
-      ? { cents: minimumCents, currency: minimumCurrency.toLowerCase() }
+      ? { cents: minimumCents, currency: minimumCurrency.toLowerCase(), options: {} as Record<string, number> }
       : null;
-  const currencyOptions = restrictions.currency_options;
+  // The least price in each other currency, which readDepositCode asks for and Stripe leaves out when there is none.
+  const inOthers = restrictions.currency_options ?? {};
+  let othersRead = typeof inOthers === "object" && !Array.isArray(inOthers);
+  for (const [currency, value] of Object.entries(inOthers as Record<string, { minimum_amount?: unknown } | null>)) {
+    const cents = value?.minimum_amount;
+    const code = currency.toLowerCase();
+    // Two least prices for one currency: nothing says which holds.
+    const two = minimum && (minimum.options[code] ?? (code === minimum.currency ? minimum.cents : cents)) !== cents;
+    if (minimum && !two && typeof cents === "number" && Number.isSafeInteger(cents) && cents > 0) minimum.options[code] = cents;
+    else othersRead = false;
+  }
   const otherRules =
+    typeof restrictions.first_time_transaction !== "boolean" ||
+    (set(row.expires_at) && num(row.expires_at) === null) ||
     (minimumCents !== undefined && minimumCents !== null && minimum === null) ||
-    (currencyOptions !== undefined && currencyOptions !== null && !(typeof currencyOptions === "object" && Object.keys(currencyOptions as object).length === 0)) ||
-    // Stripe sends applies_to only when asked (readDepositCode expands it): absent is a rule not read, never none.
-    !("applies_to" in coupon) ||
-    (coupon.applies_to !== null && coupon.applies_to !== undefined) ||
-    coupon.valid === false ||
-    num(coupon.redeem_by) !== null;
+    !othersRead ||
+    // The products it is only for, which readDepositCode asks for. Off everything, Stripe leaves it out: its specification
+    // has it optional and never null (openapi/spec3.json, version 2026-09-30, read 28 December 2026). Taken for a rule
+    // not read, that refused every such code.
+    set(coupon.applies_to) ||
+    coupon.valid !== true ||
+    !allSent(row, ["customer", "expires_at", "max_redemptions"]) ||
+    !allSent(restrictions, ["minimum_amount"]) ||
+    !allSent(coupon, ["redeem_by", "max_redemptions", "percent_off", "amount_off"]) ||
+    // A coupon takes a percent or an amount off, never both.
+    (set(coupon.percent_off) && set(coupon.amount_off)) ||
+    set(coupon.redeem_by);
   let off: DepositCode["off"] = null;
   const percent = num(coupon.percent_off);
   const amount = num(coupon.amount_off);
@@ -99,7 +123,10 @@ export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | 
     if (raw && typeof raw === "object") {
       for (const [code, value] of Object.entries(raw as Record<string, unknown>)) {
         const cents = num((value as { amount_off?: unknown } | null)?.amount_off);
-        if (cents !== null && Number.isSafeInteger(cents) && cents > 0) options[code.toLowerCase()] = cents;
+        // One that does not read, or two for one currency, the coupon's own among them: nothing says which is the discount.
+        if (cents === null || !Number.isSafeInteger(cents) || cents <= 0) return null;
+        if ((options[code.toLowerCase()] ?? (code.toLowerCase() === coupon.currency.toLowerCase() ? amount : cents)) !== cents) return null;
+        options[code.toLowerCase()] = cents;
       }
     }
     off = { kind: "amount", cents: amount, currency: coupon.currency.toLowerCase(), options };
@@ -111,8 +138,8 @@ export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | 
     expiresAt: num(row.expires_at),
     // A limit on uses, its own or its coupon's, or a code for one customer only: nothing here could hold it.
     limited:
-      num(row.max_redemptions) !== null ||
-      num(coupon.max_redemptions) !== null ||
+      set(row.max_redemptions) ||
+      set(coupon.max_redemptions) ||
       (row.customer !== undefined && row.customer !== null) ||
       (row.customer_account !== undefined && row.customer_account !== null),
     firstOrder: restrictions.first_time_transaction === true,
@@ -152,8 +179,8 @@ export function depositWithCode(
   if (code.limited || code.firstOrder || code.otherRules) return { ok: false, why: "limited" };
   if (!code.off) return { ok: false, why: "unknown" };
   if (code.minimum) {
-    if (code.minimum.currency !== input.currency) return { ok: false, why: "unknown" };
-    if (input.priceCents < code.minimum.cents) return { ok: false, why: "unknown" };
+    const least = code.minimum.currency === input.currency ? code.minimum.cents : code.minimum.options[input.currency];
+    if (typeof least !== "number" || input.priceCents < least) return { ok: false, why: "unknown" };
   }
   let off: number;
   if (code.off.kind === "percent") off = percentOf(input.priceCents, code.off.percent);
@@ -162,6 +189,8 @@ export function depositWithCode(
     if (typeof cents !== "number") return { ok: false, why: "unknown" };
     off = cents;
   }
+  // Under half a cent off: nothing is taken off, so the code is not said to work.
+  if (off === 0) return { ok: false, why: "unknown" };
   const discounted = Math.max(0, input.priceCents - off);
   const charged = Math.min(input.deposit, discounted);
   // Stripe cannot charge less than its smallest amount: a code that leaves less than that online is not used here.
@@ -178,8 +207,9 @@ export async function readDepositCode(account: string, typed: string): Promise<D
   const code = readCode(typed);
   if (!code || codeProblem(code)) return null;
   try {
-    const page = await onAccount("GET", account, `/promotion_codes?limit=2&active=true&code=${encodeURIComponent(code)}&expand[]=data.promotion.coupon.applies_to&expand[]=data.promotion.coupon.currency_options`, undefined, CODES_API_VERSION);
-    if (!Array.isArray(page.data) || page.data.length !== 1) return null;
+    const page = await onAccount("GET", account, `/promotion_codes?limit=2&active=true&code=${encodeURIComponent(code)}&expand[]=data.promotion.coupon.applies_to&expand[]=data.promotion.coupon.currency_options&expand[]=data.restrictions.currency_options`, undefined, CODES_API_VERSION);
+    // One row on a page that says there is no other: a partial page proves nothing (#4699).
+    if (!Array.isArray(page.data) || page.data.length !== 1 || page.has_more !== false) return null;
     const row = page.data[0] as Record<string, unknown>;
     if (typeof row.code !== "string" || row.code.toUpperCase() !== code.toUpperCase()) return null;
     return readDepositCodeRow(row);

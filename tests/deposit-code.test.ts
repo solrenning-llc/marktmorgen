@@ -40,10 +40,11 @@ const row = (over: Record<string, unknown> = {}, coupon: Record<string, unknown>
   id: "promo_1",
   code: "SPRING",
   active: true,
+  customer: null,
   expires_at: null,
   max_redemptions: null,
   restrictions: { first_time_transaction: false, minimum_amount: null, minimum_amount_currency: null },
-  promotion: { type: "coupon", coupon: { id: "c1", percent_off: 25, amount_off: null, currency: null, valid: true, max_redemptions: null, redeem_by: null, applies_to: null, ...coupon } },
+  promotion: { type: "coupon", coupon: { id: "c1", percent_off: 25, amount_off: null, currency: null, valid: true, max_redemptions: null, redeem_by: null, ...coupon } },
   ...over,
 });
 
@@ -53,6 +54,8 @@ async function main(): Promise<void> {
   part("Reading a code");
   const percent = readDepositCodeRow(row()) as DepositCode;
   is("a percent code, with nothing Stripe would have to count", [percent.off, percent.limited, percent.firstOrder, percent.otherRules, percent.minimum], [{ kind: "percent", percent: 25 }, false, false, false, null]);
+  is("a coupon that is only its id, or is not a coupon at all: no code, never an error", ["c1", 7, true, null].map((coupon) => readDepositCodeRow(row({ promotion: { type: "coupon", coupon } }))), [null, null, null, null]);
+  is("restrictions that are not there, or are not an object: rules not read, never an error", [undefined, null, "none"].map((restrictions) => readDepositCodeRow(row({ restrictions }))?.otherRules), [true, true, true]);
   const amount = readDepositCodeRow(row({}, { percent_off: null, amount_off: 1500, currency: "USD", currency_options: { eur: { amount_off: 1400 } } })) as DepositCode;
   is("an amount code, with its other currencies", amount.off, { kind: "amount", cents: 1500, currency: "usd", options: { eur: 1400 } });
   is(
@@ -64,17 +67,18 @@ async function main(): Promise<void> {
       readDepositCodeRow(row({}, { applies_to: { products: ["prod_1"] } }))?.otherRules,
       readDepositCodeRow(row({}, { redeem_by: NOW + 100 }))?.otherRules,
       readDepositCodeRow(row({}, { valid: false }))?.otherRules,
-      readDepositCodeRow(row({ restrictions: { currency_options: { eur: { minimum_amount: 100 } } } }))?.otherRules,
-      readDepositCodeRow(row({ restrictions: { minimum_amount: 100, minimum_amount_currency: null } }))?.otherRules,
+      readDepositCodeRow(row({ restrictions: { first_time_transaction: false, minimum_amount: null, minimum_amount_currency: null, currency_options: { eur: { minimum_amount: 100 } } } }))?.otherRules,
+      readDepositCodeRow(row({ restrictions: { first_time_transaction: false, minimum_amount: 100, minimum_amount_currency: null } }))?.otherRules,
       readDepositCodeRow(row({ customer: "cus_1" }))?.limited,
       readDepositCodeRow(row({ customer_account: "acct_9" }))?.limited,
     ],
     Array(10).fill(true),
   );
-  const unexpanded: Record<string, unknown> = { ...row().promotion.coupon };
-  delete unexpanded.applies_to;
-  is("a coupon read without its product rule (Stripe sends it only when asked) is a rule not read, never none", readDepositCodeRow(row({ promotion: { coupon: unexpanded } }))?.otherRules, true);
-  is("a minimum in one currency is read", readDepositCodeRow(row({ restrictions: { minimum_amount: 5000, minimum_amount_currency: "USD" } }))?.minimum, { cents: 5000, currency: "usd" });
+  is("a coupon off everything comes with no product rule, or with it null: neither is a rule", [readDepositCodeRow(row())?.otherRules, readDepositCodeRow(row({}, { applies_to: null }))?.otherRules], [false, false]);
+  is("a minimum in one currency is read", readDepositCodeRow(row({ restrictions: { minimum_amount: 5000, minimum_amount_currency: "USD" } }))?.minimum, { cents: 5000, currency: "usd", options: {} });
+  const least = (currency_options: unknown) => readDepositCodeRow(row({ restrictions: { first_time_transaction: false, minimum_amount: 5000, minimum_amount_currency: "usd", currency_options } }));
+  is("and the one of each other currency", [least({ EUR: { minimum_amount: 4500 } })?.minimum, least({ EUR: { minimum_amount: 4500 } })?.otherRules], [{ cents: 5000, currency: "usd", options: { eur: 4500 } }, false]);
+  is("one of another currency that does not read: a rule not read", ["none", 5, [], { eur: null }, { eur: {} }, { eur: { minimum_amount: "4500" } }, { eur: { minimum_amount: 45.5 } }, { eur: { minimum_amount: 0 } }].map((options) => least(options)?.otherRules), [true, true, true, true, true, true, true, true]);
   is("no id, no code, or a coupon not expanded: no code", [readDepositCodeRow(row({ id: "" })), readDepositCodeRow(row({ code: 5 })), readDepositCodeRow(row({ promotion: { coupon: "c1" } }))], [null, null, null]);
 
   part("The figures: off the whole price");
@@ -102,9 +106,9 @@ async function main(): Promise<void> {
     Array(3).fill({ ok: false, why: "limited" }),
   );
   is(
-    "a minimum: above the price or in another currency refused; met, used",
-    [depositWithCode({ ...percent, minimum: { cents: 9000, currency: "usd" } }, usd), depositWithCode({ ...percent, minimum: { cents: 1000, currency: "eur" } }, usd), depositWithCode({ ...percent, minimum: { cents: 8000, currency: "usd" } }, usd).ok],
-    [{ ok: false, why: "unknown" }, { ok: false, why: "unknown" }, true],
+    "a minimum: above the price or in another currency with none in this one, refused; met, used; another currency has its own",
+    [depositWithCode({ ...percent, minimum: { cents: 9000, currency: "usd", options: { usd: 1 } } }, usd), depositWithCode({ ...percent, minimum: { cents: 1000, currency: "eur", options: {} } }, usd), depositWithCode({ ...percent, minimum: { cents: 8000, currency: "usd", options: {} } }, usd).ok, depositWithCode({ ...percent, minimum: { cents: 1000, currency: "eur", options: { usd: 8001 } } }, usd), depositWithCode({ ...percent, minimum: { cents: 9000, currency: "eur", options: { usd: 8000 } } }, usd).ok],
+    [{ ok: false, why: "unknown" }, { ok: false, why: "unknown" }, true, { ok: false, why: "unknown" }, true],
   );
   is("a code with nothing off is no discount", depositWithCode({ ...percent, off: null }, usd), { ok: false, why: "unknown" });
 
@@ -145,18 +149,18 @@ async function main(): Promise<void> {
 
   part("Reading it from the creator's account");
   const asked: string[] = [];
-  let answer: unknown = { data: [row()] };
+  let answer: unknown = { object: "list", has_more: false, data: [row()] };
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     asked.push(`${String(input)} ${(init?.headers as Record<string, string>)?.["Stripe-Account"] ?? ""}`);
     return new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } });
   }) as typeof fetch;
   const read = await readDepositCode("acct_1", " spring ");
-  is("an active code, by exact code, on the creator's own account", [read?.id, asked.length, (asked[0] ?? "").includes("/promotion_codes?limit=2&active=true&code=SPRING&expand[]=data.promotion.coupon.applies_to&expand[]=data.promotion.coupon.currency_options "), (asked[0] ?? "").endsWith(" acct_1")], ["promo_1", 1, true, true]);
-  answer = { data: [row(), row({ id: "promo_2" })] };
+  is("an active code, by exact code, on the creator's own account", [read?.id, asked.length, (asked[0] ?? "").includes("/promotion_codes?limit=2&active=true&code=SPRING&expand[]=data.promotion.coupon.applies_to&expand[]=data.promotion.coupon.currency_options&expand[]=data.restrictions.currency_options "), (asked[0] ?? "").endsWith(" acct_1")], ["promo_1", 1, true, true]);
+  answer = { object: "list", has_more: false, data: [row(), row({ id: "promo_2" })] };
   const two = await readDepositCode("acct_1", "SPRING");
-  answer = { data: [row({ code: "SPRING2" })] };
+  answer = { object: "list", has_more: false, data: [row({ code: "SPRING2" })] };
   const other = await readDepositCode("acct_1", "SPRING");
-  answer = { data: [] };
+  answer = { object: "list", has_more: false, data: [] };
   const none = await readDepositCode("acct_1", "SPRING");
   const before = asked.length;
   const shape = await readDepositCode("acct_1", "no spaces allowed!");

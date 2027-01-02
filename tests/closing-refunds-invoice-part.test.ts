@@ -109,7 +109,7 @@ async function main() {
   is("a part that does not read: nothing is sent, and the member is tried again", [posts, run.saved.r ?? null, run.out.failed], [[], null, 1]);
   run = await closing({ charges: [[A, { amount: 8000, share: -1000 }], SPLIT[1]] });
   is("nor a part below zero", [posts, run.out.failed], [[], 1]);
-  for (const [how, share] of [["a list that does not say the part", undefined], ["or says null", null], ["or more than the payment took", 9000]] as const) {
+  for (const [how, share] of [["a list that does not say the part", undefined], ["or says null", null], ["or more than the payment took", 9000], ["or says it in one of its two rows alone", [400, null]], ["whichever comes first", [undefined, 400]]] as const) {
     run = await closing({ charges: [[A, { amount: 1000, share }], SPLIT[1]] });
     is(`${how}: the whole payment, as before`, posts, [[A, 1000], [B, 4000]]);
   }
@@ -141,7 +141,11 @@ async function main() {
   run = await closing({ charges: held });
   is("the same while Stripe still processes the $10: never settled as waiting for that alone", [posts, run.saved.r ?? null, run.out.failed, run.out.pending], [[[A, 1000]], null, 1, 0]);
   run = await closing({ charges: held, final: true });
-  is("nor on the closing day", [run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], ["over", 4000, [4000]]);
+  is("nor on the closing day, which waits for it: it may still fail", [posts, run.saved.r ?? null, run.out.failed, run.out.pending, run.out.unmade], [[[A, 1000]], null, 1, 0, []]);
+  run = await closing({ charges: held, final: true, made: [refund(A, 1000, INVOICE)] });
+  is("once it is made, the member is told of the $40", [posts, run.saved.r, run.saved.want, run.out.unmade.map((u) => u.amount)], [[], "over", 4000, [4000]]);
+  run = await closing({ charges: held, final: true, made: [refund(A, 1000, INVOICE, "failed")] });
+  is("and if it failed, it is asked again", [posts, run.out.failed], [[[A, 1000]], 1]);
   run = await closing({ charges: SPLIT });
   is("all of it on its way is settled as waiting, as before", [posts, run.saved.r, run.saved.back], [[[A, 1000], [B, 4000]], "pending", 5000]);
   answers = "succeeded";

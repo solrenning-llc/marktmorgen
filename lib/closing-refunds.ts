@@ -238,9 +238,10 @@ async function intentsOf(account: string, invoice: string, count: () => void): P
     const id = idOf(objectOf(row.payment)?.payment_intent);
     if (typeof id === "string" && INTENT_ID.test(id)) {
       if (!paid.includes(id)) paid.push(id);
-      if (row.amount_paid == null) continue;
-      if (!Number.isSafeInteger(row.amount_paid) || (row.amount_paid as number) < 0) throw new Error("what a payment paid toward this invoice did not read");
-      shares.set(id, (shares.get(id) ?? 0) + (row.amount_paid as number));
+      // One row of it that does not say its part, and the whole payment counts, never the parts that are said alone.
+      const part = row.amount_paid ?? Infinity;
+      if (part !== Infinity && (!Number.isSafeInteger(part) || (part as number) < 0)) throw new Error("what a payment paid toward this invoice did not read");
+      shares.set(id, (shares.get(id) ?? 0) + (part as number));
       continue;
     }
     unread = true;
@@ -534,9 +535,10 @@ export async function giveBackUnused(
       if (left > 0 && !whole) throw new Error("part of an invoice's payments did not read, and the readable ones cannot give back all that is owed");
       // Even a full payment list can leave an unpaid part: a partial dispute does not make the rest of its charge
       // refundable, and the other charges may not cover what is left. Keep trying before closing, then report only
-      // the unpaid remainder through the existing notice for refunds that could not be made automatically.
+      // the unpaid remainder through the existing notice for refunds that could not be made automatically. While Stripe
+      // still processes what was sent, nothing is final: it may fail, and the remainder with it, so the closing waits.
       if (left > 0) {
-        if (ops.final) {
+        if (ops.final && !pending) {
           await ops.settle("over", left);
           out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
         } else {

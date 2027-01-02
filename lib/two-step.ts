@@ -620,10 +620,10 @@ export async function openLockedSession(email: string, until: number, now = Date
 export async function endRecoveryAccess(email: string): Promise<void> {
   if (!(await endRecoveryLock(email))) return;
   if (await endLocked(email)) {
-    await tell(email, "What your recovery address opened was closed", "Your account was just logged in with your sign-in email, a code or a passkey, so the browsers that got in through your recovery address were logged out.");
+    await tell(email, "What your recovery address opened was closed", "Your sign-in email, a code or a passkey was just used to log in to your account, so the browsers that got in through your recovery address were logged out.");
     return;
   }
-  await tell(email, "Log out of all devices to close what your recovery address opened", `Your account was just logged in with your sign-in email, a code or a passkey, but the browsers that got in through your recovery address could not be logged out just now. ${STILL_LOCKED}`);
+  await tell(email, "Log out of all devices to close what your recovery address opened", `Your sign-in email, a code or a passkey was just used to log in to your account, but the browsers that got in through your recovery address could not be logged out just now. ${STILL_LOCKED}`);
 }
 
 /**
@@ -707,7 +707,7 @@ export async function cancelReset(email: string, why: "login" | "studio" | "reco
   await endRecoveryLock(email);
   const canceled =
     why === "login"
-      ? "Your account was just logged in with a code or a passkey, so the request to turn off two-step login was canceled"
+      ? "A code or a passkey was just used to log in to your account, so the request to turn off two-step login was canceled"
       : why === "recovery"
         ? "The recovery address was changed from your studio, so the request to turn off two-step login was canceled"
         : "The request to turn off two-step login was canceled from your studio";
@@ -717,6 +717,21 @@ export async function cancelReset(email: string, why: "login" | "studio" | "reco
     ended ? `${canceled}, and the browsers let in without it were logged out.` : `${canceled}, but the browsers let in without it could not be logged out just now. ${STILL_LOCKED}`,
   );
   return ended ? true : "kept-locked";
+}
+
+/**
+ * Whether a request to turn two-step login off still waits: asked by a login that has just called it off, which is not
+ * done when that failed or was not confirmed (#4355). A record that does not read waits for nothing: resetIfDue turns
+ * nothing off by one.
+ */
+export async function resetWaits(email: string): Promise<boolean> {
+  const replies = repliesFor(await redisPipeline([["GET", recordKey(email)]]), 1);
+  if (!replies || (replies[0] !== null && typeof replies[0] !== "string")) throw new UnknownReplyError("the two-step record");
+  try {
+    return (parse(replies[0])?.reset ?? 0) > 0;
+  } catch {
+    return false;
+  }
 }
 
 /**

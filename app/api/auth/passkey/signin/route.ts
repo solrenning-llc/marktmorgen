@@ -7,7 +7,7 @@ import { isRedisConfigured } from "@/lib/redis";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { clientAddress, fromAnotherSite, limited, withinLimit, unknownLimit } from "@/lib/request-guard";
 import { PASSKEY_COOKIE, listPasskeys, pendingRemoval, signInOptions, signInWith, unlessSetToGo } from "@/lib/passkeys";
-import { cancelReset, endRecoveryAccess } from "@/lib/two-step";
+import { cancelReset, endRecoveryAccess, resetWaits } from "@/lib/two-step";
 
 const MAX_BODY_BYTES = 16_000;
 /** Tries one browser may make in ten minutes. */
@@ -90,10 +90,6 @@ export async function POST(request: NextRequest) {
         await endSession(id);
         return Response.json({ ok: false, error: "not_recognised" }, { status: 401 });
       }
-      // As with the emailed link: whatever session this browser held before
-      // is closed, and only the new one is kept.
-      const previous = request.cookies.get(SESSION_COOKIE)?.value;
-      if (previous && previous !== id) await endSession(previous);
       // A passkey is the second step: a pending request to turn two-step login off is called off, and what
       // the recovery address opened is closed (lib/two-step.ts). Not by a passkey that is itself set to be
       // removed (owner C3-88): whoever holds it may not be its owner, so it calls off nothing at all, not its
@@ -105,11 +101,26 @@ export async function POST(request: NextRequest) {
       // Checked again under the account's lock, held while it runs (lib/passkeys.ts unlessSetToGo).
       const doomed = signed.doomed || waiting?.ids.includes(signed.id) === true;
       if (!doomed) {
-        await unlessSetToGo(email, signed.id, async () => {
+        const ran = await unlessSetToGo(email, signed.id, async () => {
           await cancelReset(email, "login").catch(() => console.error("calling off a two-step reset failed"));
           await endRecoveryAccess(email).catch(() => console.error("closing a recovery login failed"));
-        }).catch(() => console.error("calling off a two-step reset failed"));
+        }).catch(() => {
+          console.error("calling off a two-step reset failed");
+          return true;
+        });
+        // Still waiting, or not known, it would turn two-step login off on its day although its owner logged in (#4355):
+        // the session just opened is closed, and the next login tries again.
+        try {
+          if (ran && (await resetWaits(email))) throw new UnknownReplyError("calling off a two-step reset");
+        } catch (error) {
+          await endSession(id).catch(() => console.error("closing a passkey session whose second step was not applied failed"));
+          throw error;
+        }
       }
+      // As with the emailed link: whatever session this browser held before
+      // is closed, and only the new one is kept.
+      const previous = request.cookies.get(SESSION_COOKIE)?.value;
+      if (previous && previous !== id) await endSession(previous);
       const response = Response.json({ ok: true, next: "/studio" });
       response.headers.append("Set-Cookie", sessionCookie(id));
       response.headers.append("Set-Cookie", `${PASSKEY_COOKIE}=; Path=/api/auth/passkey; Max-Age=0; HttpOnly; SameSite=Strict${secure}`);
@@ -123,10 +134,10 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     // Another change to the same passkeys held them past the wait (lib/passkeys.ts): said so, to try again.
     if (error instanceof LockBusyError) return Response.json({ ok: false, error: "busy" }, { status: 503 });
-    // A record that could not be read in its exact shape (lib/passkeys.ts, CX-123 rule 24): the login is refused, no
+    // A record that could not be read in its exact shape, or a change to it not confirmed (CX-123 rule 24): the login is refused, no
     // session is opened, and the person is told, without detail, that it failed on our side and to try again.
     if (error instanceof UnknownReplyError) {
-      console.error("logging in with a passkey was refused: a record could not be read");
+      console.error("logging in with a passkey was refused: a record could not be read, or a change to it not confirmed");
       return Response.json({ ok: false, error: "server_error" }, { status: 503 });
     }
     console.error("logging in with a passkey failed");

@@ -120,14 +120,14 @@ function paidInvoiceOf(sub: Sub) {
     { type: "subscription", proration: false, amount: sub.amount, discount_amounts: sub.discount ? [{ amount: sub.discount }] : [], period: { start: sub.pe - lengthOf(sub), end: sub.pe } },
   ];
   const paid = lines.reduce((sum, line) => sum + line.amount - line.discount_amounts.reduce((a, d) => a + d.amount, 0), 0);
-  return { id: `in_${id}`, status: "paid", ...ownerOf(sub), amount_paid: paid, subtotal: paid, total: paid, currency: "usd", payment_intent: `pi_${id}`, lines: { data: lines } };
+  return { id: `in_${id}`, status: "paid", ...ownerOf(sub), amount_paid: paid, subtotal: paid, total: paid, currency: "usd", payment_intent: `pi_${id}`, lines: { has_more: false, data: lines } };
 }
 
 /** The member's paid invoices, newest first: a proration-only one on top when it has one. */
 function paidInvoicesOf(sub: Sub) {
   const own = paidInvoiceOf(sub);
   if (!sub.prorationOnlyLast) return [own];
-  return [{ id: `in_${sub.id.slice(4)}pr`, status: "paid", ...ownerOf(sub), amount_paid: 300, subtotal: 300, total: 300, currency: "usd", payment_intent: `pi_${sub.id.slice(4)}pr`, lines: { data: [{ type: "invoiceitem", proration: true, amount: 300, period: { start: sub.pe - 86_400, end: sub.pe } }] } }, own];
+  return [{ id: `in_${sub.id.slice(4)}pr`, status: "paid", ...ownerOf(sub), amount_paid: 300, subtotal: 300, total: 300, currency: "usd", payment_intent: `pi_${sub.id.slice(4)}pr`, lines: { has_more: false, data: [{ type: "invoiceitem", proration: true, amount: 300, period: { start: sub.pe - 86_400, end: sub.pe } }] } }, own];
 }
 
 /** Stripe renews every membership whose period is over by `at`, and retries an open invoice: one with collection paused gets a voided invoice, any other is charged. */
@@ -716,7 +716,7 @@ async function main() {
   await daily(ola, O, 0, 0);
   const olaPaid = (await paidPeriods((await storeForEmail(ola))!)).get("sub_olayear1")!;
   is("the period and amount are the membership line's, not the credit's; the invoice's total caps any refund", [olaPaid.ps, olaPaid.pe, olaPaid.amt, olaPaid.tot], [olaSub.pe - 365 * 86_400, olaSub.pe, 12_000, 9_000]);
-  is("and a line that is a proration is never taken for the membership", membershipLineOf({ lines: { data: [{ type: "invoiceitem", proration: true, amount: 500, period: { start: 1, end: 2 } }] }, subtotal: 500, total: 500 }), null);
+  is("and a line that is a proration is never taken for the membership", membershipLineOf({ lines: { has_more: false, data: [{ type: "invoiceitem", proration: true, amount: 500, period: { start: 1, end: 2 } }] }, subtotal: 500, total: 500 }), null);
 
   part("Addresses the cap does not cover are counted once each, however often they bought");
   const pat = await storeWith("pat", { trial: true });
@@ -744,10 +744,10 @@ async function main() {
   const qPaid = (await paidPeriods((await storeForEmail(qin))!)).get("sub_quinnhalf")!;
   is("the membership's worth is its line less the coupon, as a share of what was paid", [qPaid.amt, qPaid.tot], [1_000, 1_000]);
   is("half its period left is half of the $10 paid, never half of $20", unusedOf(qPaid, S(qDay) * 1000 >= 0 ? qDay : qDay), Math.round((1_000 * (qSub.pe - S(qDay))) / (30 * 86_400)));
-  is("and the rule reads the coupon from the line", membershipLineOf({ lines: { data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [{ amount: 1_000 }], period: { start: 0, end: 30 } }] }, amount_paid: 1_000 })?.amt, 1_000);
+  is("and the rule reads the coupon from the line", membershipLineOf({ lines: { has_more: false, data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [{ amount: 1_000 }], period: { start: 0, end: 30 } }] }, amount_paid: 1_000 })?.amt, 1_000);
   // A coupon on the membership's line only, beside a one-off line at full price: $20 less $10 off, and $10 more, $20 paid.
   // The membership is worth $10 of it; read without the coupon it would be $13.33.
-  is("a coupon on the membership's line beside another line is taken off that line only", membershipLineOf({ lines: { data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [{ amount: 1_000 }], period: { start: 0, end: 30 } }, { type: "invoiceitem", proration: false, amount: 1_000, discount_amounts: [], period: { start: 0, end: 0 } }] }, amount_paid: 2_000 })?.amt, 1_000);
+  is("a coupon on the membership's line beside another line is taken off that line only", membershipLineOf({ lines: { has_more: false, data: [{ type: "subscription", proration: false, amount: 2_000, discount_amounts: [{ amount: 1_000 }], period: { start: 0, end: 30 } }, { type: "invoiceitem", proration: false, amount: 1_000, discount_amounts: [], period: { start: 0, end: 0 } }] }, amount_paid: 2_000 })?.amt, 1_000);
 
   part("The membership's own paid invoice is found behind a proration-only one");
   const rae = await storeWith("raelyn");

@@ -11,7 +11,7 @@ import { done, is } from "./check";
 
 const invoice = (payments: unknown, direct: unknown = null) => ({
   id: "in_closesplit01", object: "invoice", status: "paid", currency: "usd", amount_paid: 10000, payment_intent: direct,
-  lines: { data: [{ type: "subscription", amount: 10000, period: { start: 1_780_000_000, end: 1_782_592_000 } }] },
+  lines: { has_more: false, data: [{ type: "subscription", proration: false, amount: 10000, period: { start: 1_780_000_000, end: 1_782_592_000 } }] },
   payments,
 });
 const paid = (pi: string) => ({ status: "paid", payment: { type: "payment_intent", payment_intent: pi } });

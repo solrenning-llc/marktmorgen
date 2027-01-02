@@ -250,7 +250,12 @@ function soleListedPayment(list: unknown): string | undefined {
   return paid.length === 1 ? paid[0] : "";
 }
 
-/** A member's last paid invoice, as its membership line says, with the payment it was paid by. */
+/**
+ * A member's last paid invoice, as its membership line says, with the payment it was paid by. Null when it is not a
+ * paid membership invoice, or took nothing. One that took an amount, in a currency or for a period that does not read is
+ * unknown and throws (#5177): written down once and for good, the refund could never read it, and an older invoice in
+ * its place would be another period's.
+ */
 export function paidPeriodOf(invoice: Record<string, unknown>, email: string, intent = ""): PaidPeriod | null {
   // The payment it was paid by: on the invoice in older API versions, among its payments (expanded) in newer ones.
   // Only as the invoice's one payment (money review on #4428): exactly one paid among them, from a whole list of rows
@@ -261,14 +266,28 @@ export function paidPeriodOf(invoice: Record<string, unknown>, email: string, in
   // again unless `one` says it was proven so here (Codex X5).
   if (invoice.status !== "paid" || typeof invoice.id !== "string" || !INVOICE_ID.test(invoice.id)) return null;
   const line = membershipLineOf(invoice as Parameters<typeof membershipLineOf>[0]);
-  const tot = typeof invoice.amount_paid === "number" ? invoice.amount_paid : 0;
+  if (!line) return null;
+  const what = "a member's last paid invoice";
+  // A whole number of cents above zero, or membershipLineOf gave no line.
+  const tot = invoice.amount_paid as number;
   const cur = typeof invoice.currency === "string" ? invoice.currency.toLowerCase() : "";
-  if (!line || !(tot > 0) || !cur) return null;
   const direct = idOf(invoice.payment_intent);
   const named = INTENT_ID.test(direct) ? direct : INTENT_ID.test(intent) ? intent : "";
   const listed = soleListedPayment(invoice.payments);
   const pi = listed === undefined ? named : listed && (!named || named === listed) ? listed : "";
-  return { inv: invoice.id, ...(pi ? { pi, one: 1 as const } : {}), amt: line.amt, tot, cur, ps: line.ps, pe: line.pe, e: email };
+  const period: PaidPeriod = { inv: invoice.id, ...(pi ? { pi, one: 1 as const } : {}), amt: line.amt, tot, cur, ps: line.ps, pe: line.pe, e: email };
+  // Kept only when the refund will read it back.
+  if (!paidRowOf(JSON.stringify(period))) throw new UnknownReplyError(what);
+  return period;
+}
+
+/** The last paid period among a member's paid invoices, newest first: an older one is never read once a newer answered. */
+function lastPeriodOf(paid: Record<string, unknown>[], email: string): PaidPeriod | null {
+  for (const invoice of paid) {
+    const period = paidPeriodOf(invoice, email);
+    if (period) return period;
+  }
+  return null;
 }
 
 /** An id as Stripe gives it: a string, or an expanded object's own id; "" when it is neither. */
@@ -306,7 +325,8 @@ function ownInvoices(reply: unknown, sub: string, customer: string, what: string
  * Holds one member for an ending: its open invoices voided and its drafts
  * kept as drafts (marked, so a release can let them go again), so nothing
  * issued before is collected; its last paid invoice that holds its
- * membership written down (up to ten looked back, in one call); then its
+ * membership written down (up to ten looked back, in one call, and one more
+ * for each looked at whose lines Stripe did not give whole); then its
  * collection paused. Every call is taken from the budget first, and its
  * refund's calls are set aside once it is held. Throws when Stripe could not
  * be asked, or listed an invoice that is not the member's own (before any
@@ -327,6 +347,20 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
     const query = new URLSearchParams({ subscription: id, status: "paid", limit: "10" });
     query.append("expand[]", "data.payments");
     paid = ownInvoices(await onAccount("GET", account, `/invoices?${query}`), id, customer, "a paid invoice");
+    // Its paid period read before any write too: an invoice whose money does not read throws here (membershipLineOf),
+    // so nothing is voided, kept or held on it, and the member is tried again whole the next day (f:). The list asked
+    // for paid invoices only, so one that does not say it is paid is unread as well, never passed over for an older one.
+    if (paid.some((invoice) => invoice.status !== "paid")) throw new UnknownReplyError("a member's paid invoices");
+    for (const invoice of paid) {
+      // Stripe lists an invoice's first lines with it, and the rest on their own: those of the one this comes to.
+      if ((invoice.lines as { has_more?: unknown } | null | undefined)?.has_more === true) {
+        if (!(await takeCalls(folder, 1))) return "over";
+        const lines = (await onAccount("GET", account, `/invoices/${encodeURIComponent(invoice.id as string)}/lines?limit=100`)) as { object?: unknown } | null;
+        if (lines?.object !== "list") throw new StripeListUnreadable("an invoice's lines");
+        invoice.lines = lines;
+      }
+      if (paidPeriodOf(invoice, memberEmail(sub))) break;
+    }
   }
   // A void each; a draft kept now and let go again on a release.
   if (!(await takeCalls(folder, open.length + 2 * drafts.length))) return "over";
@@ -339,7 +373,7 @@ async function holdOne(account: string, folder: string, sub: Row, endedAt: numbe
   if (drafts.length) await redisPipeline([["HSET", workKey(folder), `d:${id}`, drafts.map((d) => d.id).join(",")]]);
   const email = memberEmail(sub);
   if (!plan) {
-    const period = paid.map((invoice) => paidPeriodOf(invoice, email)).find((p): p is PaidPeriod => p !== null) ?? null;
+    const period = lastPeriodOf(paid, email);
     // The first reading is the one before any hold (HSETNX).
     if (period) await redisPipeline([["HSETNX", paidKey(folder), id, JSON.stringify(period)]]);
   }

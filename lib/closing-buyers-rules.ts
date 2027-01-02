@@ -98,7 +98,8 @@ export const MEMBERS_AT_ONCE = 5;
  * tests/plan-cost-registry.ts, ORDER_RENEWAL_STOP): its open and draft
  * invoices listed, its last paid invoice read, its hold, its release, and
  * its refund (the payment, the refunds made, the refund). One more is taken
- * for each invoice voided or kept as a draft. Taken from the closing's call
+ * for each invoice voided or kept as a draft, and for each paid one looked at
+ * whose lines Stripe did not give whole. Taken from the closing's call
  * budget before each call (lib/closing-holds.ts); past it a member is not
  * held and is counted for the creator, never silently.
  */
@@ -251,23 +252,60 @@ type InvoiceLine = {
  * period, never a proration (a plan changed mid-period), and its period. Its
  * worth is what was really paid for it: the line's amount less its discounts
  * (a coupon), as its share of what the invoice took (amount_paid, tax and all)
- * against every line's own net. Null when there is none.
+ * against every line's own net. Null when there is none, or the invoice took
+ * nothing.
  */
-export function membershipLineOf(invoice: { lines?: { data?: InvoiceLine[] } | null; subtotal?: unknown; total?: unknown; amount_paid?: unknown }): { amt: number; ps: number; pe: number } | null {
-  const lines = invoice.lines?.data ?? [];
-  const own = lines.find((line) => {
-    const proration = line.proration === true || line.parent?.subscription_item_details?.proration === true;
+export function membershipLineOf(invoice: { lines?: { data?: InvoiceLine[]; has_more?: unknown } | null; subtotal?: unknown; total?: unknown; amount_paid?: unknown }): { amt: number; ps: number; pe: number } | null {
+  const page = invoice.lines;
+  // Sharing amount_paid over only one page can give the membership another item's money. A missing or cut list
+  // is unknown, so the closing retries before any hold or refund; a complete empty list still has no membership.
+  if (!Array.isArray(page?.data) || page.has_more !== false) {
+    throw new Error("a paid invoice's complete line list could not be read");
+  }
+  const lines = page.data;
+  // Every subscription line that is not a proration is the membership's own, read by what it is, never by whether its
+  // figures read (coordinator 7405): if any of them has an amount (net, below) or a period that is text, NaN, past a
+  // safe integer or missing, or an end not after its start, the membership could not be read, so it throws (the member
+  // is tried again, f:) and an older invoice's period is never taken for it. Then the first that cost something once its
+  // discounts are off is the paid one, so an item of US$0, or one a coupon made free, listed first never hides it
+  // (coordinator 7091257612); none is no paid membership.
+  const owns = lines.filter((line) => {
+    // What the line is for: its type, or its parent's in newer API versions, where null is a line no subscription made.
+    if (typeof line.type !== "string" && line.parent !== null && typeof line.parent?.type !== "string") throw new Error("a paid invoice line does not say what it is for");
+    const prorated = line.proration ?? line.parent?.subscription_item_details?.proration;
+    const proration = prorated === true;
     const subscription = line.type === "subscription" || line.parent?.type === "subscription_item_details";
-    return subscription && !proration && typeof line.amount === "number" && line.amount > 0 && typeof line.period?.end === "number";
+    if (subscription && typeof prorated !== "boolean") throw new Error("a paid invoice line does not say whether it is a proration");
+    return subscription && !proration;
   });
+  for (const line of owns) {
+    const start = line.period?.start, end = line.period?.end;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (end as number) <= (start as number)) throw new Error("a paid invoice's membership period could not be read");
+  }
+  // Every line's money is read as whole smallest units (rule 24): an amount or a discount that is text, a fraction,
+  // past a safe integer, or a negative discount, is money that could not be read, never zero, so the share is not
+  // made up; it throws, and the closing tries the member again (lib/closing-holds.ts, f:). The same for what the
+  // invoice took (Codex G-20261119-0634).
+  const net = (line: InvoiceLine) => {
+    if (!Number.isSafeInteger(line.amount)) throw new Error("a paid invoice line's amount could not be read");
+    const discounts = line.discount_amounts ?? [];
+    if (!Array.isArray(discounts) || discounts.some((discount) => !Number.isSafeInteger(discount?.amount) || (discount.amount as number) < 0)) throw new Error("a paid invoice line's discounts could not be read");
+    const amount = discounts.reduce((sum, discount) => sum - (discount.amount as number), line.amount as number);
+    if (!Number.isSafeInteger(amount)) throw new Error("a paid invoice line's net amount could not be read");
+    return amount;
+  };
+  const own = owns.find((line) => net(line) > 0);
   if (!own) return null;
-  const net = (line: InvoiceLine) => (typeof line.amount === "number" ? line.amount : 0) - (line.discount_amounts ?? []).reduce((sum, d) => sum + (typeof d?.amount === "number" ? d.amount : 0), 0);
+  const ps = own.period!.start as number, pe = own.period!.end as number;
   const nets = lines.reduce((sum, line) => sum + net(line), 0);
-  const paid = Number(invoice.amount_paid);
-  const amt = Math.round(nets > 0 && paid > 0 ? (net(own) * paid) / nets : net(own));
-  const ps = Number(own.period?.start), pe = Number(own.period?.end);
-  if (!(amt > 0) || !Number.isFinite(ps) || !(pe > ps)) return null;
-  return { amt, ps, pe };
+  if (!Number.isSafeInteger(nets)) throw new Error("a paid invoice's line total could not be read");
+  const paid = invoice.amount_paid;
+  if (!Number.isSafeInteger(paid) || (paid as number) < 0) throw new Error("what a paid invoice took could not be read");
+  if (paid === 0) return null;
+  // Money taken for lines that come to nothing together: which of it was the membership's cannot be told.
+  if (nets <= 0) throw new Error("a paid invoice's lines could not be read against what it took");
+  const amt = Math.round((net(own) * (paid as number)) / nets);
+  return amt > 0 ? { amt, ps, pe } : null;
 }
 
 /** Totals by currency, for a creator to read. */

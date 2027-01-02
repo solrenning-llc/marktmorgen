@@ -94,7 +94,7 @@ async function main(): Promise<void> {
   is("countRequest asks after the count, with the count, the units and the limit", counted > 0 && alarm > counted && whole > alarm, true);
   // Claude 1's LOW on #3380: a hold refused and given back is not counted, so it rings nothing; the page never waits on
   // the claim, the day's count or the email.
-  const givenBack = traffic.indexOf('if (hold > 0) await giveBackCount(key, hold)');
+  const givenBack = traffic.indexOf('if (hold > 0) await redisPipeline([["DECRBY", key, hold]])');
   const rest = traffic.indexOf("if (hold > 0 && hold < units) alarm(n - hold, units - hold);");
   is("the alarm looks only after a refused hold was given back", givenBack > whole && rest > givenBack, true);
   is("a count given back rings nothing", /if \(spikeMark\(count, by, limit, window, now\) !== null\) afterAnswer\(/.test(traffic) && !traffic.includes("alarm(n, units);\n  if (hold > 0)"), true);

@@ -38,26 +38,22 @@ const real = redis.pipeline.bind(redis);
 /** Everything measured, and the part that reads the program's people (HLEN, HGETALL) with what counts it. */
 const seen = { commands: 0, bytes: 0, hgetall: 0, readCommands: 0, readBytes: 0, publicTaken: 0 };
 let measuring = false;
-/** The units that a give-back's script takes off the store's window (lib/traffic.ts, giveBackCount), or 0 for any other command. */
-const givenBack = (c: (string | number)[]) => (c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:allowance-give-back:") && /^nl:traffic:r:/.test(String(c[3])) ? Number(c[4]) : 0);
 redis.pipeline = (async (commands: (string | number)[][]) => {
   const replies = await real(commands);
   if (measuring) {
     const bytes = Buffer.byteLength(JSON.stringify(commands)) + Buffer.byteLength(JSON.stringify(replies));
-    // The script is billed as itself and the two commands it makes.
-    const billed = commands.length + 2 * commands.filter(givenBack).length;
-    seen.commands += billed;
+    seen.commands += commands.length;
     seen.bytes += bytes;
     const people = commands.some((c) => (c[0] === "HGETALL" || c[0] === "HLEN") && /^nl:aff:[^:]+:people$/.test(String(c[1])));
-    const counting = commands.some((c) => (c[0] === "INCRBY" && /^nl:traffic:r:/.test(String(c[1]))) || givenBack(c));
+    const counting = commands.some((c) => (c[0] === "INCRBY" || c[0] === "DECRBY") && /^nl:traffic:r:/.test(String(c[1])));
     if (people || counting) {
-      seen.readCommands += billed;
+      seen.readCommands += commands.length;
       seen.readBytes += bytes;
     }
     for (const c of commands) {
       if (c[0] === "HGETALL" && /^nl:aff:[^:]+:people$/.test(String(c[1]))) seen.hgetall += 1;
       if (c[0] === "INCRBY" && /^nl:traffic:r:/.test(String(c[1]))) seen.publicTaken += Number(c[2]);
-      seen.publicTaken -= givenBack(c);
+      if (c[0] === "DECRBY" && /^nl:traffic:r:/.test(String(c[1]))) seen.publicTaken -= Number(c[2]);
     }
   }
   return replies;

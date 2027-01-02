@@ -189,6 +189,24 @@ async function main() {
   is("and the folder left over is deleted and taken off the list", [left(seventh), await queued()], [0, []]);
   is("control: the second download of the sale is the same copy", (await stampedCopy(file, sale, shop))?.pathname, copy?.pathname);
 
+  part("The buyer waits for one step of it, not for the whole folder (issue #4137)");
+  const eighth = original();
+  copiesOf(eighth, 200);
+  const real = Date.now;
+  let clock = real();
+  Date.now = () => clock;
+  world.beforeDeletes(() => { clock += 2_000; });
+  errors.length = 0;
+  await bending("SADD", "OK", () => stamp.dropStamped(eighth));
+  is("a removal with no time for all of it, on a list that could not be written, says so", [left(eighth), errors.some((line) => line.includes("nothing will try again"))], [50, true]);
+  await redis.pipeline([["DEL", QUEUE], ["SADD", QUEUE, stamp.copyFolder(eighth)]]);
+  copiesOf(eighth, 200);
+  await stampedCopy(file, { ...sale, reference: "cs_test_r9S7t5A3m1P1" }, shop);
+  is("a new copy deletes fifty of the two hundred", [left(eighth), await queued()], [150, [stamp.copyFolder(eighth)]]);
+  Date.now = real;
+  world.beforeDeletes(() => {});
+  await redis.pipeline([["DEL", QUEUE]]);
+
   // Codex M on #3312 (review 5820239497): a removal that failed queued this file's own folder while a download was
   // stamping it; the retry after the write must never delete the copy it is about to hand over.
   part("A new copy never deletes itself: its own folder waits on the list for a later try");

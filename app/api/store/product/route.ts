@@ -567,7 +567,7 @@ export async function POST(request: NextRequest) {
             );
           });
         }
-        for (const file of filesOnProduct(going)) await dropStamped(file);
+        await dropStamped(...filesOnProduct(going));
       }
     } else if (action === "link") {
       // The link is checked before anything is written, so a product is never

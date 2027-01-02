@@ -940,15 +940,40 @@ type InvoiceRow = {
 };
 
 /**
- * The most pages of the day's paid invoices one renewals pass reads (100 each), as the member scores read
+ * The most pages of each of its two lists one renewals pass reads (100 each), as the member scores read
  * memberships. A cap of its own, not lib/api-read-rules.ts's RENEWAL_PAGES (the numbers' renewals read).
  */
 const AD_RENEWAL_PAGES = 10;
 
 /**
+ * A list of the creator's account, read page by page up to AD_RENEWAL_PAGES, and whether that was all of it. A page in
+ * an unknown shape, or a pass out of time, is a reading not made (CX-123 rule 24): it fails as Stripe not answering
+ * does (the sweep logs it and tries again next pass), never as "no renewals".
+ */
+async function renewalPages(account: string, path: string, deadline: number): Promise<{ rows: unknown[]; whole: boolean }> {
+  const rows: unknown[] = [];
+  let after = "";
+  for (let page = 0; page < AD_RENEWAL_PAGES; page += 1) {
+    // A pass past its deadline asks no page after the first: it fails as a page not read does, and the
+    // sweep tries again next pass, never "no renewals" (Claude 2, review 6707563715 on #3054).
+    if (page > 0 && Date.now() >= deadline) throw new Error("Stripe's paid invoices of the day not read: the pass ran out of time");
+    const listed = await onAccount("GET", account, `${path}${after ? `&starting_after=${encodeURIComponent(after)}` : ""}`);
+    if (!Array.isArray(listed.data)) throw new Error("Stripe gave a page of invoices that is not a list");
+    if (typeof listed.has_more !== "boolean") throw new Error("Stripe gave whether there are more invoices in a shape that cannot be read");
+    rows.push(...listed.data);
+    if (!listed.has_more) return { rows, whole: true };
+    const last = listed.data[listed.data.length - 1] as { id?: unknown } | undefined;
+    if (!last || typeof last.id !== "string") throw new Error("Stripe gave a page of invoices with no last one to go on from");
+    after = last.id;
+  }
+  return { rows, whole: false };
+}
+
+/**
  * Each membership renewal paid in the last day, as a purchase of its own, for
  * a membership whose first checkout carried the buyer's yes: the creator's
- * invoices of the day, every page of them up to AD_RENEWAL_PAGES, read once per
+ * invoices made and paid in the day, and those made before it, when a card that was
+ * declined has gone through since (#6406). Read once per
  * pass, only on a store that sends from the server. A day with more pages than
  * the cap sends the renewals read and then fails for the unread rest.
  */
@@ -957,34 +982,21 @@ export async function sendRenewals(copy: Store, now = Date.now(), deadline = Inf
   const store = await withList(copy);
   if (!store?.statsId || !store.stripeAccountId) return 0;
   const since = Math.floor(now / 1000) - 86400;
-  // A page in an unknown shape, more pages than the cap, or a pass out of time, is a reading not made
-  // (CX-123 rule 24): it fails as Stripe not answering does (the sweep logs it and tries again next pass),
-  // never as "no renewals".
-  const listedRows: InvoiceRow[] = [];
-  let whole = false;
-  let after = "";
-  for (let page = 0; page < AD_RENEWAL_PAGES; page += 1) {
-    // A pass past its deadline asks no page after the first: it fails as a page not read does, and the
-    // sweep tries again next pass, never "no renewals" (Claude 2, review 6707563715 on #3054).
-    if (page > 0 && Date.now() >= deadline) throw new Error("Stripe's paid invoices of the day not read: the pass ran out of time");
-    const listed = await onAccount("GET", store.stripeAccountId, `/invoices?limit=100&status=paid&created[gte]=${since}${after ? `&starting_after=${encodeURIComponent(after)}` : ""}`);
-    if (!Array.isArray(listed.data)) throw new Error("Stripe gave a page of invoices that is not a list");
-    if (typeof listed.has_more !== "boolean") throw new Error("Stripe gave whether there are more invoices in a shape that cannot be read");
-    const pageRows = listed.data as InvoiceRow[];
-    listedRows.push(...pageRows);
-    if (!listed.has_more) {
-      whole = true;
-      break;
-    }
-    const last = pageRows[pageRows.length - 1];
-    if (!last || typeof last.id !== "string") throw new Error("Stripe gave a page of invoices with no last one to go on from");
-    after = last.id;
-  }
-  const count = await sendRenewalRows(store, store.statsId, listedRows, now, deadline);
+  const made = await renewalPages(store.stripeAccountId, `/invoices?limit=100&status=paid&created[gte]=${since}`, deadline);
+  let count = await sendRenewalRows(store, store.statsId, made.rows as InvoiceRow[], now, deadline);
+  // Stripe lists invoices by when they were made, never by when they were paid: its event of the payment says that.
+  if (Date.now() >= deadline) throw new Error("Stripe's invoices paid late not read: the pass ran out of time");
+  const paid = await renewalPages(store.stripeAccountId, `/events?limit=100&type=invoice.paid&created[gte]=${since}`, deadline);
+  const late = paid.rows.map((event) => {
+    const invoice = (event as { data?: { object?: InvoiceRow | null } | null } | null)?.data?.object;
+    if (!invoice || typeof invoice.created !== "number") throw new Error("Stripe gave an invoice's payment in a shape that cannot be read");
+    return invoice;
+  }).filter((invoice) => (invoice.created as number) < since);
+  count += await sendRenewalRows(store, store.statsId, late, now, deadline);
   // More pages than the cap: the renewals read in their exact shape are sent above, each a purchase of its
   // own with its own mark, so nothing unread is taken as absent; the pass still fails for the unread rest,
   // never "no renewals" (Claude 1, independent review on #3054 at 31b99d82: main sent the newest 100).
-  if (!whole) throw new Error(`Stripe has more paid invoices of the day than ${AD_RENEWAL_PAGES} pages; ${count} renewal(s) of the pages read sent`);
+  if (!made.whole || !paid.whole) throw new Error(`Stripe has more paid invoices of the day than ${AD_RENEWAL_PAGES} pages; ${count} renewal(s) of the pages read sent`);
   return count;
 }
 

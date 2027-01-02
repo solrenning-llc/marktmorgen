@@ -52,9 +52,15 @@ export const REQUEST_TITLE = "Payment request";
 const DISPLAY_NAME = "branding_settings[display_name]";
 const SESSION_ID = /^cs_(test|live)_[A-Za-z0-9]{10,200}$/;
 /** A checkout already opened for a request is offered again, rather than a second beside it, while it is this young. */
-const REUSE_SECONDS = 23 * 3_600;
+const REUSE_SECONDS = 21 * 3_600;
 /** Stripe keeps a checkout open from 30 minutes to a day. */
 const MIN_OPEN_SECONDS = 31 * 60;
+/**
+ * How long a request's page at Stripe stays open at most; the request's own page opens another. Two hours less than the
+ * day of checkouts that the five-minute sweep reads (lib/checkout-sweep.ts), so one paid at its last moment by a buyer
+ * who never comes back is still read when the sweep is back at the store within those two hours (#4729).
+ */
+export const LINK_OPEN_MS = 22 * 3_600_000;
 
 /** Where a request is opened and paid: the store's own address or domain, /pay/<id>. */
 export function requestLink(store: Store, request: Pick<PaymentRequest, "id">): string {
@@ -242,7 +248,7 @@ export async function openRequestCheckout(store: Store, id: string, origin: stri
   if (!held) return { ok: false, reason: "busy" };
   try {
     // The checkout opened before, read while Stripe may still hold it open (a day; CHECKOUT_LIFE_MS), never only for
-    // the 23 hours it is given again (Claude 7, 14 November 2026): a second press in the 24th hour opened a second
+    // the 21 hours it is given again (Claude 7, 14 November 2026): a second press after them opened a second
     // checkout beside the first, and a buyer who paid both was charged twice for one request.
     if (SESSION_ID.test(request.session) && now - request.sessionAt < CHECKOUT_LIFE_MS) {
       // The current account may not know a checkout still payable on a previous account.
@@ -255,7 +261,7 @@ export async function openRequestCheckout(store: Store, id: string, origin: stri
       // request or store is a read error, so the buyer is never sent to another request's page and this request is
       // never written down with another's payment.
       if (!ownRequestCheckout(known, request, store)) return { ok: false, reason: "error" };
-      // Within 23 hours, the same page again.
+      // Within 21 hours, the same page again.
       if (known.status === "open" && typeof known.url === "string" && known.url && now - request.sessionAt < REUSE_SECONDS * 1000) return { ok: true, url: known.url };
       if (isSettled(known)) {
         await markPaid(store, request.id, known, now);
@@ -327,7 +333,7 @@ export async function createRequestCheckout(store: Store, request: PaymentReques
     body.set(`line_items[${i}][price_data][product_data][name]`, line.text.slice(0, 250));
   });
   // Never open past the request's own last moment, nor for less than Stripe allows.
-  const closes = Math.floor(Math.min(request.expiresAt, now + 24 * 3_600_000 - 60_000) / 1000);
+  const closes = Math.floor(Math.min(request.expiresAt, now + LINK_OPEN_MS) / 1000);
   body.set("expires_at", String(Math.max(closes, Math.floor(now / 1000) + MIN_OPEN_SECONDS)));
   onlyInstantMethods(body);
   inTheCurrencyShown(body);

@@ -874,13 +874,19 @@ export async function sweepCheckouts(deadline: number, taxPolicyValue: unknown =
   // The buyers' notices of canceled PayPal orders the sender refused, tried again once a run, for every store
   // (lib/paypal-sales.ts, retryCancelNotices): one ZRANGEBYSCORE, and a batch at most.
   await retryPayPalCancelNotices(deadline).catch((error) => console.error("trying canceled PayPal orders' notices again failed", error));
-  // The stores with open payment requests, read once a run.
-  const requesting = await storesWithRequests().catch(() => new Set<string>());
   // Pending affiliate links the stores' own listings no longer bring (past their checkout's day, a store this run does
   // not reach), first, inside the run's deadline (lib/affiliates.ts notePendingDue, owner's decision 6).
   counts.failed += await notePendingDue(Math.floor(Date.now() / 1000), deadline).catch((error: unknown) => {
     console.error("reading the pending affiliate links' list failed", describe(error));
     return 0;
+  });
+  // The stores with open payment requests, read once a run. Not read, they are not "none" (#4729): the run says that it
+  // failed, the other stores are swept, and a store that only takes requests stays on that list for the next time that
+  // the sweep reaches it. A request's page at Stripe closes two hours before the day read here ends (lib/payment-requests.ts).
+  const requesting = await storesWithRequests().catch((error: unknown) => {
+    counts.failed += 1;
+    console.error("the list of stores with open payment requests did not read; those that only take requests wait for another run", describe(error));
+    return new Set<string>();
   });
   // Redis's SCAN may hand back the same key on more than one page (and a store
   // moving between addresses is seen under both), so each store is swept at

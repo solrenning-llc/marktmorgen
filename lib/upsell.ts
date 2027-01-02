@@ -832,17 +832,19 @@ async function settleOne(
     const meta = pi.metadata as Record<string, string> | null;
     if (meta?.parent !== session || (meta?.step ?? "") !== slot) return null;
     const id = typeof pi.id === "string" ? pi.id : record.pi;
-    if (pi.status === "succeeded" || pi.status === "requires_payment_method" || pi.status === "canceled") {
-      await unwatchPending(store, session, slot);
-    }
+    // What follows, then how it went, then off the job's list (#4658): stopped anywhere before the end, the offer is still
+    // waiting and listed, and the next look does it all again. Each thing that follows is done once for a payment.
+    const settle = async (state: "paid" | "failed") => {
+      if (await writeUpsell(session, slot, { ...record, pi: id, state })) await unwatchPending(store, session, slot);
+    };
     if (pi.status === "succeeded") {
-      await writeUpsell(session, slot, { ...record, pi: id, state: "paid" });
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
       if (target) await afterPaid(store, session, slot, target, pi, email);
       else await creditCharge(store, session, slot, pi);
+      await settle("paid");
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
-      await writeUpsell(session, slot, { ...record, pi: id, state: "failed" });
+      await settle("failed");
     } else {
       // Still pending: told as checking while Stripe says processing, as not confirmed while it waits on the buyer.
       const waiting = pi.status === "processing" ? "processing" : pi.status === "requires_action" ? undefined : record.waiting;

@@ -17,7 +17,7 @@
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
 import { addProduct, storeForHandle, claimHandle, ensureStatsId, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
-import { readUpsell, settlePendingOffers, takeUpsell, newUpsellKey } from "@/lib/upsell";
+import { readUpsell, settlePendingOffers, settleUpsells, takeUpsell, newUpsellKey } from "@/lib/upsell";
 import { shownRef } from "./upsell-ref-fixture";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -159,6 +159,64 @@ async function main(): Promise<void> {
   is("RED: the confirmation is sent (afterPaid ran)", emails.length > before, true);
   is("and off the job's list", await listed("cs_test_settlelate000001"), null);
 
+  part("Was RED (#4658): the thanks page's write of how it went fails on its way: the offer stays on the job's list, and the next look finishes it");
+  {
+    const plain = redis.pipeline.bind(redis);
+    /** Runs `body` while a command that `met` names fails on its way, or is not done and answered in a way that does not say so. */
+    const failing = async (met: (command: (string | number)[]) => boolean, body: () => Promise<unknown>, quietly = false) => {
+      redis.pipeline = async (list: (string | number)[][]) => {
+        if (list[0] && met(list[0])) {
+          if (quietly) return [{ unclear: true }] as never;
+          throw new Error("synthetic: the database does not answer");
+        }
+        return plain(list);
+      };
+      await body();
+      redis.pipeline = plain;
+    };
+    const standing = async (session: string) => [(await readUpsell(session))?.state, (await listed(session)) !== null];
+    let n = 20;
+    for (const [who, look] of [["the thanks page", (session: string) => settleUpsells(store, session)], ["the job", job]] as const) {
+      for (const [ends, state] of [["succeeded", "paid"], ["canceled", "failed"], ["requires_payment_method", "failed"]] as const) {
+        const waits = async () => {
+          const session = `cs_test_settlelate0000${(n += 1)}`;
+          ahead = 0;
+          nextCharge = "processing";
+          sessions[session] = paidCheckout(session, front, browser.fingerprint);
+          await take(session, "kit001", "yes");
+          made[made.length - 1].status = ends;
+          ahead = 5 * 60_000;
+          return session;
+        };
+        if (who === "the thanks page") {
+          const plainly = await waits();
+          await look(plainly);
+          is(`${who}, ${ends}, written: off the list with the same look`, await standing(plainly), [state, false]);
+        }
+        for (const quietly of [false, true]) {
+          const first = await waits();
+          const from = emails.length;
+          const sent = state === "paid" ? 1 : 0;
+          await failing(([op, , row]) => op === "SET" && String(row).startsWith(`{"state":"${state}"`), () => look(first), quietly);
+          is(`${who}, ${ends}, not written${quietly ? ", and the answer does not say so" : ""}: what was paid is handed over, and the offer still waits on the list`, [...(await standing(first)), emails.length - from], ["pending", true, sent]);
+          ahead = 3 * 60 * 60_000;
+          await job();
+          is("the job's next look writes it down, and hands nothing over twice", [...(await standing(first)), emails.length - from], [state, false, sent]);
+        }
+        const second = await waits();
+        const from = emails.length;
+        await failing(([op, key]) => op === "ZREM" && key === "nl:upsell:pending", () => look(second).catch(() => undefined));
+        is(`${who}, ${ends}, written, and taking it off the list fails: handed over all the same`, [...(await standing(second)), emails.length - from], [state, true, state === "paid" ? 1 : 0]);
+        ahead = 3 * 60 * 60_000;
+        await job();
+        is("and the job's next look only takes it off", [...(await standing(second)), emails.length - from], [state, false, state === "paid" ? 1 : 0]);
+      }
+    }
+    redis.run(["DEL", "nl:upsell:pending"]);
+    ahead = 0;
+    nextCharge = "processing";
+  }
+
   part("What one late look costs");
   ahead = 0;
   nextCharge = "processing";
@@ -180,6 +238,30 @@ async function main(): Promise<void> {
   const looks = stripeReads.filter((path) => path.endsWith(id)).length - looksBefore + 1;
   is("still processing all week: looked at no more than its declared number of times after the second day", looks <= OFFER_WATCH_LOOKS_MOST, true);
   is("and let go by the eighth day", await listed("cs_test_settlelate000004"), null);
+  // A result written down costs what it did before (#4658), in another order. One not written is looked at again, and what
+  // was handed over already is asked about once more: eight commands a look before, eleven here.
+  for (const [n, ends, how, most] of [["91", "canceled", "written", [8, 1]], ["92", "canceled", "not written", [7, 7]], ["93", "succeeded", "written", [17, 1]], ["94", "succeeded", "not written", [16, 11]]] as const) {
+    const looked = `cs_test_settlelate0000${n}`;
+    ahead = 0;
+    sessions[looked] = paidCheckout(looked, front, browser.fingerprint);
+    await take(looked, "kit001", "yes");
+    made[made.length - 1].status = ends;
+    ahead = 5 * 60_000;
+    const bills: number[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      bills.push(0);
+      redis.pipeline = async (list: (string | number)[][]) => {
+        bills[i] += list.length;
+        if (how === "not written" && list[0]?.[0] === "SET" && /^\{"state":"(failed|paid)"/.test(String(list[0][2]))) throw new Error("synthetic: the database does not answer");
+        return plain(list);
+      };
+      await settlePendingOffers(storeForHandle, Date.now() + 60_000);
+      redis.pipeline = plain;
+      ahead += 3 * 60 * 60_000;
+    }
+    is(`${ends}, ${how}: ${bills.join(" commands, and the look after ")}`, [bills.every((bill, i) => bill <= most[i]), (await listed(looked)) !== null], [true, how === "not written"]);
+    redis.run(["DEL", "nl:upsell:pending"]);
+  }
 
   part("RED: every look at one waiting offer, from its first minute to its last day, inside a declared cost");
   ahead = 0;

@@ -65,7 +65,6 @@ async function main() {
     ["its amount null", { amount_total: null }],
     ["its amount as text", { amount_total: "4900" }],
     ["its money missing", { currency: undefined }],
-    ["its totals missing", { total_details: undefined }],
     ["its discount missing", { total_details: {} }],
     ["its discount null", { total_details: { amount_discount: null } }],
     ["its discount as text", { total_details: { amount_discount: "900" } }],
@@ -88,10 +87,11 @@ async function main() {
     events = [
       { id: "evt_Coupon", type: "checkout.session.completed", created: 1_790_000_100, data: { object: without(session("cs_coupon01"), { total_details: { amount_discount: 900 } }) } },
       { id: "evt_NoTotals", type: "checkout.session.completed", created: 1_790_000_000, data: { object: without(session("cs_nototals01"), { total_details: null }) } },
+      { id: "evt_NoneSaid", type: "checkout.session.completed", created: 1_789_999_900, data: { object: without(session("cs_nonesaid01"), { total_details: undefined }) } },
     ];
     await watchStripe(Date.now() + 10_000);
     const sent = (await recentMessages(store, "sale.completed", 10)).map((m) => m.data as Record<string, unknown>);
-    is("a discount is sent as it is, and totals Stripe says are null are no discount", Object.fromEntries(sent.map((d) => [d.checkout_session, d.discount_cents])), { cs_coupon01: 900, cs_nototals01: 0 });
+    is("a discount is sent as it is, and with no totals it is null, as the API says it", Object.fromEntries(sent.map((d) => [d.checkout_session, d.discount_cents])), { cs_coupon01: 900, cs_nototals01: null, cs_nonesaid01: null });
   }
 
   part("A one-click offer");
@@ -120,6 +120,16 @@ async function main() {
     is(`${what}: only the whole one is sent`, sent.map((d) => [d.charge, d.amount_refunded_cents, d.amount_cents, d.currency]), [["ch_GoodRefund", 1000, 4900, "eur"]]);
   }
 
+  {
+    const store = await setup(["refund.issued"]);
+    events = [
+      { id: "evt_Later", type: "charge.refunded", created: 1_790_000_100, data: { object: refund("ch_Later"), previous_attributes: {} } },
+      { id: "evt_Unread", type: "checkout.session.completed", created: 1_790_000_000, data: { object: without(session("cs_unread01"), { total_details: {} }) } },
+    ];
+    await watchStripe(Date.now() + 10_000);
+    is("with no endpoint that hears of sales, a discount that does not read holds nothing back", (await recentMessages(store, "refund.issued", 10)).map((m) => (m.data as Record<string, unknown>).charge), ["ch_Later"]);
+  }
+
   const before: [string, unknown, number | null][] = [
     ["a second refund, after one of 400", { amount_refunded: 400 }, 600],
     ["what was refunded before it not said", {}, 1000],
@@ -129,6 +139,9 @@ async function main() {
     ["below zero", { amount_refunded: -400 }, null],
     ["in parts of a cent", { amount_refunded: 400.5 }, null],
     ["more than is refunded now", { amount_refunded: 1100 }, null],
+    ["as much as is refunded now", { amount_refunded: 1000 }, null],
+    ["what changed given as text", "text", null],
+    ["what changed given as a list", [], null],
   ];
   for (const [what, previous_attributes, cents] of before) {
     const store = await setup(["refund.issued"]);

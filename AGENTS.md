@@ -638,6 +638,8 @@ Decisões do dono, dadas à sessão "revisores" do Claude 2 em 31/12/2026, horá
 
 (d) **Servidor dos revisores depois** (por volta das 15h17): "Sim, deixe o servidor para depois de abrir as vendas".
 
+(e) **A Europa continua na fila** (dono, 02/01/2027, por volta das 10h55), nas palavras dele: "Quero esclarecer que a construção das coisas da europa nao foram canceladas, continuam na fila, apenas foram colocadas para mais atras na fila, um lugar na fila após a abertura de vendas nos estados unidos". Nada da seção IV é cancelado, e nenhum item, PR ou issue é fechado por ser da Europa ou do Reino Unido. Os itens 789 [IV1], 790 [IV2] e 793 [IV3] de docs/codex-queue.md, no que só serve à venda na UE e no Reino Unido, deixam de ser condição da abertura nos Estados Unidos e passam para o lugar seguinte ao dela; os textos da fila que os põem antes ficam como histórico nesse ponto. O que já está no main continua lá, desligado. Os erros conhecidos desse código seguem (b) e (c).
+
 **Estado (regra VR):** decisões registradas; nenhuma venda aberta. O tratamento "abaixo do limite" para os Estados Unidos, o contador por estado ligado ao checkout e a recusa única por país ainda não estão construídos. **Depende do dono:** quais compradores de outros países ficam recusados no início e se só entram criadores dos Estados Unidos, o que decide quais provas a conta da Stripe precisa (seção SR).
 
 Esta seção não muda nenhum preço, limite, comissão, trava ou flag: `PLANS_ON_SALE` e `OPENING_REQUESTED` continuam false, e quem autoriza a abertura é o dono.

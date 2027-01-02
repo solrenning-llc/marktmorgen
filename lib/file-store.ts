@@ -119,14 +119,24 @@ export async function writeFileWhole(pathname: string, bytes: Uint8Array, conten
   await blob.put(pathname, Buffer.from(bytes), { access: "private", contentType, addRandomSuffix: false, allowOverwrite: true });
 }
 
+/** From when (ms) what is asked about was put there; `other` hears of each thing that was there before. */
+export type Since = { at: number; other: () => void };
+
 /**
  * Every path kept under a prefix, in the store the prefix belongs to. Throws when it cannot be read, or when a
  * page is not in its exact shape (CX-123 rule 24): "has more" without a new cursor, a cursor handed out twice, a
  * page that does not say whether more follows, or a path outside the prefix is unknown, never the end of the
  * folder, so a caller deleting what is listed never takes a partial folder for the whole one. `maxPages` (a
- * thousand paths a page) bounds what one listing may ask: a folder with more throws, never read further.
+ * thousand paths a page) bounds what one listing may ask: a folder with more throws, never read further. `since`
+ * leaves out the files written before it; one whose own date does not read throws.
  */
-export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY): Promise<string[]> {
+export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFINITY, since?: Since): Promise<string[]> {
+  const asked = (at: number) => {
+    if (since && !Number.isFinite(at)) throw new Error("when a stored file was written could not be read");
+    if (!since || at >= since.at) return true;
+    since.other();
+    return false;
+  };
   const out: string[] = [];
   const seen = new Set<string>();
   let pages = 0;
@@ -140,7 +150,7 @@ export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFIN
       nextPage();
       const page = await listVault(prefix, cursor);
       if (!page) throw new Error("the file store could not be listed");
-      out.push(...page.files.map((file) => file.pathname));
+      out.push(...page.files.filter((file) => asked(file.at)).map((file) => file.pathname));
       cursor = page.cursor ?? undefined;
       if (cursor !== undefined && seen.has(cursor)) throw new Error("incomplete file store listing");
       if (cursor !== undefined) seen.add(cursor);
@@ -154,7 +164,7 @@ export async function listFiles(prefix: string, maxPages = Number.POSITIVE_INFIN
     if (!page || !Array.isArray(page.blobs) || typeof page.hasMore !== "boolean") throw new Error("invalid storage listing");
     for (const entry of page.blobs) {
       if (!entry || typeof entry.pathname !== "string" || !entry.pathname.startsWith(prefix)) throw new Error("invalid storage entry");
-      out.push(entry.pathname);
+      if (asked(new Date(entry.uploadedAt).getTime())) out.push(entry.pathname);
     }
     if (!page.hasMore) return out;
     if (typeof page.cursor !== "string" || !page.cursor || seen.has(page.cursor)) throw new Error("incomplete storage listing");

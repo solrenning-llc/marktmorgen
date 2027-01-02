@@ -65,7 +65,7 @@ export async function POST(request: NextRequest) {
     if (!result.ok) {
       return Response.json(
         { ok: false, error: result.reason, limit: "limit" in result ? result.limit : undefined },
-        { status: result.reason === "already" || result.reason === "left" || result.reason === "too_many" ? 409 : 400 },
+        { status: result.reason === "already" || result.reason === "too_many" ? 409 : 400 },
       );
     }
     // An invite accepted before signing up (lib/creator-invites.ts) counts for

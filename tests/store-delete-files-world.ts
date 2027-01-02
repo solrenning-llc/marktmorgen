@@ -1,5 +1,7 @@
 /** A file store in memory for tests/store-delete-files.test.ts: what it keeps, listed and deleted as Vercel Blob does. */
 export const files = new Map<string, number>();
+/** When a file was written (ms), for a test that says so; long ago otherwise. NaN is a date that does not read. */
+export const written = new Map<string, number>();
 export const state = { failing: false, listFailing: false, cutOff: false };
 
 export async function del(pathnames: string | string[]): Promise<void> {
@@ -11,7 +13,7 @@ export async function del(pathnames: string | string[]): Promise<void> {
 export async function list(options: { prefix?: string } = {}) {
   if (state.listFailing) throw new Error("the file store did not answer");
   const prefix = options.prefix ?? "";
-  const blobs = [...files.entries()].filter(([pathname]) => pathname.startsWith(prefix)).map(([pathname, size]) => ({ pathname, size, url: "", downloadUrl: "", uploadedAt: new Date(0) }));
+  const blobs = [...files.entries()].filter(([pathname]) => pathname.startsWith(prefix)).map(([pathname, size]) => ({ pathname, size, url: "", downloadUrl: "", uploadedAt: new Date(written.get(pathname) ?? 0) }));
   return { blobs, hasMore: false, cursor: undefined };
 }
 export async function head(pathname: string) {

@@ -1475,10 +1475,7 @@ async function pruneIndex(key: string, owners: Owners, reuse: Reuse, page: Map<s
   }
   for (let i = 0; i < gone.length; i += 200) {
     const some = gone.slice(i, i + 200);
-    const count = countOf(repliesFor(await redisPipeline([[op, key, ...some]]), 1)?.[0]);
-    // Not known to be out (rule 24): the page is read again, as for a member an id names below. What stays on a list for
-    // good can keep an address from ever being used again (lib/store.ts heldByAnother).
-    if (count === null || count > some.length) throw new UnknownReplyError("a closing store's members taken out of a list");
+    await redisPipeline([[op, key, ...some]]);
   }
   let taken = gone.length;
   for (const { held, members } of guarded.values()) {

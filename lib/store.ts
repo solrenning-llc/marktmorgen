@@ -49,7 +49,7 @@ import { cache } from "react";
 import { pointDomain } from "@/lib/domains";
 import { rememberListing } from "@/lib/directory-index";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { UnknownReplyError, countOf, countWithin, repliesFor, stringList } from "@/lib/redis-reply";
+import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type FencedChange, type Held, LockBusyError, applyIfHeld, deleteIfHeldOnly, holdLock, releaseLock, releaseLockStrict, setIfHeld, takeLock } from "@/lib/redis-lock";
 import { storeLockWaitMs } from "@/lib/store-lock-wait";
 import {CONTRACT_ADMISSION_COVERAGE,canonicalFinancialSnapshot} from "@/lib/contract-funding-rules";
@@ -374,6 +374,8 @@ export type Store = {
    */
   extra: boolean;
   createdAt: string;
+  /** When the store last moved to another address (ms, moveAccount): its files stay in the folders of the one it left. */
+  movedAt?: number;
   /** First explicit draft publication observed after activation tracking began; absent for older stores. */
   firstOfferPublishedAt?: string;
   /** True only for stores registered after activation tracking was installed. */
@@ -981,8 +983,6 @@ const accountKey = async (email: string) =>
   `nl:account:stores:${(await sha256Hex(`nimbus-account-stores:${email.toLowerCase()}`)).slice(0, 40)}`;
 
 const storeIdKey = (sid: string) => `nl:store:id:${sid}`;
-/** The first stores that moved away from an address, by id, under the name of the folder their files stay in (#6025). */
-const leftKey = (folder: string) => `nl:store:left:${folder}`;
 
 /** A store's own id: the same shape as the other ids a store carries. */
 export const STORE_ID_PATTERN = /^[0-9a-f]{32}$/;
@@ -1030,6 +1030,13 @@ export async function storeFolder(email: string): Promise<string> {
  */
 export async function imageFolder(email: string): Promise<string> {
   return (await sha256Hex(`nimbus-images:${email.toLowerCase()}`)).slice(0, 24);
+}
+
+/**
+ * Since when (ms) a store is kept under its key: its opening, or its last move to another address; 0 when neither reads.
+ * From the start of that second, since a file's own date may say no more. */
+export function heldSince(store: Pick<Store, "createdAt" | "movedAt">): number {
+  return Math.floor(Math.max(Date.parse(store.createdAt) || 0, store.movedAt ?? 0) / 1000) * 1000;
 }
 
 /** A record's held links, and the entries it could not read, kept as they are (lib/takedown-hold.ts). */
@@ -1231,6 +1238,8 @@ function parseStore(raw: unknown): Store | null {
       // Stores written before this existed were never disconnected after it.
       paypalStoppedAt: Number.isSafeInteger(value.paypalStoppedAt) && (value.paypalStoppedAt as number) > 0 ? (value.paypalStoppedAt as number) : 0,
       paypalPast: parsePayPalSeller(value.paypalPast),
+      // Last, where a move writes it: what a broken move left is compared as text (settleDoubledStore).
+      ...(Number.isSafeInteger(value.movedAt) && (value.movedAt as number) > 0 ? { movedAt: value.movedAt as number } : {}),
     };
   } catch {
     return null;
@@ -2031,12 +2040,12 @@ function recordJson(store: Store): string {
 }
 
 /**
- * A store record's fingerprint without its address: what a move writes at its
+ * A store record's fingerprint without its address and the time it came to it: what a move writes at its
  * new address, so that a copy left behind by a broken move can be known for
  * one nobody edited since (settleDoubledStore).
  */
 export async function copyPrint(store: Store): Promise<string> {
-  return sha256Hex(`nimbus-move-copy:${recordJson({ ...store, email: "" })}`);
+  return sha256Hex(`nimbus-move-copy:${recordJson({ ...store, email: "", movedAt: undefined })}`);
 }
 
 function byteLength(text: string): number {
@@ -2322,22 +2331,9 @@ export async function moveAllStores(deadline: number): Promise<MoveCounts> {
   return counts;
 }
 
-/**
- * Whether the files of another store, one that moved to another address, are in the folders named from this one (#6025),
- * from two answers about its leftKey: how many stores it names, and whether this one is among them. Two stores never
- * share those folders: closing one empties them, and the other would lose its files. A store leaves the list after it is
- * deleted, with the daily walk of its records, so until then its folders are nobody else's. An answer that does not read
- * throws (rule 24).
- */
-function heldByAnother(many: unknown, among: unknown): boolean {
-  const [stores, own] = [countOf(many), existsReply(among)];
-  if (stores === null || own === null) throw new UnknownReplyError("the stores that moved away from an address");
-  return stores > own;
-}
-
 export type ClaimResult =
   | { ok: true; store: Store }
-  | { ok: false; reason: "taken" | "reserved" | "shape" | "already" | "left" };
+  | { ok: false; reason: "taken" | "reserved" | "shape" | "already" };
 
 /**
  * Reserves a handle for a creator and creates their first store.
@@ -2358,9 +2354,6 @@ export async function claimHandle(
 
   const existing = await storeForEmail(email);
   if (existing) return { ok: false, reason: "already" };
-  // Read after the record above: a move writes this down before it takes that record away.
-  const left = repliesFor(await redisPipeline([["SCARD", leftKey(await storeFolder(email))]]), 1);
-  if (heldByAnother(left?.[0], 0)) return { ok: false, reason: "left" };
 
   const [taken] = await redisPipeline([
     ["SET", handleKey(handle), email.toLowerCase(), "NX"],
@@ -3026,7 +3019,7 @@ export async function clearStripeAccount(
 
 export type MoveResult =
   | { ok: true; store: Store }
-  | { ok: false; reason: "none" | "same" | "taken" | "left" | "closing" };
+  | { ok: false; reason: "none" | "same" | "taken" | "closing" };
 
 /**
  * The closing's final line, the walk's line and the line of stores whose members are held, by value: the same keys as
@@ -3145,7 +3138,7 @@ async function putBack(one: MovedStore, landed: boolean): Promise<boolean> {
  * copyPrint noted with the move's record, and its whole stored record exactly
  * what its reader gives back, at its own address), however the store itself changed
  * since (its daily jobs and Stripe's answers write to it by its id); without
- * that print, only when the two records are the same but for the address.
+ * that print, only when the two records are the same but for the address and the time of the move.
  * A copy somebody edited is never deleted: null is answered and the record
  * stays for a person (scripts/move-repair.mjs). Answers the address that
  * keeps it, or null when that cannot be told.
@@ -3162,7 +3155,7 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
       const home = typeof points === "string" ? points.toLowerCase() : "";
       if ((home !== from && home !== to) || byId !== home) return null;
       // The copy left behind: deleted only while it is still what the move wrote (review of #2140), or, with no
-      // print noted, while both records are the same but for the address.
+      // print noted, while both records are the same but for the address and the time of the move.
       const left = home === from ? b : a;
       const leftAt = home === from ? to : from;
       // With a print, the whole stored record is compared too, not only its print, which is taken without the
@@ -3172,7 +3165,7 @@ export async function settleDoubledStore(fromEmail: string, toEmail: string, cop
       if (!record) throw new UnknownReplyError("a doubled store's losing copy");
       const untouched = record[0] === recordJson(left) && (copy
         ? (await copyPrint(left)) === copy
-        : recordJson({ ...a, email: "" }) === recordJson({ ...b, email: "" }));
+        : recordJson({ ...a, email: "", movedAt: undefined }) === recordJson({ ...b, email: "", movedAt: undefined }));
       if (!untouched) return null;
       const read = repliesFor(await redisPipeline([["SMEMBERS", await accountKey(from)]]), 1);
       // Rule 30: the same exact read as accountStores; an unknown member stops the repair before any write.
@@ -3224,29 +3217,22 @@ export async function moveAccount(
     // A store in its closing keeps its address until its records are erased, or its plan runs again and its members are let go; one with a break set, until the break is taken back or over (closingUnderway).
     if (await closingUnderway(store)) return { ok: false, reason: "closing" };
     // The address it is moving to must not already own a store of its own.
-    // Its files stay in the folders of the address it leaves, so no other store may start or move there (heldByAnother).
-    // Written down before anything changes: of a move that then stops, it names the store that is still there.
-    const leaves = ["SADD", leftKey(await storeFolder(from)), store.sid];
-    const named = STORE_ID_PATTERN.test(store.sid) ? [["GET", storeIdKey(store.sid)], leaves] : [];
+    const named = STORE_ID_PATTERN.test(store.sid) ? [["GET", storeIdKey(store.sid)]] : [];
     const read = repliesFor(await redisPipeline([
       ["GET", await ownerKey(to)],
       ["SCARD", await accountKey(to)],
-      ["SCARD", leftKey(await storeFolder(to))],
-      ["SISMEMBER", leftKey(await storeFolder(to)), store.sid],
       ...named,
-    ]), 4 + named.length);
+    ]), 2 + named.length);
     // A count that does not read is unknown (rule 24), never NaN passed as "it owns no store".
     const theirs = read ? countOf(read[1]) : null;
     if (!read || theirs === null) throw new UnknownReplyError("the stores of the address moved to");
-    if (named.length && countWithin(read[5], leaves) === null) throw new UnknownReplyError("the leaving of an address, written down");
     const existing = read[0];
     if ((typeof existing === "string" && existing) || theirs > 0) {
       return { ok: false, reason: "taken" };
     }
-    if (heldByAnother(read[2], read[3])) return { ok: false, reason: "left" };
     // The store's id was saved and the id's own key was not (ensureStoreId): written before anything else, as a copy
     // is taken back, and a stopped move repaired, only while that key leads to the store.
-    if (read[4] === null && !(await setIfHeld(held, storeIdKey(store.sid), from, { absent: true }))) throw new StoreBusyError();
+    if (read[2] === null && !(await setIfHeld(held, storeIdKey(store.sid), from, { absent: true }))) throw new StoreBusyError();
 
     // The account's other stores go with it. Their keys do not contain the
     // address, so only the owner written inside each one changes — each read
@@ -3254,7 +3240,7 @@ export async function moveAccount(
     // made to one of them in the same instant is neither lost nor undone.
     const refs = (await accountStores(from)).filter((other) => other.extra).map(storeRef);
     return withStores(refs, async (others) => {
-      const next: Store = { ...store, email: to };
+      const next: Store = { ...store, email: to, movedAt: Date.now() };
       const moved = others.map(({ store: other, held: lock }) => ({ before: other, next: { ...other, email: to }, lock }));
       // The same checks as every other write (guardRecord), before anything is
       // written: each record keeps its catalog and every product in it.

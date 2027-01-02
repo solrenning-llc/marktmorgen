@@ -184,14 +184,13 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
   } catch (error) {
     console.error("moving the ways in refused");
     // Passkeys that could not be put back cleanly: the move is kept marked until it is repaired.
-    const split = error instanceof MoveSplitError;
-    if (split) broke();
-    const undone = (await undo()) && !split;
+    if (error instanceof MoveSplitError) broke();
+    const undone = await undo();
     // The new address's sessions could not be read (lib/two-step.ts moveTwoStep; review of #2556 at df8030300):
     // it holds no way in of its own, so that is never what the person is told. Put back cleanly, the account
     // stays where it was; otherwise it is kept marked to repair, said as an account in the middle of a move.
     if (error instanceof SessionsUnknownError) return away(undone ? "/signin?status=move-unread" : "/signin?status=move-busy");
-    return away(undone ? "/signin?status=move-has-login" : "/signin?status=move-busy");
+    return away("/signin?status=move-has-login");
   }
 
   let sessionId: string;
@@ -210,8 +209,8 @@ async function finishMove(from: string, to: string, op: string, link: string, aw
   try {
     const result = await moveAccount(from, to, (copy) => noteMoveCopy(from, to, copy, op));
     if (!result.ok) {
-      // "Nothing was changed" only once the ways in are back: otherwise it is an account in the middle of a move.
-      return away(`/signin?status=move-${(await undo()) ? result.reason : "busy"}`);
+      await undo();
+      return away(`/signin?status=move-${result.reason}`);
     }
     // What belongs to the person rather than to a store goes with them: the
     // teams they are on, the browsers they sign in from, the recovery address.

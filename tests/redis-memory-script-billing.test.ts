@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { LIKE_PRESS } from "@/lib/community";
 import { ORDER_WRITE, ORDER_WRITE_IF_NEW, ORDER_WRITE_IF_SAME, ORDER_WRITE_IF_STORE_LIVE, ORDER_WRITE_ONCE } from "@/lib/order-data";
 import { MemoryRedis } from "@/lib/redis-memory";
+import { STORE_FOR_HIT } from "@/lib/store";
 
 const WRONGTYPE = "WRONGTYPE Operation against a key holding the wrong kind of value";
 const INTEGER = "ERR value is not an integer or out of range";
@@ -52,6 +53,7 @@ const door = ["EVAL", DOOR, "2", "day", "addr", "5", "1000", "10", "1", "60", "5
 const refuse = ["EVAL", REFUSE, "1", "k", "f", "5", "5", "9999999999"];
 const sessionRefuse = ["EVAL", SESSION_REFUSE, "1", "k", "5"];
 const take = ["EVAL", TAKE, "1", "k", "1", "5", "10", "100"];
+const hit = ["EVAL", STORE_FOR_HIT, "1", "k", "", "", "100"];
 const RUNS: Run[] = [
   { name: "ERASED_WITHIN, no print", setup: [], eval: within, calls: 1, reply: 0 },
   { name: "ERASED_WITHIN, prints of another kind", setup: [["SET", "list", "x"]], eval: within, calls: 1, reply: null, error: WRONGTYPE },
@@ -73,6 +75,9 @@ const RUNS: Run[] = [
   // billing the HMGET that Redis runs, bills and refuses.
   { name: "GRANT_UNLESS_ERASED, erased prints of another kind", setup: [["SET", "erased", "x"]], eval: grant, calls: 1, reply: null, error: WRONGTYPE },
   { name: "GRANT_UNLESS_ERASED, granted", setup: [], eval: grant, calls: 3, reply: [1] },
+  // Issue #6067: the GET inside STORE_FOR_HIT, which was not billed.
+  { name: "STORE_FOR_HIT, no store", setup: [], eval: hit, calls: 1, reply: null },
+  { name: "STORE_FOR_HIT, a record that does not read", setup: [["SET", "k", "x"]], eval: hit, calls: 1, reply: "" },
   { name: "STOCK_BIND, a record of another kind", setup: [["SET", "live", "ref"], ["SET", "k1", "x"]], eval: bind, calls: 3, reply: null, error: WRONGTYPE },
   { name: "STOCK_BIND, bound", setup: [["SET", "live", "ref"], ["HSET", "k1", "pend", "1"]], eval: bind, calls: 4, reply: 1 },
   { name: "studio-demo door, the day of another kind", setup: [["SET", "day", "x"]], eval: door, calls: 1, reply: null, error: WRONGTYPE },

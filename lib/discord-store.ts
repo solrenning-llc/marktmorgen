@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { orderWrite } from "@/lib/order-data";
+import { orderWrite, orderWriteIfHeld } from "@/lib/order-data";
 import { emailKey, storeKey } from "@/lib/learn";
 import { normaliseEmail } from "@/lib/auth";
 import type { Store } from "@/lib/store";
@@ -190,8 +190,8 @@ export async function forgetServer(room: string, sid: string): Promise<number> {
   // Only the people read, with their address links and due entries, are deleted; then the list must be empty. Anybody
   // left (a reading that missed somebody, a person who joined meanwhile) keeps the server for the next try, which
   // forgets them with their address: no buyer's address is left linked to a Discord id with nobody to forget it by a
-  // person read or written before the server goes. A join whose write lands after the whole Disconnect is not fenced
-  // here: keepMember does not yet check the server (Claude 3 yUZf's LEVE on #5380; its own row of the #5010 board).
+  // person read or written before the server goes. A join whose write lands after the whole Disconnect writes nothing:
+  // keepMember writes only while the server is the one that the join read (#4669).
   // Each person goes only while their row is still the one read, in one step (FORGET_PEOPLE; Codex G on #3017): a join
   // that rewrote them with another address meanwhile keeps its row, its new link and its due entry for the next try.
   if (people.length) {
@@ -333,14 +333,32 @@ export async function accountOf(room: string, email: string): Promise<string | n
   throw new UnknownReplyError("the Discord account an address brought in");
 }
 
-/** Keeps a person, and when they are checked next. */
-export async function keepMember(room: string, sid: string, userId: string, member: Member, now = Date.now()): Promise<void> {
-  // A person given roles is kept for good: counted in the store's room at what it adds (lib/order-data.ts).
-  await orderWrite({ sid }, [
+/**
+ * Keeps a person, and when they are checked next, only while the store is still connected to `server`, in one step
+ * (#4669): a join, or a check, waited on Discord since it read it. When it is not, nothing is written: the disconnect
+ * forgot everybody it found, and nobody would find this one. Where its text alone is another (its name or option changed
+ * meanwhile, or it is kept in another form), it is read again. A person given roles is kept for good: counted in the
+ * store's room at what it adds (lib/order-data.ts).
+ */
+export async function keepMember(server: DiscordServer, room: string, sid: string, userId: string, member: Member, now = Date.now()): Promise<void> {
+  const writes = [
     ["HSET", membersKey(room), userId, JSON.stringify({ ...member, e: normaliseEmail(member.e) })],
     ["SET", addressKey(room, member.e), userId],
     ["ZADD", DUE_KEY, Math.floor(now / 1000) + CHECK_HOURS * 3_600, `${sid}|${userId}`],
-  ]);
+  ];
+  let held = JSON.stringify(server);
+  for (let looks = 0; looks < 2; looks += 1) {
+    if (await orderWriteIfHeld({ sid }, writes, serverKey(room), held)) return;
+    const raw = oneReply(await redisPipeline([["GET", serverKey(room)]]), "the connected Discord server");
+    if (raw === null) return;
+    const current = parseServer(parse(raw));
+    if (!current) throw new UnknownReplyError("the connected Discord server");
+    // Connected again, to this server or to another: this was for the earlier connection.
+    if (current.id !== server.id || current.at !== server.at) return;
+    held = raw as string;
+  }
+  // Changed again since it was read: Discord gave them the roles already, and only this row takes the roles back.
+  await orderWrite({ sid }, writes);
 }
 
 /** Forgets a person: their access ended and their roles were taken back, or they left. */

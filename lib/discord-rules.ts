@@ -29,6 +29,14 @@ export const SNOWFLAKE = /^\d{17,20}$/;
 export const MAX_PRODUCT_ROLES = 3;
 /** The products of one store that may give roles. */
 export const MAX_DISCORD_PRODUCTS = 20;
+/**
+ * Public requests of the store that one join takes (#6433): one for the press of the button, and the rest when it sends
+ * the buyer to Discord, for the return. Priced above the database commands of the dearest one counted in
+ * tests/discord-join-after-disconnect.test.ts: MAX_DISCORD_PRODUCTS products, none answered in the last minutes, a buyer
+ * whom an import brought over, which each of those reads notes again, an earlier account to forget, and a server that
+ * changes at each look. What waiting on Stripe and on Discord costs is not in it.
+ */
+export const DISCORD_JOIN_REQUEST_UNITS = 12;
 /** Discord accounts one buyer's address may bring into one store's server. */
 export const MAX_ACCOUNTS_PER_ADDRESS = 1;
 /** How often everyone given roles is checked again, at most. */

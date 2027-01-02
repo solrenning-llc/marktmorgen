@@ -92,7 +92,7 @@ export async function joinServer(input: { store: Store; email: string; accessTok
         // Its record then lists only the roles Discord still gives it: one taken is not held any more, so the next
         // check (rolesDiff(member.r, wanted)) gives it back while the buyer still holds it, and the failed one stays
         // on the record to be taken later (#4087 review).
-        if (old) await keepMember(room, store.sid, before, { ...old, r: kept }, input.now);
+        if (old) await keepMember(server, room, store.sid, before, { ...old, r: kept }, input.now);
         return { ok: false, reason: "failed" };
       }
       await forgetMember(room, store.sid, before, email);
@@ -118,7 +118,8 @@ export async function joinServer(input: { store: Store; email: string; accessTok
   }
   const at = Math.floor((input.now ?? Date.now()) / 1000);
   // A role no longer held whose take failed stays in `r`, as checkMember keeps it, so the next check takes it back.
-  await keepMember(room, store.sid, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
+  // Disconnected meanwhile (#4669): they are in that server, as everybody let in before, and nothing of theirs is kept.
+  await keepMember(server, room, store.sid, user.id, { e: email, n: user.name, p: held, r: given, at: mine?.at || at, checked: at }, input.now);
   return { ok: true, serverId: server.id, added: placed === "added", roles: wanted.length };
 }
 
@@ -158,7 +159,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
   } catch (error) {
     // Stripe could not be asked: nothing is taken on a guess.
     console.error("checking a Discord member's purchases failed", error);
-    await keepMember(room, sid, userId, member, now);
+    await keepMember(server, room, sid, userId, member, now);
     return "later";
   }
   const wanted = rolesFor(held, byProduct);
@@ -174,7 +175,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
       if (done === "failed") failed = true;
     }
     if (failed) {
-      await keepMember(room, sid, userId, member, now);
+      await keepMember(server, room, sid, userId, member, now);
       return "later";
     }
     if (server.kick && !left) {
@@ -184,7 +185,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
       const out = await removeMember(server.id, userId, reason);
       const tried = (member.k ?? 0) + 1;
       if (out === "failed" && tried <= KICK_TRIES) {
-        await keepMember(room, sid, userId, { ...member, p: held, r: [], checked: at, k: tried }, now);
+        await keepMember(server, room, sid, userId, { ...member, p: held, r: [], checked: at, k: tried }, now);
         return "later";
       }
     }
@@ -210,7 +211,7 @@ export async function checkMember(sid: string, userId: string, now = Date.now())
     await forgetMember(room, sid, userId, member.e);
     return "gone";
   }
-  await keepMember(room, sid, userId, { ...member, p: held, r: given, checked: at }, now);
+  await keepMember(server, room, sid, userId, { ...member, p: held, r: given, checked: at }, now);
   return diff.add.length || diff.take.length ? "changed" : "kept";
 }
 

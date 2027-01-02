@@ -75,7 +75,7 @@ async function scenario(read: Read) {
   if (read !== "none") {
     await saveServer(room, { id: OLD, name: "Old server", at: 1, kick: false });
     await setProductRoles(room, "prod1", [ROLE]);
-    await keepMember(room, store.sid, ANA, { e: "ana@example.com", n: "Ana", p: ["prod1"], r: [ROLE], at: 1, checked: 1 });
+    await keepMember({ id: OLD, name: "Old server", at: 1, kick: false }, room, store.sid, ANA, { e: "ana@example.com", n: "Ana", p: ["prod1"], r: [ROLE], at: 1, checked: 1 });
   }
   const session = await openSession(OWNER);
   const redirect = "https://marktmorgen.com/api/discord/callback";

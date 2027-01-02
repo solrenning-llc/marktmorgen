@@ -70,8 +70,8 @@ async function main(): Promise<void> {
   const SID = "sid_forget";
   const seed = async (room: string, sid: string) => {
     await saveServer(room, { id: SERVER, name: "The Club", at: 1, kick: false });
-    await keepMember(room, sid, ANA, { e: "ana@example.com", n: "Ana", p: [], r: [], at: 1, checked: 1 });
-    await keepMember(room, sid, BEN, { e: "ben@example.com", n: "Ben", p: [], r: [], at: 2, checked: 1 });
+    await keepMember({ id: SERVER, name: "The Club", at: 1, kick: false }, room, sid, ANA, { e: "ana@example.com", n: "Ana", p: [], r: [], at: 1, checked: 1 });
+    await keepMember({ id: SERVER, name: "The Club", at: 1, kick: false }, room, sid, BEN, { e: "ben@example.com", n: "Ben", p: [], r: [], at: 2, checked: 1 });
   };
   const due = async (sid: string, id: string) => (await real([["ZSCORE", "nl:dc:due", `${sid}|${id}`]]))[0] !== null;
   const kept = async (room: string, sid: string) => [

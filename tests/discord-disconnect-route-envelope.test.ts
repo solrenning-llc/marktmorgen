@@ -57,10 +57,11 @@ async function main(): Promise<void> {
 
   /** One Disconnect with `people` kept, measured whole: its answer, and the commands billed (each script's inside too). */
   const disconnect = async (people: number) => {
-    await seedDiscordServer(room, { id: "223456789012345611", name: "Server", at: 1, kick: false });
+    const server = { id: "223456789012345611", name: "Server", at: 1, kick: false };
+    await seedDiscordServer(room, server);
     for (let i = 0; i < people; i += 1) {
       const id = `1234567890123456${String(10 + i)}`;
-      await keepMember(room, store.sid, id, { e: `p${i}@discord-disconnect-envelope.example`, n: "buyer", p: ["p1"], r: ["323456789012345611"], at: 1, checked: 1 });
+      await keepMember(server, room, store.sid, id, { e: `p${i}@discord-disconnect-envelope.example`, n: "buyer", p: ["p1"], r: ["323456789012345611"], at: 1, checked: 1 });
     }
     let billed = 0;
     redis.pipeline = (async (batch: Commands) => {

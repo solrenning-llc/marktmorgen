@@ -266,7 +266,7 @@ export function WaitlistPanel({
           ) : null}
           <p className="text-sm text-ink-soft">
             {view.confirmed
-              ? `It goes on sale at once, and ${view.confirmed === 1 ? "the confirmed address gets" : `each of the ${view.confirmed.toLocaleString("en-US")} confirmed addresses gets`} one email with its link and price. Then the waitlist's addresses are deleted; whoever also asked to hear from you is on your list already.`
+              ? `It goes on sale at once, and ${view.confirmed === 1 ? "the confirmed address gets" : `each of the ${view.confirmed.toLocaleString("en-US")} confirmed addresses gets`} one email with its link and price. Then the waitlist's addresses are deleted; whoever also asked to hear from you is on your list already. If the emails cannot all go out, whoever did not get one stays on the waitlist.`
               : "Nobody has confirmed yet, so no email goes out: it just goes on sale."}
           </p>
           {canLaunch && view.confirmed ? (

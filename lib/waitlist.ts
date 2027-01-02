@@ -776,13 +776,11 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
         if (!again || again.statsId !== sid || again.suspended) break;
       }
       // A batch is never more than the store has emails left this month: one they did not cover was refused whole, and
-      // its people passed over for good (#3934). With none left the launch stops, and the others stay on the waitlist.
+      // its people passed over for good (#3934). With none left the launch stops, and the others stay on the waitlist;
+      // the people of a batch are read all the same, since those who left it need no email.
       const before = (await allowancesUsedStrict(store, ["email"]))?.[0];
-      const size = before ? Math.min(LAUNCH_BATCH, before.figure - before.used) : LAUNCH_BATCH;
-      if (size < 1) {
-        await stopLaunch(store, sid, pid, member, job, "emails");
-        break;
-      }
+      const left = before ? Math.max(0, before.figure - before.used) : LAUNCH_BATCH;
+      const size = Math.min(LAUNCH_BATCH, left || LAUNCH_BATCH);
       const [slice] = await redisPipeline([["LRANGE", sendKey(sid, pid), job.cursor, job.cursor + size - 1]]);
       const emails = Array.isArray(slice) ? (slice as string[]) : [];
       if (!emails.length) break;
@@ -810,6 +808,10 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
         console.error("sending a waitlist launch: its places were read in an unknown shape, so the batch waits", new UnknownReplyError("a launch batch's waitlist places"));
         break;
       }
+      if (!left && chunk.length) {
+        await stopLaunch(store, sid, pid, member, job, "emails");
+        break;
+      }
       const day = mailDay();
       if (!(await reserveDay(chunk.length, day))) break;
       const messages = chunk.map(([email, entry]) => {
@@ -835,8 +837,8 @@ export async function runLaunches(load: (handle: string) => Promise<Store | null
       if (outcome === "refused") {
         await releaseDay(chunk.length, day);
         // When the month does not show the batch taken from it, its count did not answer: the next run tries again, for
-        // the launch's first day. When it does, the batch most likely reached the sender, and asking again would spend as
-        // many once more: the launch stops.
+        // the launch's first day. When it does, the batch reached the sender, or the count was made and its answer lost.
+        // Which one is not known, and asking again would spend as many once more: the launch stops.
         const after = (await allowancesUsedStrict(store, ["email"]))?.[0];
         const taken = before && after && after.used - before.used >= chunk.length;
         if (!taken && now() - job.started < 86_400) break;

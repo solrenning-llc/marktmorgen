@@ -98,6 +98,20 @@ async function main(): Promise<void> {
     is(`${left} emails left for ${people}: ${left} get it, and the others stay`, [emailed(), await after(pid)], [everyone(0, left), { waiting: everyone(left, people), queued: 0, sent: left, stopped: left < people, why: left < people ? "emails" : "" }]);
   }
 
+  {
+    const { pid } = await launched(3, 0);
+    for (const key of redis.keys().filter((one) => one.startsWith("nl:allow:email:"))) await real([["INCRBY", key, 2]]);
+    await run();
+    is("more used than the month has, as after a smaller plan: the launch stops, and the others stay", [emailed(), await after(pid)], [[], { waiting: everyone(0, 3), queued: 0, sent: 0, stopped: true, why: "emails" }]);
+  }
+  {
+    const made = await launched(LAUNCH_BATCH + 2, 0);
+    const list = `nl:wl:${sid}:${made.pid}`;
+    await real([["HDEL", list, ...everyone(0, LAUNCH_BATCH + 2)], ["HSET", list, "unsure@example.com", JSON.stringify({ at: 1, ok: 0, c: false, t: "ab".repeat(24) })]]);
+    await run();
+    is("none left, and everyone who was to get it has left the waitlist: the launch ends, and the waitlist goes", [emailed(), await after(made.pid)], [[], { waiting: [], queued: 0, sent: 0, stopped: false, why: "" }]);
+  }
+
   part("A batch that does not go");
   const email = (command: (string | number)[]) => String(command[1]).startsWith("nl:allow:email:");
   /** The month's emails answer `reply` when they are read, or when some are taken. */
@@ -162,6 +176,16 @@ async function main(): Promise<void> {
     is(`no emails are taken from the month, ${what}: the launch waits, with everyone`, [emailed(), await after(made.pid)], [[], { waiting: everyone(0, 4), queued: 1, sent: 0, stopped: false, why: "" }]);
     await run();
     is("and the next run sends to each, once", emailed(), everyone(0, 4));
+  }
+  {
+    const made = await launched(4, 40);
+    redis.pipeline = (async (list: (string | number)[][]) => {
+      const reply = await real(list);
+      return email(list[0]) && list[0][0] !== "GET" ? [] : reply;
+    }) as typeof redis.pipeline;
+    await run();
+    redis.pipeline = real;
+    await stopped("the emails are taken from the month, and the answer is lost", made);
   }
   {
     const made = await launched(4, 40);

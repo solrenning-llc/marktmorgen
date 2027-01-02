@@ -65,7 +65,7 @@ export const HELP_DATES: Readonly<Record<string, HelpDates>> = {
   "can-my-store-speak-another-language-to-my-buyers": { created: "2026-10-08", updated: "2026-10-17", digest: "efd53249576a" },
   "can-i-sell-a-product-from-my-own-website-or-blog": { created: "2026-10-08", updated: "2026-10-17", digest: "bfd4d50e135a" },
   "can-a-company-buy-one-of-my-products-for-its-whole-team": { created: "2026-10-08", updated: "2026-10-08", digest: "d91622515410" },
-  "can-i-take-a-waitlist-before-something-goes-on-sale": { created: "2026-09-30", updated: "2026-10-03", digest: "e5a07bab1b5e" },
+  "can-i-take-a-waitlist-before-something-goes-on-sale": { created: "2026-09-30", updated: "2027-01-02", digest: "25b2b046d132" },
   "can-i-sell-something-before-it-is-ready-as-a-pre-order": { created: "2026-10-10", updated: "2026-10-10", digest: "db01294d23b6" },
   "can-i-sell-a-physical-product-like-a-printed-book-or-merch": { created: "2026-10-11", updated: "2026-11-16", digest: "6e933f96b20d" },
   "can-i-sell-a-membership": { created: "2026-09-20", updated: "2026-10-19", digest: "69e3d07ccefc" },

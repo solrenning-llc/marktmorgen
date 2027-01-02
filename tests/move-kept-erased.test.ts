@@ -173,6 +173,19 @@ async function main(): Promise<void> {
     is("the row is unchanged", await row(store, field), before);
   }
 
+  part("A product id that no invitation can have asks the database nothing");
+  {
+    const store = await shop();
+    const pipeline = redis.pipeline.bind(redis);
+    let asked = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => ((asked += commands.length), pipeline(commands))) as typeof redis.pipeline;
+    for (const id of ["", "two words", "x".repeat(65)]) await noteKept(store, BUYER, id);
+    const wrong = asked;
+    await noteKept(store, BUYER, PRODUCT);
+    redis.pipeline = pipeline as typeof redis.pipeline;
+    is("no command for three of them, and one read for a product's own id", [wrong, asked], [0, 1]);
+  }
+
   done();
 }
 

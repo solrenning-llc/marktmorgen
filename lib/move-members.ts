@@ -373,6 +373,7 @@ export async function pendingInvitesOnOptions(store: Store, productId: string, o
 export async function noteKept(store: Store, email: string, productId: string, now = Date.now()): Promise<void> {
   if (!store.statsId || !store.sid || !isRedisConfigured()) return;
   const field = inviteField(email, productId);
+  if (!FIELD_PATTERN.test(field)) return;
   const replies = repliesFor(await redisPipeline([["HGET", invitesKey(store.statsId), field]]), 1);
   const raw = replies?.[0];
   if (!replies || (raw !== null && typeof raw !== "string")) throw new UnknownReplyError("a moved member's invitation");

@@ -46,7 +46,7 @@ import { placeIcsLines, placeLine } from "@/lib/call-place";
 import { reservePaidResourceWindow } from "@/lib/contract-resource-window";
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { claimMark, claimValue } from "@/lib/claim-mark";
+import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { UnknownReplyError, countOf, listSlots, repliesFor } from "@/lib/redis-reply";
 import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { type Busy, isTimeZone, roomFor, seatsAt } from "@/lib/call-setup";
@@ -1128,7 +1128,7 @@ export async function bookedCalendarFeed(owner: { statsId: string; handle: strin
     if (typeof raw !== "string" || !/^\d{1,15}$/.test(raw)) return null;
     return Number(raw);
   };
-  // A mark that does not read is taken for a change, never for none (#3958). The next booking writes it over.
+  // A mark that does not read is taken for a change, never for none (#3958), and let go below.
   const changed = countOf(changedRaw) ?? Infinity;
   const changedSince = copy !== null && changed > copy.at;
   const fresh = copy !== null && !changedSince && now - copy.at < CALENDAR_REFRESH_SECONDS * 1000;
@@ -1214,6 +1214,8 @@ export async function bookedCalendarFeed(owner: { statsId: string; handle: strin
     await giveCounted(taken, 2 * 86_400);
     return { state: "none" };
   }
+  // Let go only while it is the mark read above, never a booking's own since: left there, it would take every making.
+  if (changed === Infinity && owner.callsId) await releaseMark(bookingsChangedKey(owner.callsId), changedRaw as string);
 
   // A store whose feed is read has its refunds read by the five-minute job, meeting rooms or not, so a call refunded
   // or cancelled marks its bookings changed and the feed is made again at the app's next check (inbox C4-33, M3):

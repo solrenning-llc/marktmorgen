@@ -22,13 +22,14 @@ async function main(): Promise<void> {
   const store = (await storeForEmail(OWNER))!;
   await ensureFeedToken({ ...store, callsId: CALLS });
   const owner = { statsId: store.statsId!, handle: "unreadmark", callsId: CALLS };
-  // Each check is far enough from the last for the feed's own pace, and all are in one UTC day.
+  // Each check is far enough from the last for the feed's own pace, and none crosses into the next UTC day.
   let at = Date.UTC(2027, 0, 5, 0, 1);
   let tried = 0;
-  const check = async (name: string, fails = false) => {
+  const check = async (name: string, fails = false, meanwhile = () => {}) => {
     at += 30 * MINUTE;
     const answer = await bookedCalendarFeed(owner, async () => {
       tried += 1;
+      meanwhile();
       if (fails) throw new Error("synthetic");
       return { ics: name, listId: null, named: [] };
     }, at);
@@ -48,12 +49,26 @@ async function main(): Promise<void> {
   is("when it cannot be made, the one before is answered, as for any change", [await check("no", true), tried], [["copy", "first"], 2]);
   console.error = quiet;
   is("the file is made again", await check("second"), ["made", "second"]);
-  is("and no more than the day allows", [await check("no"), await check("no"), tried], [["copy", "second"], ["copy", "second"], CALENDAR_BUILDS_PER_DAY + 1]);
+  is("and the mark let go, so that file is then the one answered", [redis.run(["EXISTS", bookingsChangedKey(CALLS)]), await check("no"), tried], [0, ["copy", "second"], 3]);
 
-  part("the next booking writes the mark over");
+  part("a booking while the file is being made keeps its own mark");
+  at += 24 * 60 * MINUTE;
+  mark("not a time");
+  const during = String(at + 31 * MINUTE);
+  is("the file is made", await check("third", false, () => mark(during)), ["made", "third"]);
+  is("the mark is the booking's", redis.run(["GET", bookingsChangedKey(CALLS)]), during);
+
+  part("with no making left in the day, the file before is answered, as for any change");
+  redis.run(["DEL", bookingsChangedKey(CALLS)]);
+  for (let i = 1; i < CALENDAR_BUILDS_PER_DAY; i += 1) {
+    mark("not a time");
+    is("one making more", await check("fourth"), ["made", "fourth"]);
+  }
+  mark("not a time");
+  is("the file before is answered", await check("no"), ["copy", "fourth"]);
   mark(String(at + 1));
   redis.run(["SET", bookingCreditsKey(CALLS, new Date(at).toISOString().slice(0, 10)), "1"]);
-  is("its file is made with the booking's own credit", await check("booked"), ["made", "booked"]);
+  is("the next booking's file is made with the booking's own credit", await check("booked"), ["made", "booked"]);
   is("and is then the one answered", await check("no"), ["copy", "booked"]);
   done();
 }

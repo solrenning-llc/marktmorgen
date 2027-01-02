@@ -17,7 +17,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
-import { orderWrite, orderWriteIfSame } from "@/lib/order-data";
+import { orderWrite } from "@/lib/order-data";
 import { emailKey, storeKey } from "@/lib/learn";
 import { normaliseEmail } from "@/lib/auth";
 import type { Store } from "@/lib/store";
@@ -370,16 +370,28 @@ export async function forgetMember(room: string, sid: string, userId: string, em
 }
 
 /**
+ * One person forgotten while their row is the one read (KEYS[1], ARGV[1] the account, ARGV[2] the row): their place in
+ * the line (KEYS[2], ARGV[3]), the link from their address (KEYS[3]) if it is still theirs, and the row last. Answers 1,
+ * or 0 when the row is another one: then nothing goes. lib/redis-memory.ts runs it the same way.
+ */
+export const FORGET_IF_SAME = `-- marktmorgen:discord-forget-if-same:v1
+if redis.call("HGET", KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+redis.call("ZREM", KEYS[2], ARGV[3])
+if redis.call("GET", KEYS[3]) == ARGV[1] then redis.call("DEL", KEYS[3]) end
+redis.call("HDEL", KEYS[1], ARGV[1])
+return 1`;
+
+/** What forgetting one person that way costs, as Upstash bills it: the EVAL and its five calls. */
+export const FORGET_IF_SAME_COMMANDS = 6;
+
+/**
  * Forgets a person as forgetMember does, in one step and only while their row is still `raw` (#4669): one who joined
- * again meanwhile keeps their row, link and place in the line. An answer that is not known throws.
+ * again meanwhile keeps their row, link and place in the line, and so does another account that the address brought in
+ * meanwhile. An answer that is not known throws.
  */
 export async function forgetMemberIfSame(room: string, sid: string, userId: string, raw: string, email: string): Promise<void> {
-  const linked = (await accountOf(room, email)) === userId;
-  await orderWriteIfSame({ sid }, [{ key: membersKey(room), field: userId, sha1: createHash("sha1").update(raw).digest("hex") }], [
-    ["HDEL", membersKey(room), userId],
-    ["ZREM", DUE_KEY, `${sid}|${userId}`],
-    ...(linked ? [["DEL", addressKey(room, email)]] : []),
-  ]);
+  const reply = repliesFor(await redisPipeline([["EVAL", FORGET_IF_SAME, 3, membersKey(room), DUE_KEY, addressKey(room, email), userId, raw, `${sid}|${userId}`]]), 1)?.[0];
+  if (reply !== 0 && reply !== 1) throw new UnknownReplyError("the deletion of a Discord member");
 }
 
 /** Takes a person off the line when there is nobody left to check: their store, server or member record is gone. */

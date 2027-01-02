@@ -6,7 +6,7 @@
  */
 import { normaliseEmail } from "@/lib/auth";
 import { checkMember, joinServer } from "@/lib/discord-access";
-import { forgetMemberIfSame, forgetServer } from "@/lib/discord-store";
+import { FORGET_IF_SAME_COMMANDS, forgetMemberIfSame, forgetServer } from "@/lib/discord-store";
 import { emailKey, storeKey } from "@/lib/learn";
 import { makeWorld } from "./erasure-world";
 import { store as redis } from "./redis-stub";
@@ -105,7 +105,7 @@ async function main(): Promise<void> {
   meanwhile = () => forgetServer(room, store.sid);
   let refusals = 0;
   redis.pipeline = (async (commands: Command[]) => {
-    if (String(commands[0][1]).startsWith("-- marktmorgen:order-write-if-same") && (refusals += 1)) return [null];
+    if (String(commands[0][1]).startsWith("-- marktmorgen:discord-forget-if-same:") && (refusals += 1)) return [null];
     return real(commands);
   }) as typeof redis.pipeline;
   is("they are in, and still kept", [(await join()).ok, refusals, left()], [true, 1, kept]);
@@ -132,15 +132,25 @@ async function main(): Promise<void> {
     held((c) => String(c[1]).startsWith("-- marktmorgen:order-write"));
   };
   is("while the first tab's join looks at the server", [(await join()).ok, redis.run(["HGET", `nl:dc:mem:${room}`, USER]), left()[1]], [true, anew(), USER]);
-  redis.run(["DEL", `nl:dc:srv:${room}`]);
-  held((c) => c[0] === "GET" && String(c[1]).startsWith("nl:dc:addr:"));
-  redis.run(["HSET", `nl:dc:mem:${room}`, USER, JSON.stringify({ e: EMAIL, n: "before", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
-  is("while a check that found no server forgets them", [await checkMember(store.sid, USER), redis.run(["HGET", `nl:dc:mem:${room}`, USER]), left()[1]], ["gone", anew(), USER]);
-  redis.run(["DEL", `nl:dc:srv:${room}`]);
-  redis.run(["ZADD", "nl:dc:due", 1, due]);
-  held((c) => c[0] === "GET" && String(c[1]).startsWith("nl:dc:addr:"));
-  redis.run(["HSET", `nl:dc:mem:${room}`, USER, JSON.stringify({ e: EMAIL, n: "before", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
-  is("and they stay in line for their checks", [await checkMember(store.sid, USER), left()], ["gone", kept]);
+  /** A check that found no server reads the row, and `first` comes before it forgets anybody. */
+  const checkWhile = async (first: () => unknown) => {
+    redis.run(["DEL", `nl:dc:srv:${room}`]);
+    redis.run(["ZADD", "nl:dc:due", 1, due]);
+    redis.run(["HSET", `nl:dc:mem:${room}`, USER, JSON.stringify({ e: EMAIL, n: "before", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
+    redis.run(["SET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`, USER]);
+    redis.pipeline = (async (commands: Command[]) => {
+      if (String(commands[0][1]).startsWith("-- marktmorgen:discord-forget-if-same:")) {
+        redis.pipeline = real;
+        first();
+      }
+      return real(commands);
+    }) as typeof redis.pipeline;
+    return checkMember(store.sid, USER);
+  };
+  is("while a check that found no server forgets them, they keep their place in line too", [await checkWhile(rejoin), redis.run(["HGET", `nl:dc:mem:${room}`, USER]), left()], ["gone", anew(), kept]);
+  const SECOND = "123456789012345679";
+  is("their address brought another account in meanwhile: its link is not touched", [await checkWhile(() => redis.run(["SET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`, SECOND])), left()], ["gone", [0, SECOND, false]]);
+  redis.run(["DEL", `nl:dc:addr:${room}:${emailKey(EMAIL)}`]);
 
   part("Two joins in one second write the same of the buyer, yet the first never forgets what the second wrote");
   const rows: string[] = [];
@@ -172,7 +182,7 @@ async function main(): Promise<void> {
   const before = redis.scriptCalls;
   await forgetMemberIfSame(room, store.sid, USER, rows[1], EMAIL);
   redis.pipeline = real;
-  is("12 commands, as Upstash bills them: inside the at most 14 of the registry", [sent + redis.scriptCalls - before, left()], [12, clean]);
+  is("the commands that the registry counts, as Upstash bills them", [sent + redis.scriptCalls - before, left()], [FORGET_IF_SAME_COMMANDS, clean]);
   done();
 }
 

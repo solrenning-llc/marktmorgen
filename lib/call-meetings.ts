@@ -419,7 +419,7 @@ export const MEET_REFUND_PLACE_COMMANDS = 7;
 export const MEET_CHARGE_READS = 10;
 /**
  * The Redis commands one refund row of the meetings' refund job sends at the most, outside the meeting's own closing
- * writes (callRefunded, markBookingsChanged, releaseClaim, as before): one SMISMEMBER of the read set (read before, and
+ * writes (callRefunded, markBookingsChanged, releaseBooking): one SMISMEMBER of the read set (read before, and
  * the call mark of a refund held for later), then one write of three commands (SADD and EXPIRE of the read set, and the
  * SREM of the call mark once it is handled; or SADD and EXPIRE of the call mark of one held for later), and one SET NX
  * of the day's alert for a call's refund on its way more than seven days (at most once a day a charge).
@@ -655,9 +655,19 @@ async function refundsOf(store: Store, callsId: string, deadline: number): Promi
       if (!dispute) {
         await markBookingsChanged(callsId).catch((error: unknown) => console.error("marking the bookings changed failed", error));
       }
-      // A team booking refunded in full gives its hosts their time back, on every store: the time it was sold at, and those of its moves.
+      // A team booking refunded in full gives its hosts their time back, on every store: the time it was sold at, and those
+      // of its moves. When one of them may still have it, this refund is held for the next pass, as above.
       const hosts = (meta.hosts ?? "").split(",").filter(isHostId);
-      if (hosts.length && isClaimId(meta.claim)) await releaseBooking(hosts, callsId, sessionId, [meta.claim]).catch(() => {});
+      if (hosts.length && isClaimId(meta.claim)) {
+        try {
+          await releaseBooking(hosts, callsId, sessionId, [meta.claim]);
+        } catch (error) {
+          console.error("reading refunds for meetings: a host may still have a refunded call's time; this refund is held for later", { store: store.handle, refund: id, error: error instanceof Error ? error.message : String(error) });
+          await redisPipeline([["SADD", seenKey(callsId), callMark(id)], keepSeen()]);
+          later();
+          continue;
+        }
+      }
       await redisPipeline([["SADD", seenKey(callsId), id], ["SREM", seenKey(callsId), callMark(id)], keepSeen()]);
       passed();
     }

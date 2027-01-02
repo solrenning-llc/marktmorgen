@@ -78,6 +78,8 @@ type Step = "claim" | "keep" | "move" | "diary" | "go";
 /** The fate of the next command of each kind, and what another store does just before it. */
 const fate: { [K in Step]?: Fate } = {};
 const before: { [K in Step]?: () => Promise<void> } = {};
+/** What happens just after the next command of a kind, before its answer is read. */
+const after: { [K in Step]?: () => Promise<void> } = {};
 /** What reads a move back answers something else while it is set, so that nobody knows whether it is written. */
 let unread = false;
 const run = redis.pipeline.bind(redis);
@@ -109,11 +111,17 @@ redis.pipeline = (async (commands: (string | number)[][]) => {
     return [];
   }
   const replies = await run(commands);
+  if (step && after[step]) {
+    const act = after[step] as () => Promise<void>;
+    delete after[step];
+    await act();
+  }
   return unread ? replies.map((r, i) => (commands[i][0] === "GET" && String(commands[i][1]).startsWith("nl:call:moved:") ? ["x"] : r)) : replies;
 }) as typeof redis.pipeline;
 function healthy(): void {
   for (const k of Object.keys(fate) as Step[]) delete fate[k];
   for (const k of Object.keys(before) as Step[]) delete before[k];
+  for (const k of Object.keys(after) as Step[]) delete after[k];
   unread = false;
 }
 
@@ -328,6 +336,26 @@ async function main(): Promise<void> {
   is("asked again, with the new time not known to be kept: refused, and it is not given back, for the move is written", [await move(session, M, M + 2 * HOUR), await times(M)], ["error", [["0", "2"], ["0", "2"]]]);
   is("asked again: moved, counted once, and the old time goes", [await move(session, M, M + 2 * HOUR), await times(M)], [[2, 1], [["2"], ["2"]]]);
 
+  part("A move that outlasts its order, overtaken by the booking's next one");
+  session = await fresh(M);
+  let second: unknown;
+  after.diary = async () => {
+    await unlock();
+    second = await move(session, M + 2 * HOUR, M + 4 * HOUR);
+  };
+  is("control: both are made", [await move(session, M, M + 2 * HOUR), second], [[2, 1], [2, 2]]);
+  is("the hosts keep the time that the booking has now, and it alone", [await times(M), await bothSellable(M + 4 * HOUR)], [[["4"], ["4"]], [false, false]]);
+  session = await fresh(M);
+  fate.move = "never";
+  unread = true;
+  is("control: a move that nobody knows to be written", await move(session, M, M + 2 * HOUR), "error");
+  after.diary = async () => {
+    await unlock();
+    second = await move(session, M + 4 * HOUR, M + 2 * HOUR);
+  };
+  is("the next one to a time that the booking had before: both are made", [await move(session, M, M + 4 * HOUR), second], [[4, 1], [-2, 2]]);
+  is("and the hosts keep that time", await bothSellable(M + 2 * HOUR), [false, false]);
+
   part("A confirmation that comes late never frees the time that the booking has");
   for (const [what, moment, says] of [["before it writes the diary", "diary", "done"], ["before it keeps the hosts' time", "keep", "a booking moved while it was being confirmed"]] as [string, Step, string][]) {
     session = await fresh(M, false);
@@ -367,6 +395,40 @@ async function main(): Promise<void> {
   session = await fresh(M);
   await refund(session);
   is("control: one never moved", await times(M), [[], []]);
+  const quietly = async (act: () => Promise<unknown>) => {
+    const log = console.error;
+    console.error = () => {};
+    await act();
+    console.error = log;
+    healthy();
+  };
+  session = await fresh(M);
+  await move(session, M, M + 2 * HOUR);
+  fate.go = "never";
+  await quietly(() => refund(session));
+  is("by the job, nothing let go: every time stays", await times(M), [["2"], ["2"]]);
+  await refund(session);
+  is("and its next run lets them go", await times(M), [[], []]);
+  session = await fresh(M);
+  await move(session, M, M + 2 * HOUR);
+  await run([["HSET", claimsKey(hostId(ANA)), "knot-a-claim", "?"]]);
+  await quietly(() => refund(session));
+  is("by the job, one host's list does not read: the other's goes back", (await listOf(BEN)).length, 0);
+  await run([["HDEL", claimsKey(hostId(ANA)), "knot-a-claim"]]);
+  await refund(session);
+  is("and that host's at the job's next run", await times(M), [[], []]);
+  session = await fresh(M);
+  await run([["HSET", claimsKey(hostId(ANA)), "knot-a-claim", "?"]]);
+  await quietly(() => refund(session));
+  await run([["HDEL", claimsKey(hostId(ANA)), "knot-a-claim"]]);
+  is("the time it was sold at goes without any list being read", await times(M), [[], []]);
+  session = await fresh(M, false);
+  before.keep = async () => void (await move(session, M, M + 2 * HOUR));
+  await confirmLate(session, M);
+  is("control: moved, and confirmed late at the time it was sold at", await times(M), [["0", "2"], ["0", "2"]]);
+  sales.find((s) => s.id === session)!.refunded = true;
+  await slotsForMove(store, call, session, M, HOUR);
+  is("by a reading: the time it was sold at goes too", await times(M), [[], []]);
 
   part("A booking whose call is a team's no more: its move lets every time of its hosts go");
   session = await fresh(M);
@@ -394,6 +456,13 @@ async function main(): Promise<void> {
     await writeTeam(store, call.id, null);
     is(`${what}: asked again, moved, and its new time is the owner's alone`, [await move(session, at(moves), at(moves + 1)), await times(at(moves + 1)), await bothSellable(at(moves + 1))], [[2, moves + 1], [["0"], []], [false, true]]);
   }
+
+  part("A call that was never a team's: its new time, not known to be kept, is given back");
+  await writeTeam(store, call.id, null);
+  session = await fresh(M);
+  fate.keep = "never";
+  is("refused, and the owner has the paid time alone", [await move(session, M, M + 2 * HOUR), await times(M)], ["error", [["0"], []]]);
+  is("asked again, moved", [await move(session, M, M + 2 * HOUR), await times(M)], [[2, 1], [["2"], []]]);
 
   done();
 }

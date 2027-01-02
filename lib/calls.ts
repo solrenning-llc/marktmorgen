@@ -104,7 +104,7 @@ import { type BookingWords, bookingWords } from "@/lib/buyer-words/booking";
 import { applyShare, leastPaid, linesTotal, shareBps } from "@/lib/platform-share";
 import { codesMayTakeOff } from "@/lib/discount";
 import { createHash } from "node:crypto";
-import { type HostClaim, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, isClaimId, isHostId, moveClaimId, movesOf, newClaimId, readClaims, releaseBooking } from "@/lib/host-claims";
+import { type HostClaim, CLAIM_MARGIN_MS, claimHosts, confirmClaim, hostId, isClaimId, isHostId, moveClaimId, movesOf, newClaimId, readClaims, releaseBooking, releaseClaims } from "@/lib/host-claims";
 import { chosenTeam, hostChoices, parseTeamSetup, teamBookable } from "@/lib/team-scheduling-rules";
 import {
   type TeamBusy,
@@ -488,8 +488,9 @@ function sessionRowKnown(row: Record<string, unknown>): boolean {
  * there is more without a row to read on from throws StripeListUnreadable,
  * never read as "no booking", so a paid time is never offered again.
  */
-async function readCallSessions(store: Store): Promise<{ paid: CallRow[]; refunded: Set<string>; partial: boolean }> {
-  const refunded = new Set<string>();
+async function readCallSessions(store: Store): Promise<{ paid: CallRow[]; refunded: Map<string, string>; partial: boolean }> {
+  // Each with the claim that a team's was sold with.
+  const refunded = new Map<string, string>();
   if (!store.stripeAccountId) return { paid: [], refunded, partial: false };
   const handles = saleHandles(store);
   const since = Math.floor(Date.now() / 1000) - LOOKBACK_DAYS * 86400;
@@ -513,7 +514,7 @@ async function readCallSessions(store: Store): Promise<{ paid: CallRow[]; refund
     for (const row of rows) {
       const call = await callOrLost(store, row, handles, reads);
       if (call === "refunded") {
-        if (typeof row.id === "string") refunded.add(row.id);
+        if (typeof row.id === "string") refunded.set(row.id, row.metadata?.claim ?? "");
       } else if (call) found.push(call);
     }
     if (!list.hasMore) break;
@@ -566,7 +567,7 @@ async function readBusy(
   const sessions = weekly ? readListings(store, idsOfKind(store, "call")).then((calls) => sessionTimes(calls, now)) : Promise.resolve([]);
   // Awaited below; marked here so a failure while Stripe is being read is not left unheard.
   sessions.catch(() => {});
-  let refunded = new Set<string>();
+  let refunded = new Map<string, string>();
   try {
     let partial: boolean;
     ({ paid, refunded, partial } = await readCallSessions(store));
@@ -589,7 +590,7 @@ async function readBusy(
     await redisPipeline([["HDEL", busyKey(store.callsId), ...gone.map((b) => b.field)]]).catch(() => {});
     // A team booking refunded in full gives its hosts their time back too.
     const callsId = store.callsId;
-    for (const b of gone) if (b.hosts && b.claim) await releaseBooking(b.hosts, callsId, b.session ?? "", [b.claim]).catch(() => {});
+    for (const b of gone) if (b.hosts && b.claim && b.session) await releaseBooking(b.hosts, callsId, b.session, [b.claim, refunded.get(b.session) ?? ""]).catch(() => {});
     // An ordinary one-seat booking gives its store owner's time back on every store (a group call's shared claim stays: ownAlone).
     for (const b of gone) if (b.own && ownAlone(callsId, b)) await releaseClaim([ownerOf(store)], b.own).catch(() => {});
   }
@@ -1783,6 +1784,8 @@ export async function moveBooking(input: {
     if (!(await keepLock(lock))) return { ok: false, reason: "error" };
     const own = busy.find((b) => b.session === session && b.hosts && b.claim);
     const known = own?.claim ? [own.claim, soldClaim(paid, session)] : [];
+    // Every claim that the booking has on a team's hosts before this move: those alone are let go after it.
+    let had = known;
     if (team && own && own.hosts && own.claim) {
       // The booking keeps its hosts, and the time that they have stays theirs until the move is written (#5990, #5999).
       const claim = moveClaimId(callsId, session, start);
@@ -1793,6 +1796,7 @@ export async function moveBooking(input: {
         const ctx = await teamContext(store, bought, team, [...busy, ...sessions, ...blocked], now, { refresh: false, except: { session, claims: known } });
         if (!(await moveTeamClaim({ store, product: bought, ctx, hosts: own.hosts, claim, start, end, until: now + HOLD_SECONDS * 1000 + CLAIM_MARGIN_MS, now }))) return { ok: false, reason: "taken" };
         teamOwn = { hosts: own.hosts, claim };
+        had = ctx.own;
         ownFresh = recorded?.s !== start;
       } catch {
         return { ok: false, reason: "error" };
@@ -1802,6 +1806,7 @@ export async function moveBooking(input: {
       let claims: HostClaim[] = [];
       try {
         if (at.kind === "weekly") claims = await ownerClaims(store, now);
+        if (own?.hosts && own.claim) for (const list of (await readClaims(own.hosts)).values()) had = [...had, ...movesOf(list, callsId, session)];
       } catch {
         return { ok: false, reason: "error" };
       }
@@ -1892,8 +1897,12 @@ export async function moveBooking(input: {
         console.error("moving a moved booking's confirmation mark on failed", error),
       );
     }
-    // A team booking's hosts let its other times go, whether the call still has a team or not.
-    if (own?.hosts && own.claim) await releaseBooking(own.hosts, callsId, session, known, taken).catch((error) => console.error("letting a moved team booking's old time go failed", error));
+    // A team booking's hosts let its other times go, whether the call still has a team or not: only while the order is
+    // still this move's, for the next one may have taken any of them again.
+    if (own?.hosts && own.claim)
+      await keepLock(lock)
+        .then((ours) => (ours ? releaseClaims(own.hosts as string[], had, taken) : console.error("a moved team booking's old time is left to its next move: the order ran out", session)))
+        .catch((error) => console.error("letting a moved team booking's old time go failed", error));
   } catch (error) {
     console.error("moving a booking failed", error);
     return { ok: false, reason: "error" };

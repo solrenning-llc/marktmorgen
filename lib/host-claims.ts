@@ -277,23 +277,32 @@ export async function confirmClaim(ids: string[], claim: string, start: number, 
 }
 
 /**
- * Lets every claim of a booking go on its hosts: `claims`, those it is known by, and any that a move of its own took,
- * written or not; all but `keep`, the one it has now, on the hosts that have it. Inside the order that moves it (the
- * call's lock), or once it is refunded in full: a claim that another move of it is taking would go too.
+ * Lets every claim of a booking refunded in full go on its hosts: first `claims`, those it is known by, on every host,
+ * then any that a move of its own took, written or not, each host's list read on its own. Throws once every host has
+ * been tried, when one of them may still have a time of it.
  */
-export async function releaseBooking(ids: string[], callsId: string, session: string, claims: string[], keep?: { hosts: string[]; claim: string } | null): Promise<void> {
-  const held = await readClaims(ids);
+export async function releaseBooking(ids: string[], callsId: string, session: string, claims: string[]): Promise<void> {
+  let failed: unknown = null;
+  const keep = (error: unknown) => void (failed = error);
+  await releaseClaims(ids, claims).catch(keep);
   for (const id of ids) {
-    const list = held.get(id) ?? [];
-    const own = new Set([...claims, ...movesOf(list, callsId, session)]);
-    for (const { claim } of list) if (own.has(claim) && !(claim === keep?.claim && keep.hosts.includes(id))) await releaseClaim([id], claim);
+    await readClaims([id]).then((held) => releaseClaims([id], movesOf(held.get(id) ?? [], callsId, session))).catch(keep);
   }
+  if (failed) throw failed;
 }
 
-/** Lets a claim go on every host it was taken for: a hold given back, or a booking refunded in full. */
-export async function releaseClaim(ids: string[], claim: string): Promise<void> {
-  if (!ids.length || !isClaimId(claim) || !isRedisConfigured()) return;
-  const commands = ids.map((id) => ["HDEL", claimsKey(id), claim]);
+/** Lets a claim go on every host it was taken for: a hold given back, or an ordinary booking refunded in full. */
+export const releaseClaim = (ids: string[], claim: string): Promise<void> => releaseClaims(ids, [claim]);
+
+/** Lets these claims go on every one of these hosts, one command a host; all but `keep`, on the hosts that have it. */
+export async function releaseClaims(ids: string[], claims: string[], keep?: { hosts: string[]; claim: string } | null): Promise<void> {
+  if (!isRedisConfigured()) return;
+  const all = [...new Set(claims)].filter(isClaimId);
+  const commands = ids.flatMap((id) => {
+    const go = all.filter((claim) => !(claim === keep?.claim && keep.hosts.includes(id)));
+    return go.length ? [["HDEL", claimsKey(id), ...go]] : [];
+  });
+  if (!commands.length) return;
   const replies = repliesFor(await redisPipeline(commands), commands.length);
   if (!replies || replies.some((r) => countOf(r) === null)) throw new UnknownReplyError("a host claim's release");
 }

@@ -91,9 +91,6 @@ export function priorRefund(list: unknown, intent: string, invoice: string, curr
   return null;
 }
 
-/** How many times a refund that fails on its way is waited for, while the rest of its member's cannot be given. */
-const WAITS_MOST = 3;
-
 /**
  * How many refunds under this invoice Stripe's whole list confirms failed or canceled (Codex X8, #4480). Read only
  * after priorRefund found none that stands, so every row already reads. A confirmed failure gave nothing back, and
@@ -431,8 +428,8 @@ export async function giveBackUnused(
      * #4480; Claude 1 on #4428), so a retry is never Stripe replaying an earlier answer. Any answer that does not read
      * throws, and the member is tried again.
      *
-     * A charge that also paid another invoice (#4451) is asked for no more than its part of this one. What it gave back or
-     * lost to a dispute comes off whole, for whichever of the two it was: it may have been given for this time.
+     * A charge that also paid another invoice (#4451) is asked for no more than its part of this one, as long as the
+     * charges' parts can give all that is owed. When they cannot, each may give whatever it still holds, as before.
      */
     const giveSplit = async (
       row: UnusedRow,
@@ -441,7 +438,7 @@ export async function giveBackUnused(
       shares: Map<string, number | null>,
       ops: { settle: (r: PaidPeriod["r"], amount?: number) => Promise<void>; short: (give: number) => Promise<void>; count: () => void; final: boolean },
     ) => {
-      type Read = { intent: string; charge: Record<string, unknown>; refunded: number; away: number; room: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
+      type Read = { intent: string; charge: Record<string, unknown>; refunded: number; away: number; prior: { state: "done" | "pending"; amount: number } | null; failures: number };
       const readAll = async (): Promise<Read[]> => {
         const reads: Read[] = [];
         for (const intent of intents) {
@@ -451,14 +448,10 @@ export async function giveBackUnused(
           const prior = priorRefund(list, intent, row.paid.inv, row.paid.cur);
           if (prior === "unknown") throw new Error("the refunds already made for this payment could not be read whole");
           const away = await disputedAway(charge, ops.count);
-          // Confirmed failures under this invoice on this charge (#4480).
-          const failures = failedRefunds(list, intent, row.paid.inv, row.paid.cur);
+          // Confirmed failures under this invoice on this charge, counted only when none of ours stands (#4480).
+          const failures = prior === null ? failedRefunds(list, intent, row.paid.inv, row.paid.cur) : 0;
           // Never less than ours already made on it, whether or not the charge counts a pending refund yet.
-          const refunded = Math.max(charge.amount_refunded as number, prior?.amount ?? 0);
-          const amount = charge.amount as number;
-          // One refund of ours per charge under this invoice, and none on a disputed charge (Stripe refuses it).
-          const room = prior || charge.disputed === true ? 0 : Math.min(shares.get(intent) ?? amount, amount) - refunded;
-          reads.push({ intent, charge, refunded, away, room, prior, failures });
+          reads.push({ intent, charge, refunded: Math.max(charge.amount_refunded as number, prior?.amount ?? 0), away, prior, failures });
         }
         return reads;
       };
@@ -467,23 +460,20 @@ export async function giveBackUnused(
       let pending = false;
       let left = 0;
       let disputed = false;
-      let failedOften = false;
       for (let round = 0; ; round += 1) {
         const charges = await readAll();
-        failedOften = charges.some((c) => c.failures >= WAITS_MOST);
         given = charges.reduce((sum, c) => sum + (c.prior?.amount ?? 0), 0);
         pending = pending || charges.some((c) => c.prior?.state === "pending");
         disputed = charges.some((c) => c.charge.disputed === true);
         const gone = charges.reduce((sum, c) => sum + c.refunded + c.away, 0);
         left = Math.min(stillToGive(row.unused, gone), Math.max(0, (row.paid.tot ?? row.paid.amt) - gone));
-        // What an earlier day took as given, one since failed among it, is never what the member is told by.
-        if ((row.paid.back ?? 0) > row.unused - left) {
-          row.paid = { ...row.paid, back: row.unused - left || undefined };
-          await ops.settle(row.paid.r);
-        }
-        const next = left > 0 && round < intents.length ? charges.find((c) => c.room > 0) : undefined;
+        // One refund of ours per charge under this invoice, and none on a disputed charge (Stripe refuses it).
+        const held = (c: Read) => (c.prior || c.charge.disputed === true ? 0 : (c.charge.amount as number) - c.refunded);
+        const partOf = (c: Read) => Math.max(0, Math.min(held(c), (shares.get(c.intent) ?? Infinity) - c.refunded));
+        const gives = charges.reduce((sum, c) => sum + partOf(c), 0) >= left ? partOf : held;
+        const next = left > 0 && round < intents.length ? charges.find((c) => gives(c) > 0) : undefined;
         if (!next) break;
-        const give = Math.min(left, next.room);
+        const give = Math.min(left, gives(next));
         const cost = settledCost(give, next.charge);
         if ((funds.get(cost.cur) ?? 0) < cost.amount) {
           await ops.short(left);
@@ -532,7 +522,7 @@ export async function giveBackUnused(
         if (state === "pending") pending = true;
         // Nothing more to give, or no other charge to give it through: settled on what was just made, without reading
         // everything once more.
-        if (give >= left || !charges.some((c) => c !== next && c.room > 0)) {
+        if (give >= left || !charges.some((c) => c !== next && gives(c) > 0)) {
           given += give;
           left -= give;
           break;
@@ -544,16 +534,8 @@ export async function giveBackUnused(
       // Even a full payment list can leave an unpaid part: a partial dispute does not make the rest of its charge
       // refundable, and the other charges may not cover what is left. Keep trying before closing, then report only
       // the unpaid remainder through the existing notice for refunds that could not be made automatically.
-      // Not while a part is still on its way (#6415): the closing waits for it, since one that fails is owed too. What is
-      // left is kept meanwhile (`back`), for the notice of a closing that runs out of calls. One that failed
-      // WAITS_MOST times before is not waited for again.
-      if (left > 0) {
-        const waits = pending && !failedOften;
-        if (waits) {
-          await ops.settle(undefined, row.unused - left);
-          out.pending += 1;
-        }
-        if (ops.final && !waits) {
+      if (left > 0 && !pending) {
+        if (ops.final) {
           await ops.settle("over", left);
           out.unmade.push({ sub: row.sub, amount: left, cur: row.paid.cur, email: row.paid.e });
         } else {

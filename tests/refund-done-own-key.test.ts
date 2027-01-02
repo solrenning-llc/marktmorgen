@@ -10,14 +10,15 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { store as redis } from "./redis-stub";
+import { saidQuery } from "./said-query";
 import { done, is, part } from "./check";
 import StudioRefundPage, { generateMetadata } from "@/app/studio/refund/page";
 import { REFUND_DONE } from "@/lib/plan-refund-words";
 import { who } from "./plan-refund-route-world";
 import { paidShop } from "./plan-refund-stripe-world";
 
-const page = async (query: Record<string, string>) => renderToStaticMarkup(await StudioRefundPage({ searchParams: Promise.resolve(query) }));
-const title = async (query: Record<string, string>) => String((await generateMetadata({ searchParams: Promise.resolve(query) })).title);
+const page = async (query: Record<string, string>) => renderToStaticMarkup(await StudioRefundPage({ searchParams: Promise.resolve(saidQuery(query, who.store?.sid ?? "")) }));
+const title = async (query: Record<string, string>) => String((await generateMetadata({ searchParams: Promise.resolve(saidQuery(query, who.store?.sid ?? "")) })).title);
 
 async function main() {
   redis.clear();

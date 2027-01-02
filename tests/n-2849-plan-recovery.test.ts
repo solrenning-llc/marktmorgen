@@ -27,6 +27,7 @@
 import { NextRequest } from "next/server";
 import { renderToStaticMarkup } from "react-dom/server";
 import { store as redis } from "./redis-stub";
+import { saidQuery } from "./said-query";
 import { done, is, part } from "./check";
 import { POST } from "@/app/api/billing/withdraw/route";
 import StudioRefundPage from "@/app/studio/refund/page";
@@ -42,7 +43,7 @@ const NAME = "Ana Souza";
 const ADDRESS = "ana.receipts@example.com";
 const SUPPORT = "support@marktmorgen.com";
 
-const page = async (query: Record<string, string> = {}) => renderToStaticMarkup(await StudioRefundPage({ searchParams: Promise.resolve(query) }));
+const page = async (query: Record<string, string> = {}) => renderToStaticMarkup(await StudioRefundPage({ searchParams: Promise.resolve(saidQuery(query, who.store?.sid ?? "")) }));
 const post = async (fields: Record<string, string>) => {
   const response = await POST(new NextRequest("https://local.example/api/billing/withdraw", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() }));
   const to = new URL(response.headers.get("location")!);

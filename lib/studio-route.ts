@@ -34,6 +34,7 @@ import { originFrom } from "@/lib/request-origin";
 import { fromAnotherSite as crossSite } from "@/lib/request-guard";
 import { SESSION_COOKIE, emailForSession } from "@/lib/auth";
 import { LOCKED_MESSAGE } from "@/lib/locked-words";
+import { withSaid } from "@/lib/said-here";
 import { lockedOut, lockedUntil } from "@/lib/two-step";
 import { LOCK_UNREAD, lockOrUnread, lockUnreadJson, lockUnreadPage } from "@/lib/two-step-unknown";
 import { type Store, STORE_ID_PATTERN, accountStores, ensureStoreId, storeForEmail, storeForId, storeRef } from "@/lib/store";
@@ -50,10 +51,11 @@ export const STORE_COOKIE = "nl_store";
 /** The store a studio page was drawn for, sent with each of its requests. */
 export const PIN_HEADER = "x-nimbus-store";
 
+/** Sends the creator on to a page of ours. What it says happened to money is signed (lib/said-here.ts withSaid). */
 export function away(origin: string, path: string): Response {
   return new Response(null, {
     status: 303,
-    headers: { Location: `${origin}${path}` },
+    headers: { Location: `${origin}${withSaid(path)}` },
   });
 }
 

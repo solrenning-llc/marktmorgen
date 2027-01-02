@@ -1,8 +1,11 @@
 import { redisPipeline } from "@/lib/redis";
 import { UnknownReplyError, countWithin, repliesFor } from "@/lib/redis-reply";
 
-/** Whether Redis itself said that it has no such command: then it did nothing, and another way may be tried. */
-const notServed = (error: unknown): boolean => error instanceof Error && /\bunknown command\b/i.test(error.message);
+/**
+ * Whether Redis itself said that it has no such command: then it did nothing, and another way may be tried. A body that
+ * is not JSON (SyntaxError) is not its answer, though the error can repeat such words from it.
+ */
+const notServed = (error: unknown): boolean => error instanceof Error && !(error instanceof SyntaxError) && /\bunknown command\b/i.test(error.message);
 
 /**
  * Reads a one-time value and deletes it, so two takers can never both have it (a move link, Google's sign-in state,

@@ -31,6 +31,7 @@ const answering = (getdel: () => unknown) => {
 const broken = () => new Response(new ReadableStream({ start: (body) => { body.enqueue(new TextEncoder().encode("[{")); body.error(new TypeError("terminated")); } }));
 const FAILURES: [string, () => unknown][] = [
   ["a body that is not JSON", () => new Response("<html>")],
+  ["a body that is not JSON and has Redis's own words", () => new Response("unknown command")],
   ["an empty body", () => new Response("")],
   ["a body cut short", () => new Response('[{"result":"gra')],
   ["a body whose connection broke", broken],

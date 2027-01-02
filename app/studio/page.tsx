@@ -942,7 +942,8 @@ export default async function StudioPage({
   // removal read fails and one of the checks applies it, the list is what is left (tests/studio-today-removal-order
   // .test.ts; Codex M, review 5806799980).
   const removing = email ? early(pendingRemoval(email).catch(() => null)) : null;
-  const mayAdd = email ? early(mayAddSecondStep(email, cookieStore.get(SESSION_COOKIE)?.value).catch(() => false)) : null;
+  // Not read: the form is drawn, and the route, which asks again, refuses; never a login with the passkey asked for again.
+  const mayAdd = email ? early(mayAddSecondStep(email, cookieStore.get(SESSION_COOKIE)?.value).catch(() => true)) : null;
   const liveStep = email ? early(liveSecondStep(email, cookieStore.get(SESSION_COOKIE)?.value).catch(() => null)) : null;
   const afterRemoval = <T,>(read: () => Promise<T>): Promise<T> => early((removing ?? Promise.resolve(null)).then(read));
   const passkeysLeft = early(Promise.all([removing, mayAdd, liveStep]).then(() => (email ? listPasskeys(email).catch(() => null) : [])));

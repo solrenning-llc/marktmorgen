@@ -84,7 +84,14 @@ export async function POST(request: NextRequest) {
       const now = await readSubscription(store.subscriptionId);
       if (now.state === "inactive") {
         // Over already, maybe since a try that left its break behind: the break goes here too.
-        if (intent === "cancel" && !(await dropPause(store).then(() => true, () => false))) return away(origin, studio("billing=cancel-error"));
+        if (intent === "cancel") {
+          try {
+            await dropPause(store);
+          } catch (failure) {
+            console.error("dropping the break of an ended plan failed", failure);
+            return away(origin, studio("billing=cancel-error"));
+          }
+        }
         const written = await setSubscription(ref, { active: false }).catch((failure) => {
           console.error("recording the ended subscription failed", failure);
           return null;

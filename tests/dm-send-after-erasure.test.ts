@@ -9,6 +9,7 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/store/community/messages/route";
 import { type Member, CREATOR, freshConfig, memberKey, readConfig, saveConfig } from "@/lib/community";
 import { MAX_MESSAGES, conversationsOf, pairOf, parseDmSetting, send } from "@/lib/community-dm";
+import { communityWords } from "@/lib/buyer-words/community";
 import { mintPass, passCookieName } from "@/lib/learn";
 import { erasePerson } from "@/lib/person-erasure";
 import { addProduct, claimHandle, ensureListId, ensureStatsId, ensureStoreId, setCommunity, setSubscription, storeForEmail } from "@/lib/store";
@@ -54,7 +55,7 @@ async function main(): Promise<void> {
     const form = new FormData();
     for (const [name, value] of Object.entries({ handle: club.handle, action: "send", to, text })) form.set(name, value);
     const response = await POST(new NextRequest("https://marktmorgen.com/api/store/community/messages", { method: "POST", headers: { cookie: who.cookie, host: "marktmorgen.com" }, body: form }));
-    return new URL(response.headers.get("location") ?? "https://none.example").searchParams.get("n");
+    return response.status === 503 ? response.text() : new URL(response.headers.get("location") ?? "https://none.example").searchParams.get("n");
   };
   const erase = async (who: Joined) => {
     const result = await erasePerson(club, who.email, { kind: "person" });
@@ -106,6 +107,15 @@ async function main(): Promise<void> {
   is("the writer has no conversation with them", await texts(bo.key), []);
   is("and no private message names them", await naming(cy.key), []);
 
+  part("The same where a first message is a request: answered as one sent to a key nobody holds");
+  const fay = await join("Fay");
+  const setting = async (ask: boolean) => saveConfig(id, { ...(await readConfig(id))!, dm: parseDmSetting({ on: true, between: true, ask }) });
+  await setting(true);
+  is("control: to a key nobody holds", await write(bo, memberKey("nobody@sent-late.example"), "anyone"), "dmasked");
+  is("to a reader deleted meanwhile", await erasedMeanwhile(fay, "to fay", () => write(bo, fay.key, "to fay")), "dmasked");
+  is("and no private message names them", await naming(fay.key), []);
+  await setting(false);
+
   part("The other way around: written just before the record goes, and the deletion takes it");
   let reached!: () => void;
   let release!: () => void;
@@ -149,8 +159,7 @@ async function main(): Promise<void> {
 
   part("An answer that does not read is never taken as sent");
   redis.pipeline = (async (commands: Command[]) => (writes("unread words")(commands) ? ["odd"] : pipeline(commands))) as typeof redis.pipeline;
-  const threw = await send(id, dm, bo.key, eve.key, "unread words", club).then(() => false, () => true).finally(() => { redis.pipeline = pipeline as typeof redis.pipeline; });
-  is("it throws, and the route says that it is not known", threw, true);
+  is("the route says that it is not known", await write(bo, eve.key, "unread words").finally(() => { redis.pipeline = pipeline as typeof redis.pipeline; }), communityWords("en").notices.unconfirmed);
 
   done();
 }

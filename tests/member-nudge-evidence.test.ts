@@ -1,7 +1,7 @@
 import { nudgeStore } from "@/lib/member-nudge";
 import type { Store } from "@/lib/store";
 import { liftCommand, suppressCommand, suppressedKey } from "@/lib/suppression";
-import { answerDeleted, failCount, memory, reset, sent } from "./member-nudge-world";
+import { answerDeleted, failCount, memory, onListRead, reset, sent } from "./member-nudge-world";
 import { done, is, part } from "./check";
 
 const store = {
@@ -39,8 +39,9 @@ async function main(): Promise<void> {
 
   part("A member deleted from the store after the list was read is not written to (#4764)");
   reset();
-  await memory.pipeline([suppressCommand("listclub", "member@example.com")]);
+  onListRead(() => memory.pipeline([suppressCommand("listclub", "member@example.com")]));
   is("nothing is sent, and no mark or count is left", [await nudgeStore(store, Date.now() + 60_000, now), sent, memory.keys()], [0, 0, [suppressedKey("listclub")]]);
+  onListRead(null);
   await memory.pipeline([liftCommand("listclub", "member@example.com")]);
   is("once they agree again themselves, they are written to", [await nudgeStore(store, Date.now() + 60_000, now), sent], [1, 1]);
   for (const answer of [[], [null], ["0"], [2], [0, 0]]) {

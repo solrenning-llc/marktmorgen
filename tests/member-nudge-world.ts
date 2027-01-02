@@ -15,7 +15,14 @@ export const scoreMembers = async () => [{
   email: "member@example.com", sub: "sub_Member000001", product: "prod000001",
   periodEnd: 2_000_000_000, score: 30, factors: [{ reason: "course-never" }],
 }];
-export const tokensFor = async () => new Map([["member@example.com", "synthetic-stop-token"]]);
+export const tokensFor = async () => {
+  const found = new Map([["member@example.com", "synthetic-stop-token"]]);
+  if (afterList) await afterList();
+  return found;
+};
+let afterList: (() => Promise<unknown>) | null = null;
+/** What happens once the list was read and before its answer is used; null for nothing. */
+export function onListRead(work: (() => Promise<unknown>) | null): void { afterList = work; }
 export const readListings = async () => [{ id: "prod000001", title: "The course", course: "course1" }];
 export const storeBase = () => "https://marktmorgen.com/@club";
 export const fromLine = () => "club@example.com";

@@ -54,6 +54,26 @@ export function reminderDue(reminders: ReminderCount, firstAt: number, sent: num
 }
 
 /**
+ * Whether an open invoice is one to ask for money on. Never when it says that nothing is left. Otherwise by what was
+ * due, or by what is left when what was due does not read.
+ */
+export function owes(invoice: { amount_due?: unknown; amount_remaining?: unknown } | null): boolean {
+  const { amount_due: due, amount_remaining: left } = invoice ?? {};
+  if (left === 0) return false;
+  return typeof due === "number" ? due > 0 : Number.isSafeInteger(left) && (left as number) > 0;
+}
+
+/**
+ * What is still owed on an open invoice, in cents: its `amount_remaining`, which is what Stripe's page to pay on asks
+ * for (#4419). Null when it does not say: missing, not a whole number, below one cent, or above the `amount_due` it is
+ * what is left of, or with none that reads. An email about it then goes without an amount, and Stripe's page shows it.
+ */
+export function stillOwed(invoice: { amount_due?: unknown; amount_remaining?: unknown }): number | null {
+  const { amount_due: due, amount_remaining: left } = invoice;
+  return typeof due === "number" && Number.isSafeInteger(left) && (left as number) >= 1 && (left as number) <= due ? (left as number) : null;
+}
+
+/**
  * Whether a card stops working before a payment due at `payAt` (seconds). A
  * card is good to the last day of the month printed on it, so one marked
  * 10/2026 still pays on October 31 and not on November 1. Read in UTC: a

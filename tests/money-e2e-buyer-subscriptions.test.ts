@@ -134,6 +134,7 @@ function invoice(reason: "subscription_create" | "subscription_cycle" | "subscri
     billing_reason: reason,
     amount_due: cents,
     amount_paid: status === "paid" ? cents : 0,
+    amount_remaining: status === "paid" ? 0 : cents,
     total: cents,
     currency: "usd",
     created,
@@ -287,7 +288,7 @@ async function dunning(store: Store, club: string): Promise<Record<string, unkno
   const failing = invoice("subscription_cycle", PRICE, NOW - 2 * DAY, club, "open");
   const expanded = (inv: Record<string, unknown>) => ({
     ...subscription("past_due", club),
-    latest_invoice: { id: inv.id, object: "invoice", status: inv.status, amount_due: inv.amount_due, currency: "usd", hosted_invoice_url: inv.hosted_invoice_url, next_payment_attempt: inv.next_payment_attempt },
+    latest_invoice: { id: inv.id, object: "invoice", status: inv.status, amount_due: inv.amount_due, amount_remaining: inv.amount_remaining, currency: "usd", hosted_invoice_url: inv.hosted_invoice_url, next_payment_attempt: inv.next_payment_attempt },
     customer: { id: CUS, object: "customer", email: BUYER },
   });
   subs.set(SUB, subscription("past_due", club, { latest_invoice: failing.id }));

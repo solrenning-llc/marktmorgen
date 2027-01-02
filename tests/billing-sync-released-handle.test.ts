@@ -54,7 +54,7 @@ function plan(status: string, over: Record<string, unknown> = {}): Record<string
     metadata: { store: OLD },
     customer: { id: CUSTOMER, email: owner },
     items: { data: [{ current_period_start: period.start, current_period_end: period.end, price: { lookup_key: "nimbus_labs_pro_month", unit_amount: 44900, recurring: { interval: "month" } } }] },
-    latest_invoice: { id: "in_ReleasedPlan01", status: "open", amount_due: 44900, hosted_invoice_url: "https://invoice.stripe.com/i/acct_x/test_unpaid", next_payment_attempt: NOW + 3 * DAY },
+    latest_invoice: { id: "in_ReleasedPlan01", status: "open", amount_due: 44900, amount_remaining: 44900, hosted_invoice_url: "https://invoice.stripe.com/i/acct_x/test_unpaid", next_payment_attempt: NOW + 3 * DAY },
     ...over,
   };
 }

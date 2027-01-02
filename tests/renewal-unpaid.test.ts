@@ -87,7 +87,7 @@ function subscription(status: string, over: Record<string, unknown> = {}, invoic
     cancel_at_period_end: false,
     items: { data: [{ current_period_start: period.start, current_period_end: period.end, price: { lookup_key: "nimbus_labs_pro_month", unit_amount: 44900, recurring: { interval: "month" } } }] },
     // The subscription's own invoice, as Stripe names it (lib/billing.ts, ownLatestInvoice; #4449).
-    latest_invoice: { id: "in_RenewalUnpaid01", subscription: SUB, customer: "cus_RenewalUnpaid01", status: "open", amount_due: 44900, hosted_invoice_url: "https://invoice.stripe.com/i/acct_x/test_unpaid", next_payment_attempt: NOW + 3 * DAY, ...invoice },
+    latest_invoice: { id: "in_RenewalUnpaid01", subscription: SUB, customer: "cus_RenewalUnpaid01", status: "open", amount_due: 44900, amount_remaining: 44900, hosted_invoice_url: "https://invoice.stripe.com/i/acct_x/test_unpaid", next_payment_attempt: NOW + 3 * DAY, ...invoice },
     ...over,
   };
 }
@@ -236,6 +236,37 @@ async function main() {
     try { await recordUnpaidRenewal(unknownRenewal); } catch { refused = true; }
     is("an unknown reply is refused even once the renewal is written down", refused, true);
     is("and the written day is kept", (await storeForEmail(owner))!.renewalUnpaidSince, recorded);
+
+    // What is still owed (#4419) only decides whether the email names an amount. A balance that does not read,
+    // or is above what was due, changes nothing else: claimed, recorded, told at Stripe and sent, once (reviews of #6145).
+    const claim = async () => (await redis.pipeline([["GET", "nl:remind:failed:in_RenewalUnpaid01"]]))[0];
+    const posts = () => asked.filter((a) => a.startsWith("POST")).length;
+    for (const [label, left, due = 44_900] of [["no balance", undefined], ["a null balance", null], ["a balance as text", "44900"], ["a balance with a fraction", 0.5], ["a balance below zero", -1], ["a balance above what was due", 99_999_900], ["one cent above", 44901], ["a whole balance and no readable amount due", 44_900, null]] as const) {
+      await setup();
+      const unpaid = subscription("past_due", {}, { amount_due: due, amount_remaining: left });
+      list = [unpaid];
+      const first = await sendFailedPlanNotices();
+      const store = (await storeForEmail(owner))!;
+      is(`${label}: recorded unpaid, no longer paid up`, [(store.renewalUnpaidSince ?? 0) > 0, isPaidUp(store)], [true, false]);
+      is(`${label}: one email, claimed, the card kept at Stripe`, [first, emails.length, await claim(), posts()], [{ sent: 1, failed: 0, seen: 1 }, 1, "1", 1]);
+      is(`${label}: the email names no amount`, [emails[0]?.text.includes("still owed"), emails[0]?.text.includes("$"), emails[0]?.text.includes("plan did not go through.")], [false, false, true]);
+      // Paid, and then a run that still holds the row from before the payment: the claim stops it.
+      await recordState(store, stateOf(subscription("active")));
+      is(`${label}: an old row read after the payment does not mark the store unpaid again`,
+        [await sendFailedPlanNotices(), emails.length, isPaidUp((await storeForEmail(owner))!)], [{ sent: 0, failed: 0, seen: 1 }, 1, true]);
+    }
+    // An invoice that is not one to write about, whatever its balance says: nothing is sent or recorded, as before.
+    for (const [label, invoice] of [
+      ["an invoice already paid", { status: "paid", amount_remaining: 0 }],
+      ["another subscription's invoice", { subscription: "sub_NotThisStore01", amount_remaining: 0 }],
+      ["an invoice with nothing left to pay", { amount_remaining: 0 }],
+      ["an invoice with nothing billed on it", { amount_due: 0, amount_remaining: 0 }],
+      ["an invoice with nothing billed on it and no balance", { amount_due: 0, amount_remaining: undefined }],
+    ] as const) {
+      await setup();
+      list = [subscription("past_due", {}, invoice)];
+      is(`${label}: no email and nothing recorded`, [await sendFailedPlanNotices(), emails.length, (await storeForEmail(owner))!.renewalUnpaidSince], [{ sent: 0, failed: 0, seen: 1 }, 0, 0]);
+    }
 
     // Another store's subscription: nothing of this store is touched.
     await setup();

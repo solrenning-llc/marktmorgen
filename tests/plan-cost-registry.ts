@@ -1801,8 +1801,8 @@ export const NUMBERS_SUMMARY_RETRY_COMMANDS = NUMBERS_SUMMARY_RETRY.triesPerPeri
  * (bundleReadsPerTryAtMost; none when the store's own record has it; #4351), so at most three times an order, in the
  * order's own work: one that finds the bundle changed, or does not read it, then reads where the order stands, two
  * commands, in place of the two that put it in pending, and the first notes the change in the count, one command, so
- * the returns after it read no product. Each other return sends one command less than before: the MGET
- * was two GETs (tests/paypal-bundle-changed.test.ts).
+ * the returns after it read no product. The record read is one of lib/catalog.ts, 2 KB or so and 256,000 bytes at the
+ * most. An order's record and its count are one MGET where they were two GETs (tests/paypal-bundle-changed.test.ts).
  */
 export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCaptureAsked: 2, commandsPerCaptureAsked: 4, capturesAskedPerOrderAtMost: 3, commandsPerRefusedReturnAtMost: 2, bundleReadsPerTryAtMost: 1 } as const;
 /**

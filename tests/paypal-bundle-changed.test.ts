@@ -192,13 +192,14 @@ async function main(): Promise<void> {
     await hold([a, b]);
   }), refused);
   is("the other found it", other, refused);
-  for (const wrong of [["x", null], [null, "x"], [null]]) {
+  for (const wrong of [["x", null], [null, "x"], [null], "the database does not answer"]) {
     await hold([a, b]);
     order = await press(pack);
     await hold([a, c]);
     redis.pipeline = (async (commands: (string | number)[][]) => {
       const replies = await plain(commands);
-      return commands[0]?.[0] === "ZSCORE" ? wrong : replies;
+      if (commands[0]?.[0] === "ZSCORE" && typeof wrong === "string") throw new TypeError("fetch failed");
+      return commands[0]?.[0] === "ZSCORE" ? (wrong as unknown[]) : replies;
     }) as typeof redis.pipeline;
     is(`where it stands answers ${JSON.stringify(wrong)}: PayPal is not asked either, and nothing is said of it`, await back(order), { said: "paypal-error", asked: 0, given: "nothing" });
     redis.pipeline = plain;

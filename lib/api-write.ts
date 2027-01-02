@@ -227,7 +227,11 @@ export async function giveAccess(
   if (before === null) return fail("unavailable");
   if (!before) return fail("deleted");
   const already = (await importedFor({ ...store, statsId, pastBuyers: true }, email)).some((p) => p.productId === product.id);
-  if (already) return { ok: true, value: { email, product: product.id, status: "already", emailed: false } };
+  if (already) {
+    // Given by a request that failed before it marked the store: with no mark, the buyer's page does not look for it.
+    if (!store.pastBuyers) await setPastBuyers(storeRef(store));
+    return { ok: true, value: { email, product: product.id, status: "already", emailed: false } };
+  }
   if (store.period?.funded === true && !(await reservePaidResourceWindow(store))) return fail("unavailable");
   if (!(await withinLimit("api-give", store.sid, GIVES_PER_DAY, 86_400))) return fail("daily_limit");
   const taken = await takeAllowance(store, "api", API_WRITE_UNITS - 1);

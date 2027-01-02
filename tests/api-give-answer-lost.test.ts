@@ -55,6 +55,17 @@ async function main(): Promise<void> {
     return answer;
   };
 
+  const unread = (email: string) => () => {
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      if (commands[0]?.[1] === importedKey(store.statsId!, email)) throw new Error("synthetic");
+      return real(commands);
+    }) as typeof redis.pipeline;
+  };
+
+  part("the store's first gift is written, and neither its answer nor a reading comes");
+  is("the request fails, and the buyer's page does not look for it yet", [await losing("first@example.com", true, unread("first@example.com")), await given("first@example.com")], [[503, "unavailable", null, 0], 0]);
+  is("asked again: already given, and the buyer has it", [await give("first@example.com"), await given("first@example.com")], [[200, "already", false, 0], 1]);
+
   part("the gift is written and its answer lost");
   is("it is said as given, and the email goes", [await losing("ada@example.com", true), await given("ada@example.com")], [[200, "given", true, 1], 1]);
   is("asked again: already given, no second email", await give("ada@example.com"), [200, "already", false, 1]);
@@ -74,15 +85,14 @@ async function main(): Promise<void> {
     is(`${name}: the request fails, with no email`, await losing("cal@example.com", false, row(job, at, product)), [503, "unavailable", null, 0]);
   }
 
+  // Each look at the clock is a second later than the one before.
+  let looks = 0;
+  Date.now = () => (now + looks++) * 1000;
+  is("the second turns while it is written: it is still this gift", await losing("eve@example.com", true), [200, "given", true, 1]);
   Date.now = clock;
 
   part("whether it is there cannot be read either");
-  is("the request fails, as before", await losing("dee@example.com", true, () => {
-    redis.pipeline = (async (commands: (string | number)[][]) => {
-      if (commands[0]?.[1] === importedKey(store.statsId!, "dee@example.com")) throw new Error("synthetic");
-      return real(commands);
-    }) as typeof redis.pipeline;
-  }), [503, "unavailable", null, 0]);
+  is("the request fails, as before", await losing("dee@example.com", true, unread("dee@example.com")), [503, "unavailable", null, 0]);
   done();
 }
 main().catch((error) => {

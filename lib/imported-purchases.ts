@@ -114,7 +114,8 @@ export type GrantAnswer = "new" | "already" | "erased";
  * each write (GRANT_UNLESS_ERASED): `erased` is the store's prints key and
  * how one address is printed (lib/suppression.ts). Throws when the step
  * cannot run or its answer is not exactly one of -1, 0 or 1 for each grant:
- * the caller writes nothing more and refuses (CX-123 rule 24).
+ * the caller refuses (CX-123 rule 24), unless it reads that its own grant was
+ * written all the same (giveAccess in lib/api-write.ts).
  */
 export async function grantUnlessErased(
   statsId: string,

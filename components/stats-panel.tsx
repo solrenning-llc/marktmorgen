@@ -8,6 +8,7 @@ import { dashboardPaidComplete, dashboardProducts } from "@/lib/dashboard-covera
 import { ledgerPaymentsComplete } from "@/lib/payment-ledger-coverage";
 import { paidFiguresComplete } from "@/lib/paid-coverage";
 import { formatMoney } from "@/lib/money";
+import { PENDING_REFUND_NOTE } from "@/lib/retained-revenue";
 import { channelName, sourceName } from "@/lib/channel-names";
 import type { StatsNote } from "@/lib/stats-notes";
 import { type AdSpend, SPEND_FIGURES_UNREAD, type SpendUnread, paybackOf, spendBy } from "@/lib/ad-spend-rules";
@@ -1022,6 +1023,7 @@ export function StatsPanel({
             {refunds90.get("unrecorded")?.cents
               ? ` Refunds of renewals, or of sales from before the last 180 days, are not under any channel: ${money(refunds90.get("unrecorded")!.cents)} in these 90 days.`
               : ""}
+            {withRefundColumn ? ` ${PENDING_REFUND_NOTE}` : ""}
           </p>
         </div>
       ) : null}
@@ -1401,7 +1403,7 @@ export function StatsPanel({
             Page views are the times the product&apos;s own page was opened, counted from October 8, 2026, for 7, 30 and 90 days.
             Paid is sales for every 100 checkouts started; Bought is sales for every 100 page views, and is left out while a
             product sells more than its page is visited, as when buyers pay from your store&apos;s front page. A free product&apos;s
-            checkouts are the addresses asked for, and it has no sales.
+            checkouts are the addresses asked for, and it has no sales.{withProductRefunds ? ` ${PENDING_REFUND_NOTE}` : ""}
           </p>
         </div>
       ) : null}

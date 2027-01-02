@@ -188,7 +188,7 @@ export function numbersContext(data: StatsData, spends?: AdSpend[]): Record<stri
       sales: r.sales,
       revenue: money(r.cents),
       given_off: money(r.off),
-      ...(data.discounts?.refundsRead ? { refunded_sales: r.refunded } : {}),
+      ...(data.discounts?.refundsRead ? { refunded_sales_including_pending_refunds: r.refunded } : {}),
       buyers: r.buyers,
       buyers_who_bought_again: r.again,
     }));

@@ -1,5 +1,6 @@
 import { formatMoney } from "@/lib/money";
 import { DISCOUNT_NAMES, type DiscountCodeRow, type DiscountElsewhere, type DiscountRow, elsewhereWords } from "@/lib/discount-impact";
+import { PENDING_REFUND_NOTE } from "@/lib/retained-revenue";
 
 const count = (n: number) => n.toLocaleString("en-US");
 const share = (part: number, whole: number) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : "—");
@@ -56,7 +57,7 @@ export function DiscountImpact({ rows, refundsRead, currency, elsewhere = [], co
         {`Discounts took ${money(given)} off ${count(discountedSales)} ${discountedSales === 1 ? "sale" : "sales"}, which brought in ${money(discountedMoney)}. `}
         Each checkout is grouped by the discount it had, as Stripe took it off: a code, your store sale, a fair price for the buyer&apos;s country, a
         member price, a membership&apos;s introductory price, a come-back offer or a welcome offer. Bought again counts a purchase from the same address more than an hour later, except a tip or a product taken with one click after paying; refunded counts
-        refunds in part too. For how long members who joined with a discount stay, see Membership numbers.
+        refunds in part too. {refundsRead ? `${PENDING_REFUND_NOTE} ` : ""}For how long members who joined with a discount stay, see Membership numbers.
       </p>
       {abroad ? (
         <p className="mt-2 text-xs text-ink-soft" data-discount-elsewhere>

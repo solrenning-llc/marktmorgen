@@ -1,7 +1,7 @@
 import type { StatsData } from "@/lib/stats";
 import { formatMoney } from "@/lib/money";
 import { channelName } from "@/lib/channel-names";
-import { ATTRIBUTION_NOTE, DISPUTE_NOTE, MISSING_WORDS } from "@/lib/retained-revenue";
+import { ATTRIBUTION_NOTE, DISPUTE_NOTE, MISSING_WORDS, PENDING_REFUND_NOTE } from "@/lib/retained-revenue";
 
 /**
  * What the store kept in the window, one line per currency it was paid in
@@ -70,7 +70,7 @@ export function KeptByCurrency({ data, range }: { data: StatsData; range: "d7" |
         </p>
       ) : null}
       <p className="mt-2 text-xs text-ink-soft">
-        A refund or a dispute belongs to the day it was recorded, which may be after the sale it takes back. {DISPUTE_NOTE}
+        A refund or a dispute belongs to the day it was recorded, which may be after the sale it takes back. {PENDING_REFUND_NOTE} {DISPUTE_NOTE}
         {data.paypalDisputesUnread ? " A PayPal payment refunded in full is counted as a refund. PayPal chargebacks and disputes are not read here; see them in your PayPal account." : ""}
       </p>
     </section>

@@ -13,7 +13,8 @@
  *      says it: "$12.40 today", or "$8.10 comes off your next payments".
  *   2. The button makes that switch at the same second the preview used, so
  *      the amount charged is the amount shown. The card on file is charged at
- *      once; if it is declined nothing changes and the invoice is voided.
+ *      once; if it is declined nothing changes, and the invoice is voided or
+ *      said as one that may still be open.
  *
  * The switch replaces the subscription's price with one made for the new
  * tier, which names its product in its own metadata. Every door reads the
@@ -362,9 +363,31 @@ export type SwitchResult =
   | { ok: false; reason: "expired" | "gone" | "tier" | "currency" | "stale" | "declined" | "busy" | "consent" | "unconfirmed" | "error" };
 
 /**
+ * Voids the open invoice a declined change left (a pending update), and says what the member may be told: "declined"
+ * only once Stripe says that very invoice is void. Stripe refuses to void an invoice already void, which a second press
+ * of the same switch meets, so a refusal is followed by one read. Anything else, no answer among it, is "unconfirmed":
+ * the change may still be paid, so the lock stays (keepWhileUnconfirmed).
+ * https://docs.stripe.com/billing/subscriptions/pending-updates#cancel-pending-update
+ */
+export async function voidDeclined(account: string, updated: Record<string, unknown>): Promise<"declined" | "unconfirmed"> {
+  const { id, status } = (updated.latest_invoice ?? {}) as { id?: unknown; status?: unknown };
+  if (typeof id !== "string" || (status !== "open" && status !== "void")) return "unconfirmed";
+  const path = `/invoices/${encodeURIComponent(id)}`;
+  const said = (invoice: Record<string, unknown>) => (invoice.id === id && invoice.status === "void" ? "declined" : "unconfirmed");
+  try {
+    return said(await onAccount("POST", account, `${path}/void`, new URLSearchParams()));
+  } catch (error) {
+    console.error("voiding the invoice of a declined switch failed", error);
+    if (!refusedUnapplied(error)) return "unconfirmed";
+  }
+  return onAccount("GET", account, path).then(said).catch(() => "unconfirmed" as const);
+}
+
+/**
  * Makes the switch, at the second the preview was worked out for. The card on
  * file pays the difference at once; if Stripe cannot take it, the change is
- * not made and the invoice is voided, so nothing is owed.
+ * not made and its invoice is voided ("declined"), or the member is told that
+ * it may still be open ("unconfirmed", voidDeclined).
  *
  * A switch opens the new tier at once and charges at once, so it asks the
  * buyer's yes to that again, as every checkout does (91 [D2-EU-WITHDRAWAL];
@@ -410,14 +433,8 @@ export async function switchTier(store: Store, token: string, subscription: stri
       }
       if (answered === "pending") {
         // Declined, or the bank asked for a step the member was not there to
-        // take: nothing changed. The invoice left open is voided so nothing is owed.
-        const invoice = updated.latest_invoice as { id?: unknown; status?: unknown } | null;
-        if (invoice && typeof invoice.id === "string" && invoice.status === "open") {
-          await onAccount("POST", account, `/invoices/${encodeURIComponent(invoice.id)}/void`, new URLSearchParams()).catch((error) =>
-            console.error("voiding a declined tier switch failed", error),
-          );
-        }
-        return { ok: false, reason: "declined" };
+        // take: nothing changed. The invoice left open is voided, or said as one that may still be open.
+        return { ok: false, reason: await voidDeclined(account, updated) };
       }
       // The price already says the tier; the subscription's own record follows,
       // for Stripe's dashboard and for anything that reads it there.

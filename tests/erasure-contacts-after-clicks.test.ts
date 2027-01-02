@@ -49,6 +49,7 @@ test("the list's row is erased after the module that reads its token, and waits 
   const at = (module: string) => ERASERS.findIndex((e) => e.module === module);
   assert.ok(at("lib/mail-clicks.ts") >= 0 && at("lib/contacts.ts") >= 0);
   assert.ok(at("lib/mail-clicks.ts") < at("lib/contacts.ts"), "a module can only wait for one that runs before it");
+  assert.deepEqual(ERASERS.find((e) => e.module === "lib/contacts.ts")?.after, ["lib/mail-clicks.ts"]);
 });
 
 test("the erasure stays incomplete when the link use could not be erased, keeps the row, and a retry deletes the link key", async () => {

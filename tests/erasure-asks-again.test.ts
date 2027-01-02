@@ -3,7 +3,7 @@
  *
  * A deletion link is emailed only for a store that knows the address. A deletion that could not finish had already taken
  * the person's row on the list and the store in their library, so once the link's hour ran out they asked again, no link
- * came, and what was left stayed for good. Now those two go last, and only once everything else is deleted.
+ * came, and what was left stayed for good. Now the store in their library goes last, once everything else is deleted.
  *
  * On the in-memory Redis, with the real form, link and deletion; one Redis request of the deletion fails.
  */
@@ -101,11 +101,10 @@ async function main(): Promise<void> {
   const found = async (email: string) => [await onList(store, email), await inLibrary(store, email)];
   /** One press that leaves the inbox behind. */
   const stops = async (token: string, email: string) => {
-    const before = await found(email);
     fails = inboxDelete;
     is(`${email}: the deletion is not finished`, [Boolean(token), (await confirmErasure(token)).state, (await inbox(email)) > 0], [true, "more", true]);
     fails = null;
-    is(`${email}: still found as before`, await found(email), before);
+    is(`${email}: off the list, and the store still knows them`, await found(email), [false, true]);
   };
 
   part("On the list: the link's hour is over, and they ask the store again");
@@ -130,13 +129,12 @@ async function main(): Promise<void> {
   const third = await ask(bea, HANDLE);
   is("the third finishes it", [Boolean(third), (await confirmErasure(third)).state, await inbox(bea)], [true, "done", 0]);
 
-  part("Put on the list by the creator, who then deletes them: they can still ask");
+  part("The team deletes somebody who joined the list, and cannot finish: they can still ask");
   const eve = "eve@example.com";
-  await importContacts(store.listId as string, [eve], store);
+  await joinList(store, eve);
   await wrote(eve);
-  const byTeam = async () => (await erasePerson(store, eve, { kind: "team", who: owner, role: "owner" })).ok;
   fails = inboxDelete;
-  is("the team's deletion is not finished, and their row is kept", [await byTeam(), await found(eve)], [false, [true, false]]);
+  is("the team's deletion is not finished", [(await erasePerson(store, eve, { kind: "team", who: owner, role: "owner" })).ok, await found(eve)], [false, [false, true]]);
   fails = null;
   const theirs = await ask(eve, HANDLE);
   is("their own link finishes it", [Boolean(theirs), (await confirmErasure(theirs)).state, await inbox(eve)], [true, "done", 0]);
@@ -161,7 +159,7 @@ async function main(): Promise<void> {
   await joinList(store, lou);
   const lous = await ask(lou, HANDLE);
   fails = (command) => command[0] === "SMEMBERS" && String(command[1]).startsWith("nl:erase:files:");
-  is("it is not finished, and they are still found", [(await confirmErasure(lous)).state, await found(lou)], ["more", [true, true]]);
+  is("it is not finished, and they are still found", [(await confirmErasure(lous)).state, await found(lou)], ["more", [false, true]]);
   fails = null;
   advance(HOUR + 1_000);
   is("asked for every store, a new link finishes it", [(await confirmErasure(await ask(lou))).state, await found(lou)], ["done", [false, false]]);

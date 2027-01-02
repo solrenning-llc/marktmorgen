@@ -264,7 +264,8 @@ export async function readLeads(store: Pick<Store, "statsId">): Promise<LeadReco
   const out: LeadRecord[] = [];
   for (let i = 0; i < list.length; i += 2) {
     const lead = parseLeadExact(list[i + 1]);
-    if (!lead) throw new UnknownReplyError("an affiliate program's lead");
+    // Kept under another lead's place, it is not that lead: deciding it would write a second record and leave this one (#5165).
+    if (!lead || lead.id !== list[i]) throw new UnknownReplyError("an affiliate program's lead");
     out.push(lead);
   }
   return out;

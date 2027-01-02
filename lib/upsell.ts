@@ -235,8 +235,10 @@ export async function readUpsell(session: string, slot = ""): Promise<UpsellReco
   return record;
 }
 
-/** Every answer this order has, keyed by slot ("" for the first offer). */
-async function readAnswers(session: string): Promise<Map<string, UpsellRecord>> {
+/** Every answer an order has, keyed by slot ("" for the first offer). */
+export type OfferAnswers = Map<string, UpsellRecord>;
+
+async function readAnswers(session: string): Promise<OfferAnswers> {
   const out = new Map<string, UpsellRecord>();
   if (!isRedisConfigured() || !SESSION_ID.test(session)) return out;
   const [first, members] = await redisPipeline([
@@ -865,12 +867,20 @@ async function settleOne(
  * asked the buyer to confirm, or one whose answer from Stripe was lost on the
  * way back. Paid only if Stripe says so, for this very order and this very
  * offer. Nothing is ever charged here.
+ *
+ * Gives back the answers it read while they still stand, for funnelView to
+ * draw without reading them twice; null when one was waiting, since settling
+ * it may have changed it.
  */
-export async function settleUpsells(store: Store, session: string): Promise<void> {
+export async function settleUpsells(store: Store, session: string): Promise<OfferAnswers | null> {
   const records = await readAnswers(session);
+  let stand = true;
   for (const [slot, record] of records) {
-    if (record.state === "pending") await settleOne(store, session, slot, record, OFFER_PAGES_ON_PAGE);
+    if (record.state !== "pending") continue;
+    stand = false;
+    await settleOne(store, session, slot, record, OFFER_PAGES_ON_PAGE);
   }
+  return stand ? records : null;
 }
 
 /**
@@ -1051,9 +1061,11 @@ export async function funnelView(input: {
    * never drawn; the countries are neither shown nor kept.
    */
   evidence: { headers: Headers; billing: unknown; card: unknown };
+  /** The order's answers as settleUpsells just read them; left out or null, they are read here. */
+  answers?: OfferAnswers | null;
 }): Promise<FunnelView> {
   const { store, session, product } = input;
-  const records = await readAnswers(session);
+  const records = input.answers ?? (await readAnswers(session));
   const taken: FunnelView["taken"] = [];
   const notes: FunnelView["notes"] = [];
   const declined: string[] = [];

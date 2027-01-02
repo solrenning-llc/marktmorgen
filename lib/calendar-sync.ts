@@ -1037,7 +1037,7 @@ export type FeedAnswer = { state: "copy" | "made"; ics: string } | { state: "pac
  * CALENDAR_COPY_SECONDS, and the file is made again (`make`, which reads the
  * store and its Stripe account) only when a booking was made or moved, or a
  * time let go, since the copy was begun (lib/call-records.ts,
- * bookingsChangedKey), or the copy is CALENDAR_REFRESH_SECONDS old; at most
+ * bookingsChangedKey; a mark that does not read counts as one), or the copy is CALENDAR_REFRESH_SECONDS old; at most
  * CALENDAR_BUILDS_PER_DAY times a store a UTC day, counted before it is made.
  * Past that, or when making it fails, the copy is answered as it is. One
  * feed is answered CALENDAR_POLLS_PER_HOUR times an hour, counted before its

@@ -7,6 +7,7 @@
  */
 import { bookingCreditsKey, bookingsChangedKey } from "@/lib/call-records";
 import { CALENDAR_BUILDS_PER_DAY, bookedCalendarFeed, ensureFeedToken } from "@/lib/calendar-sync";
+import { UNREAD_MARK_COMMANDS } from "@/lib/read-ceilings";
 import { claimHandle, ensureStatsId, storeForEmail } from "@/lib/store";
 import { done, is, part } from "./check";
 import { store as redis } from "./redis-stub";
@@ -66,6 +67,21 @@ async function main(): Promise<void> {
   is("it is answered", await check("not kept"), ["made", "not kept"]);
   named = [];
   is("so the next one is made, not the older one answered", [redis.run(["GET", bookingsChangedKey(CALLS)]), await check("kept")], ["not a time", ["made", "kept"]]);
+
+  part("letting the mark go costs what the making's ceiling counts for it");
+  at += 24 * 60 * MINUTE;
+  const sent = async (value: string) => {
+    mark(value);
+    const real = redis.pipeline, list: string[] = [];
+    redis.pipeline = (async (batch: (string | number)[][]) => { list.push(...batch.map((one) => String(one[0] === "EVAL" ? one[1] : one[0]))); return real.call(redis, batch); }) as typeof redis.pipeline;
+    await check("kept");
+    redis.pipeline = real;
+    return list;
+  };
+  const read = await sent(String(at + 30 * MINUTE - 1)), unread = await sent("not a time");
+  // One step more, billed as itself and each command in it.
+  const steps = unread.filter((one) => one.includes("redis.call") && !read.includes(one));
+  is("as many as UNREAD_MARK_COMMANDS", [unread.length - read.length, steps.length, 1 + (steps[0]?.match(/redis\.call/g) ?? []).length], [1, 1, UNREAD_MARK_COMMANDS]);
 
   part("with no making left in the day, the file before is answered, as for any change");
   at += 24 * 60 * MINUTE;

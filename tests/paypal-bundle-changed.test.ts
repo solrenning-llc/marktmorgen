@@ -268,7 +268,14 @@ async function main(): Promise<void> {
   is("PayPal's answer is lost: it may have taken the payment", [await back(order), await waiting()], [{ said: "thanks", asked: 1, given: "nothing" }, 1]);
   lost = false;
   await hold([a, c]);
+  const marks: string[] = [];
+  redis.pipeline = (async (commands: (string | number)[][]) => {
+    marks.push(...commands.filter((command) => String(command[2]).includes('"x":1')).map(String));
+    return plain(commands);
+  }) as typeof redis.pipeline;
   is("the next return asks for nothing, and still waits on PayPal", [await back(order), await waiting()], [{ said: "thanks", asked: 0, given: "nothing" }, 1]);
+  redis.pipeline = plain;
+  is("and never marks it as changed", marks, []);
 
   part("The notice, and the record's weight");
   is("the notice is there in every language", (Object.keys(LANGUAGES) as LanguageCode[]).every((lang) => Boolean(wordsIn(lang).notices["paypal-changed"]?.title)), true);
@@ -319,7 +326,7 @@ async function main(): Promise<void> {
   is("it changed", await back(order, far), refused);
   redis.pipeline = plain;
   const ofOrder = () => sent.filter((one) => one === "the bundle" || one.includes(" nl:ppsell:"));
-  is("the order's commands: whether it is paid, its record and count, the try counted, the bundle, the mark, and where it stands", ofOrder(), ["GET nl:ppsell:paid", "GET nl:ppsell:o", "GET nl:ppsell:try", "INCR nl:ppsell:try", "EXPIREAT nl:ppsell:try", "the bundle", "SET nl:ppsell:o", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid"]);
+  is("the order's commands: whether it is paid, its record and count, the try counted, the bundle, where it stands, the mark, and where it stands", ofOrder(), ["GET nl:ppsell:paid", "GET nl:ppsell:o", "GET nl:ppsell:try", "INCR nl:ppsell:try", "EXPIREAT nl:ppsell:try", "the bundle", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid", "SET nl:ppsell:o", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid"]);
   const each: number[] = [];
   redis.pipeline = (async (commands: (string | number)[][]) => {
     sent.push(...commands.map((command) => (away(command) ? "the bundle" : `${command[0]} ${String(command[1]).split(":").slice(0, 3).join(":")}`)));

@@ -1799,9 +1799,9 @@ export const NUMBERS_SUMMARY_RETRY_COMMANDS = NUMBERS_SUMMARY_RETRY.triesPerPeri
  * those thirty days is in tests/store-data-registry.ts (nl:ppsell:o:, nl:ppsell:try:).
  * A try that is counted and admitted also reads the product's record, for what its bundle holds
  * (bundleReadsPerTryAtMost; none when the store's own record has it; #4351), so at most three times an order, in the
- * order's own work. One that finds the bundle changed then reads where the order stands and marks the order, three
- * commands, in place of the two that put it in pending and of the whole hand-over; every return after it sends the
- * reads that every return sends, and no more (tests/paypal-bundle-changed.test.ts).
+ * order's own work. One that finds the bundle changed then reads where the order stands, marks it and reads that
+ * again, five commands, in place of the two that put it in pending and of the whole hand-over; every return after it
+ * sends the reads that every return sends, and no more (tests/paypal-bundle-changed.test.ts).
  */
 export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCaptureAsked: 2, commandsPerCaptureAsked: 4, capturesAskedPerOrderAtMost: 3, commandsPerRefusedReturnAtMost: 2, bundleReadsPerTryAtMost: 1 } as const;
 /**

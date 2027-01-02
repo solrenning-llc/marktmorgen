@@ -171,8 +171,8 @@ const MARK_SURE_SECONDS = CONFIRMED_SECONDS - 2 * 86_400;
  * down yet is written down now.
  *
  * A checkout left unpaid leaves its hold here for good, so the marks of all
- * that are not written down are asked for in one command (#6082). Only when
- * one of them is there, which is so until it is written down, is each asked.
+ * that are not written down are asked for in one command (#6082). Each is
+ * asked only when one of them is there, and that one is then written down.
  */
 export async function spent(bought: Bought, at = now()): Promise<number> {
   const past = bought.holds.filter((hold) => hold.until + HOLD_GRACE_SECONDS <= at);

@@ -9,6 +9,7 @@ import { authorizeUrl, isDiscordConfigured, redirectUri } from "@/lib/discord";
 import { DISCORD_JOIN_REQUEST_UNITS } from "@/lib/discord-rules";
 import { readServerOrThrow, startTrip } from "@/lib/discord-store";
 import { storeKey } from "@/lib/learn";
+import { holdPublicRequestsExact } from "@/lib/traffic";
 
 /**
  * "Join the Discord", from the thanks page (the order, read again from
@@ -44,7 +45,7 @@ export async function POST(request: NextRequest) {
     return page("failed");
   }
   if (!server) return page("off");
-  const room = await withinStore("discord-join", clientAddress(request), 20, 600, store, "buyer", DISCORD_JOIN_REQUEST_UNITS).catch(unknownLimit);
+  const room = await withinStore("discord-join", clientAddress(request), 20, 600, store, "buyer").catch(unknownLimit);
   if (room === "unknown") return limitUnknownResponse();
   if (!room) return page("failed");
 
@@ -67,6 +68,10 @@ export async function POST(request: NextRequest) {
     email = grant;
   }
   if (!email) return page("none");
+  // The press took one of the store's public requests; the rest of what a join costs is set aside once it starts one (#6433).
+  const held = await holdPublicRequestsExact(store, DISCORD_JOIN_REQUEST_UNITS - 1, Date.now(), "buyer").catch(unknownLimit);
+  if (held === "unknown") return limitUnknownResponse();
+  if (!held) return page("failed");
   const redirect = redirectUri(origin);
   const state = await startTrip({ k: "join", sid: store.sid, email, redirect, back: `/@${store.handle}` });
   return new Response(null, { status: 303, headers: { Location: authorizeUrl("join", state, redirect), "Cache-Control": "no-store" } });

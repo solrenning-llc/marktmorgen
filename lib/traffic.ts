@@ -467,6 +467,14 @@ export async function takePublicRequestRefusal(store: Store, who: "public" | "bu
 }
 
 /**
+ * holdPublicRequests without `shared`, for a caller that says "could not check just now": a count that came back in a
+ * shape that cannot be read throws UnknownReplyError, as takePublicRequestExact does (the Discord button, #6433).
+ */
+export async function holdPublicRequestsExact(store: Store, units: number, now: number, who: "public" | "buyer" = "public"): Promise<boolean> {
+  return takePublic(store, who, now, units, false, true);
+}
+
+/**
  * `units` public requests set aside at a reading's worst, before it (lib/affiliates.ts, accepting a partnership by its
  * emailed link): taken as takePublicRequest takes them, from the asking connection's share too, except that a hold
  * refused over the window is not left counted, since nothing was read for it. What the reading did not need is given
@@ -478,7 +486,7 @@ export async function takePublicRequestRefusal(store: Store, who: "public" | "bu
  */
 export async function holdPublicRequests(store: Store, units: number, now: number, who: "public" | "buyer" = "public", from: { shared?: boolean } = {}): Promise<boolean> {
   // A yes or no for its caller: an unknown count is a no, as before (Claude 7 on #3068).
-  if (from.shared !== true) return takePublic(store, who, now, units, false, true).catch(unknownIsNo);
+  if (from.shared !== true) return holdPublicRequestsExact(store, units, now, who).catch(unknownIsNo);
   // Held from the store's window alone, never from the connection's share of the day for pages (a big copy would shut
   // the buyer out of the store, the triage's MEDIUM on #3899), but counted on the asking connection's own share of
   // copies made on the fly (Claude 2 nuvem I's focal on #3899): a connection whose copies today already used that share

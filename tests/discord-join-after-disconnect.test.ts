@@ -194,7 +194,7 @@ async function main(): Promise<void> {
     is("nothing is left", [said, left()], ["failed", clean]);
   }
 
-  part("What a join is billed at the most, from the button to the return, against the public requests set aside for it");
+  part("The database commands of the dearest join counted, from the button to the return, against the public requests it takes");
   {
     const token = "a".repeat(64);
     connect(SERVER);
@@ -203,9 +203,10 @@ async function main(): Promise<void> {
       if (!more.ok) throw new Error("no product");
       redis.run(["HSET", `nl:dc:prod:${room}`, more.product.id, JSON.stringify([ROLE])]);
     }
-    // Brought over by an import, with a product that gives no role: noted again at each of the twenty reads.
+    // Brought over by an import, with one of them and a product that gives no role: noted again at each of the twenty reads.
+    redis.run(["DEL", `nl:dc:ok:${room}:${emailKey(EMAIL)}:${productId}`]);
     await setPastBuyers(OWNER);
-    redis.run(["HSET", importedKey(store.statsId as string, EMAIL), "another00001", JSON.stringify({ at: 1_790_000_000, job: "b".repeat(24) })]);
+    redis.run(["HSET", importedKey(store.statsId as string, EMAIL), "another00001", JSON.stringify({ at: 1_790_000_000, job: "b".repeat(24) }), productId, JSON.stringify({ at: 1_790_000_000, job: "b".repeat(24) })]);
     redis.run(["SET", `nl:orders:link:${createHash("sha256").update(`nimbus-orders:${token}`).digest("hex").slice(0, 40)}`, JSON.stringify({ a: store.stripeAccountId, e: EMAIL })]);
     redis.run(["HSET", `nl:dc:mem:${room}`, EARLIER, JSON.stringify({ e: EMAIL, n: "earlier", p: [productId], r: [ROLE], at: 1, checked: 1 })]);
     redis.run(["SET", `nl:dc:addr:${room}:${emailKey(EMAIL)}`, EARLIER]);
@@ -226,16 +227,35 @@ async function main(): Promise<void> {
     const end = await comeBack(new NextRequest(`https://marktmorgen.com/api/discord/callback?state=${state}&code=synthetic`, { headers }));
     redis.pipeline = real;
     is("they are in, and kept", [new URL(end.headers.get("location")!).searchParams.get("status"), left()], ["joined", kept]);
-    is("commands", billed, 282);
-    is("requests taken of the store", taken, [DISCORD_JOIN_REQUEST_UNITS]);
+    is("commands", billed, 293);
+    is("requests taken of the store: one by the press, the rest before Discord is opened", taken, [1, DISCORD_JOIN_REQUEST_UNITS - 1]);
     is("which are priced above those commands", DISCORD_JOIN_REQUEST_UNITS * laterPageCost() > billed * COMMAND, true);
     const [, month] = (await real([["SCAN", "0", "MATCH", "nl:traffic:r:*", "COUNT", 1_000]]))[0] as [string, string[]];
     // Past what the public pages may use, buyers still have their own room.
     for (const key of month) redis.run(["SET", key, String(publicVisitLimit(requestLimitFor(store, Date.now() / 1_000)))]);
     is("a store whose public pages rest still lets a buyer start", new URL((await button()).headers.get("location")!).origin, "https://discord.com");
-    for (const key of month) redis.run(["SET", key, "1000000000"]);
-    const refused = await button();
-    is("with no room for them: not started, and nothing is left counted", [month.length, new URL(refused.headers.get("location")!).searchParams.get("status"), month.map((key) => redis.run(["GET", key]))], [1, "failed", ["1000000000"]]);
+    const count = () => Number(redis.run(["GET", month[0]]));
+    const said = async () => new URL((await button()).headers.get("location")!).searchParams.get("status");
+    const whole = requestLimitFor(store, Date.now() / 1_000);
+    redis.run(["SET", month[0], String(whole - DISCORD_JOIN_REQUEST_UNITS)]);
+    is("room for one more: it starts, and the month is full", [month.length, await said(), count()], [1, null, whole]);
+    redis.run(["SET", month[0], String(whole - DISCORD_JOIN_REQUEST_UNITS + 1)]);
+    is("one short: not started, and only the press is left counted", [await said(), count()], ["failed", whole - DISCORD_JOIN_REQUEST_UNITS + 2]);
+    redis.run(["SET", month[0], "0"]);
+    redis.run(["DEL", `nl:orders:link:${createHash("sha256").update(`nimbus-orders:${token}`).digest("hex").slice(0, 40)}`]);
+    is("a link that works no more: only the press is counted", [await said(), count()], ["link", 1]);
+    redis.run(["SET", `nl:orders:link:${createHash("sha256").update(`nimbus-orders:${token}`).digest("hex").slice(0, 40)}`, JSON.stringify({ a: store.stripeAccountId, e: EMAIL })]);
+    for (const nth of [1, 2]) {
+      let counts = 0;
+      redis.pipeline = (async (commands: Command[]) => {
+        const out = await real(commands);
+        const counting = commands.length === 1 && commands[0][0] === "INCRBY" && commands[0][1] === month[0];
+        return counting && (counts += 1) === nth ? ["unreadable"] : out;
+      }) as typeof redis.pipeline;
+      const start = await button();
+      redis.pipeline = real;
+      is(`the store's count ${nth === 1 ? "of the press" : "of the rest"} does not read: "could not be checked", and not started`, [start.status, start.headers.get("location"), counts], [503, null, nth]);
+    }
   }
 
   done();

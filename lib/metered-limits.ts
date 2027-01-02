@@ -17,17 +17,15 @@
 import { withinEssentialLimit, withinLimit } from "@/lib/request-guard";
 import type { Store } from "@/lib/store";
 import { takeAllowance } from "@/lib/store-allowance";
-import { type RequestTake, holdPublicRequests, takePublicRequestExact, takePublicRequestWhy } from "@/lib/traffic";
+import { type RequestTake, takePublicRequestExact, takePublicRequestWhy } from "@/lib/traffic";
 
 /**
  * An unknown count throws UnknownReplyError, the short window's (withinLimit) or the store's public requests' (takePublicRequest),
- * never said as a spent window; callers read it with `.catch(unknownLimit)`. `units`: how many public requests it
- * takes; more than one is set aside for what the call starts, is not
- * left counted when it is refused, and is a no where the store's count is unknown (holdPublicRequests).
+ * never said as a spent window; callers read it with `.catch(unknownLimit)`.
  */
-export async function withinStore(scope: string, who: string, limit: number, windowSeconds: number, store: Store, side: "public" | "buyer" = "public", units = 1): Promise<boolean> {
+export async function withinStore(scope: string, who: string, limit: number, windowSeconds: number, store: Store, side: "public" | "buyer" = "public"): Promise<boolean> {
   if (!(await withinLimit(scope, who, limit, windowSeconds))) return false;
-  return units > 1 ? holdPublicRequests(store, units, Date.now(), side) : takePublicRequestExact(store, side);
+  return takePublicRequestExact(store, side);
 }
 
 /**

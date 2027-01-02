@@ -30,10 +30,11 @@ export const MAX_PRODUCT_ROLES = 3;
 /** The products of one store that may give roles. */
 export const MAX_DISCORD_PRODUCTS = 20;
 /**
- * Public requests of the store that one join takes when the buyer presses the button (#6433), for that and for the
- * return from Discord. Its dearest one counted is in tests/discord-join-after-disconnect.test.ts: MAX_DISCORD_PRODUCTS
- * products, none answered in the last minutes, a buyer whom an import brought over, which each of those reads notes
- * again, an earlier account to forget, and a server that changes at each look.
+ * Public requests of the store that one join takes (#6433): one for the press of the button, and the rest when it sends
+ * the buyer to Discord, for the return. Priced above the database commands of the dearest one counted in
+ * tests/discord-join-after-disconnect.test.ts: MAX_DISCORD_PRODUCTS products, none answered in the last minutes, a buyer
+ * whom an import brought over, which each of those reads notes again, an earlier account to forget, and a server that
+ * changes at each look. What waiting on Stripe and on Discord costs is not in it.
  */
 export const DISCORD_JOIN_REQUEST_UNITS = 12;
 /** Discord accounts one buyer's address may bring into one store's server. */

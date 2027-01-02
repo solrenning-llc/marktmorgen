@@ -45,11 +45,14 @@ export const wasBeforeCheckout = (failure: unknown): boolean => typeof failure =
 /**
  * Public requests of the store a try that stops there counts as, taken before its place among the month's orders goes
  * back (lib/store-checkout.ts): a place given back holds the next try off no more, so this count does. They pay for its
- * three calls to Stripe and COUPON_TRY_COMMANDS at the most (tests/plan-cost-registry.test.ts).
+ * four calls to Stripe at the most and COUPON_TRY_COMMANDS (tests/plan-cost-registry.test.ts).
  */
 export const COUPON_TRY_REQUEST_UNITS = NEXT_OFFER_REQUEST_UNITS;
-/** More than the commands of such a try from the store read on, a limited product's unit taken and given back among them. */
-export const COUPON_TRY_COMMANDS = 50;
+/**
+ * More than the commands of a whole press that stops there: 44 with a limited product, 52 measured with a gift, an
+ * affiliate's link with two codes, a funnel's mark and the creator's notice too.
+ */
+export const COUPON_TRY_COMMANDS = 80;
 
 /** What the coupon has to say to be used: what it takes off, and for how long. */
 export type CouponTerms = { percent_off: number } | { amount_off: number; currency: string };

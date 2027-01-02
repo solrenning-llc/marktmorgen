@@ -30,7 +30,7 @@ if redis.call('TYPE',KEYS[1]).ok~='hash' or redis.call('TTL',KEYS[1])~=-1 then r
 -- So a citation changed to another version kept, or one contract's given to another, does not read.
 -- Another text there, or a text and a list that do not agree, refuses with -1; one version more than the ledger may keep, with -2.
 -- 'contracts' counts the contracts admitted here; one more than the ledger may keep refuses with -3. Each adds to the
--- money reserved over what was carried, so a count that is not there, or is zero, over such money was lost, and refuses.
+-- money reserved over what was carried, and the first one lists its terms, so a count that is not there, or is zero, over such money or beside such a list was lost, and refuses.
 local termsField='terms:'..ARGV[15]
 if string.sub(ARGV[19] or '',1,#ARGV[15]+1)~=ARGV[15]..' ' then return 0 end
 local head=redis.call('HMGET',KEYS[1],'policy','review',termsField,'terms','contracts')
@@ -97,7 +97,7 @@ local charge,limit,carry,funded=amount(ARGV[5]),amount(ARGV[6]),amount(ARGV[7]),
 local slot='slots:'..ARGV[4]
 local slots=amount(redis.call('HGET',KEYS[1],slot))
 if not reserved or not carried or not charge or charge<=0 or not limit or not carry or carried~=carry or reserved<carried or reserved>limit or not funded or funded<=0 or not slots or slots>funded or slots<=0 then return 0 end
-if contracts==0 and reserved>carried then return 0 end
+if contracts==0 and (reserved>carried or listed~='') then return 0 end
 if redis.call('HEXISTS',KEYS[1],'pending:'..ARGV[3])==1 or redis.call('HEXISTS',KEYS[1],'grant:'..ARGV[9])==1 then return 0 end
 if charge>limit-reserved or (sourceCharge and sourceCharge>reserved-carried) then return 0 end
 redis.call('HINCRBY',KEYS[1],slot,-1)

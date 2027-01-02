@@ -106,7 +106,7 @@ test('one version more than the ledger may keep is refused, said once, and chang
   const others = (n: number) => Array.from({ length: n }, (_, i) => `v${i + 1}:sha256:${'0'.repeat(64)}`);
   for (const [listed, admitted] of [[others(COMMERCIAL_TERMS_VERSIONS_MOST), false], [others(COMMERCIAL_TERMS_VERSIONS_MOST - 1), true], [[...others(COMMERCIAL_TERMS_VERSIONS_MOST - 1), DIGEST], true]] as const) {
     const f = start();
-    f.hash.set('terms', `${listed.join(' ')} `);
+    f.hash.set('terms', `${listed.join(' ')} `).set('contracts', '1');
     if (listed.includes(DIGEST)) f.hash.set(FIELD, TEXT);
     const before = [...f.hash], said = mock.method(console, 'error', () => {});
     assert.equal((await f.admit('one')) !== null, admitted);
@@ -116,7 +116,7 @@ test('one version more than the ledger may keep is refused, said once, and chang
   }
 });
 
-test('one contract more than the ledger may keep is refused, said once, and changes nothing, so a full ledger fits in a backup', async () => {
+test('one contract more than the ledger may keep is refused, said once, and changes nothing; a full ledger stays under what a backup keeps of one key', async () => {
   for (const [contracts, admitted] of [[CONTRACTS_A_LEDGER_MOST, false], [CONTRACTS_A_LEDGER_MOST - 1, true], [0, true]] as const) {
     const f = start();
     f.hash.set('contracts', String(contracts));
@@ -135,6 +135,11 @@ test('one contract more than the ledger may keep is refused, said once, and chan
     const before = [...f.hash];
     assert.equal(await f.admit('two'), null, `a count lost: ${lost}`);
     assert.deepEqual([...f.hash], before);
+    // With all that money carried, the terms its contracts cite are still listed.
+    const fresh = start();
+    fresh.hash.set('terms', `${DIGEST} `).set(FIELD, TEXT);
+    if (lost !== undefined) fresh.hash.set('contracts', lost);
+    assert.equal(await fresh.admit('one'), null, `a count lost beside a list of terms: ${lost}`);
   }
   for (const odd of ['', 'many', '01', '-1']) {
     const f = start();

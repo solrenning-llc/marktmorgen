@@ -182,11 +182,20 @@ async function main(): Promise<void> {
   };
   const refused = (reason: string, cited = true) => ({ ok: false, reason, ...(cited ? { digest } : {}), keys: 1 });
   is("the text whole: restored", await drill({}), { ok: true, keys: 1 });
-  is("a contract that cites another version, kept too: refused", await drill({ "cites:ctr_one": citedBy("ctr_two", digest) }), refused("terms_digest_mismatch"));
+  is("a citation that is another contract's: refused", await drill({ "cites:ctr_one": citedBy("ctr_two", digest) }), refused("terms_digest_mismatch"));
   is("a full ledger is over what one run copies while its review sets neither maxRunBytes nor maxParts, as the registry says", LEDGER_COPY_BYTES_MOST > BACKUP_MAX_BYTES, true);
   let asked = 0;
   const gone = { version: 1 as const, capturedAt: T0, rows: [{ key: COMMERCIAL_TERMS_LEDGER, expiresAt: T0 + 10, dump: "AA==" }] };
   is("a ledger whose end passed while the restore ran: skipped as any other key, and not read", [await restoreSnapshot(gone, { exists: async () => [0], restore: async () => "skipped", read: async () => { asked += 1; return null; } }, T0), asked], [{ ok: true, keys: 0, skipped: 1 }, 0]);
+  for (const [what, ends, answer] of [
+    ["a ledger whose end passed after it was written and before it was read: counted as skipped", T0 + 10, { ok: true, keys: 0, skipped: 1 }],
+    ["one with no end, not there any more: refused", null, { ok: false, reason: "terms_unknown", keys: 1 }],
+  ] as const) {
+    is(what, await restoreSnapshot({ ...gone, rows: [{ ...gone.rows[0], expiresAt: ends }] }, { exists: async () => [0], restore: async () => true, read: async () => ["0", []] }, T0), answer);
+  }
+  is("one with an end, still there without its terms: refused", await restoreSnapshot(gone, { exists: async () => [(asked += 1) > 1 ? 1 : 0], restore: async () => true, read: async () => ["0", []] }, T0), { ok: false, reason: "terms_unknown", keys: 1 });
+  asked = 0;
+  is("and when the database does not say whether it is there: refused", await restoreSnapshot(gone, { exists: async () => { if ((asked += 1) > 1) throw new Error("no answer"); return [0]; }, restore: async () => true, read: async () => ["0", []] }, T0), { ok: false, reason: "terms_unknown", keys: 1 });
   is("a ledger with no contract yet, so no terms: restored", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "0" }), { ok: true, keys: 1 });
   is("only money carried from before, so no contract and no terms: restored", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "100", carried: "100" }), { ok: true, keys: 1 });
   is("carried money and one contract over it, no terms: refused", await drill({ "grant:ctr_one": null, "cites:ctr_one": null, terms: null, [`terms:${digest}`]: null, reserved: "150", carried: "100" }), refused("terms_unknown", false));

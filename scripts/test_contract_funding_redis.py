@@ -228,12 +228,23 @@ def main():
             odd_before = snapshot(keys[11])
             assert take(redis, keys[11], **third) == 0, odd
             assert snapshot(keys[11]) == odd_before
-        # A count that was lost, or is zero, over the money of the contracts admitted; and a count over no money of theirs.
+        # A count that was lost, or is zero, over the money of the contracts admitted, or beside the terms they cite once all of it is carried.
         for lost in (('HDEL', 'contracts'), ('HSET', 'contracts', 0)):
             redis.command(lost[0], keys[11], *lost[1:])
             lost_before = snapshot(keys[11])
             assert take(redis, keys[11], **third) == 0, lost
             assert snapshot(keys[11]) == lost_before
+            redis.command('HSET', keys[11], 'carried', redis.command('HGET', keys[11], 'reserved'))
+            lost_before = snapshot(keys[11])
+            assert take(redis, keys[11], **{**third, 'carry': redis.command('HGET', keys[11], 'carried')}) == 0, lost
+            assert snapshot(keys[11]) == lost_before
+            redis.command('HSET', keys[11], 'carried', 0)
+        # The list and the text lost as well: the money over what was carried still says that there were contracts.
+        redis.command('HDEL', keys[11], 'terms', field, 'terms:' + other_digest)
+        lost_before = snapshot(keys[11])
+        assert take(redis, keys[11], **third) == 0
+        assert snapshot(keys[11]) == lost_before
+        redis.command('HSET', keys[11], 'terms', terms_digest + ' ' + other_digest + ' ', field, terms_text, 'terms:' + other_digest, other_text)
         redis.command('HSET', keys[11], 'contracts', 2)
         for wrong in ('', terms_digest, other_digest + ' ' + 'a' * 64):
             assert take(redis, keys[11], **third, cite=wrong) == 0, wrong
@@ -243,6 +254,10 @@ def main():
         assert measured_ack == 1 and sum(changes.values()) == 14, changes
         after = dict(snapshot(keys[11]))
         assert all(after[name] == value for name, value in kept if name.startswith('terms'))
+        # A count over no money of theirs is one carried with them: the next contract is admitted, and counted after it.
+        redis.command('HSET', keys[11], 'carried', redis.command('HGET', keys[11], 'reserved'), 'slots:creator_month', 2)
+        assert take(redis, keys[11], 'four', 'ctr_four', carry=redis.command('HGET', keys[11], 'carried'), limit=10000) == 1
+        assert redis.command('HGET', keys[11], 'contracts') == '4'
         print('PASS: each version of the terms is kept once with its first contract; each contract names its own; a changed or missing text, or one version too many, refuses')
         # Activation runs the actual application Lua, not the TypeScript double.
         instant = 1800000000

@@ -99,7 +99,7 @@ export async function redisPipeline(commands:(string|number)[][]):Promise<unknow
   sourceGrant=source[0];
  }
  const reserved=parse(h.get('reserved')),carried=parse(h.get('carried')),charge=parse(String(rawCharge)),limit=parse(String(rawLimit)),carry=parse(String(rawCarry)),funded=parse(String(rawFunded)),slots=parse(h.get('slots:'+choice));
- if(![reserved,carried,charge,limit,carry,funded,slots].every(Number.isSafeInteger)||charge<=0||carried!==carry||reserved<carried||reserved>limit||funded<=0||slots>funded||slots<=0||h.has('pending:'+store)||h.has('grant:'+nonce)||charge>limit-reserved||sourceCharge!==undefined&&sourceCharge>reserved-carried||Number(contracts)===0&&reserved>carried)return[0];
+ if(![reserved,carried,charge,limit,carry,funded,slots].every(Number.isSafeInteger)||charge<=0||carried!==carry||reserved<carried||reserved>limit||funded<=0||slots>funded||slots<=0||h.has('pending:'+store)||h.has('grant:'+nonce)||charge>limit-reserved||sourceCharge!==undefined&&sourceCharge>reserved-carried||Number(contracts)===0&&(reserved>carried||listed!==''))return[0];
  if(!kept){h.set('terms:'+digest,String(terms));h.set('terms',listed+digest+' ');}
  h.set('slots:'+choice,String(slots-1));h.set('reserved',String(reserved+charge));h.set('pending:'+store,String(nonce));h.set('cites:'+nonce,String(cite));h.set('contracts',String(Number(contracts)+1));h.set('grant:'+nonce,String(receipt)+(sourceGrant?'|'+sourceGrant:''));
  return lostAck?[]:[1];

@@ -160,17 +160,23 @@ export async function restoreSnapshot(snapshot: BackupSnapshot, target: RestoreT
   if (taken > 0) return { ok: false, reason: "exists", keys: taken };
   let written = 0;
   let skipped = 0;
-  let ledger = false;
+  let ledger: { expiresAt: number | null } | null = null;
   for (const row of rows) {
     const done = await target.restore(row.key, row.expiresAt, row.dump);
     if (done === "skipped") skipped += 1;
     else if (!done) return { ok: false, reason: "failed", keys: written };
     else written += 1;
-    if (done === true && row.key === COMMERCIAL_TERMS_LEDGER) ledger = true;
+    if (done === true && row.key === COMMERCIAL_TERMS_LEDGER) ledger = row;
   }
   if (ledger) {
     const terms = await readKeptTerms(target.read).catch((): KeptTerms => ({ ok: false, reason: "terms_unread" }));
-    if (!terms.ok) return { ...terms, keys: written };
+    if (!terms.ok) {
+      // One with an end may have reached it after it was written. Then it is a key whose end passed meanwhile, as above.
+      const ended = ledger.expiresAt !== null && (await target.exists([COMMERCIAL_TERMS_LEDGER]).catch(() => [1]))[0] === 0;
+      if (!ended) return { ...terms, keys: written };
+      written -= 1;
+      skipped += 1;
+    }
   }
   return skipped ? { ok: true, keys: written, skipped } : { ok: true, keys: written };
 }

@@ -21,10 +21,10 @@
 import { countNotice, countStep } from "@/lib/transparency";
 import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
-import { withinLimit } from "@/lib/request-guard";
+import { type LimitState, essentialLimitState } from "@/lib/request-guard";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { SUPPORT_EMAIL } from "@/lib/creator-research";
-import { type Store, dropHeldLink, holdStoreLink, markHeldLink, noteTakedown, removeStoreLink, restoreHeldLink, setKit, setProductHidden, storeForEmail, storeForHandle, storeRecordKept, storeRef } from "@/lib/store";
+import { type Store, dropHeldLink, ensureStoreId, holdStoreLink, markHeldLink, noteTakedown, removeStoreLink, restoreHeldLink, setKit, setProductHidden, storeForEmail, storeForHandle, storeForHandleExact, storeForId, storeRecordKept, storeRef } from "@/lib/store";
 import { BlobNotFoundError } from "@vercel/blob";
 import { copy, del, head } from "@/lib/blob";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
@@ -33,6 +33,7 @@ import { SITE_URL } from "@/lib/site-url";
 import { HELD_INDEX, type HeldLink, NOTICE_PAGE_AFTER_HOLD_DAYS, heldDue, holdUntil, restoreFrom } from "@/lib/takedown-hold";
 import { noteTaskUpload } from "@/lib/assignment";
 import { withLock } from "@/lib/redis-lock";
+import { domainHolder } from "@/lib/domains";
 import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import { type Listing, productIdFromAddress, readListing } from "@/lib/catalog";
 import { type ReportInput, handleIn } from "@/lib/takedown-rules";
@@ -46,17 +47,57 @@ const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const reportKey = (id: string) => `nl:report:${id}`;
 const tokenKey = (token: string) => `nl:report:t:${sha(`nimbus-takedown:${token}`)}`;
 
-export type Report = ReportInput & { id: string; at: string; handle: string };
+/** `sid` of a notice whose address was confirmed to be no store's when it arrived: no store has this id, so whoever takes the address later is not found by it. */
+const NO_STORE = "none";
+/** `sid`: the id of the store the address was when the notice arrived, or NO_STORE; "" or absent when that could not be read or given, or on a notice from before it was kept. */
+export type Report = ReportInput & { id: string; at: string; handle: string; sid?: string };
 
-export type FileResult = "sent" | "limited" | "error";
+/**
+ * The most notices the form takes from everybody together in one 24-hour window, which opens with its first (issue #4037): each is one company email and one
+ * record kept 400 days, and the count per network alone let many networks multiply both without end. Counted after the
+ * network's own five an hour and REPORTS_PER_NETWORK_DAY a day, so no one network can close the form to the others, and
+ * before anything is written or sent; a try whose email then fails counts too, as its record is kept. Far above
+ * what a day of real notices brings; past it the sender is given the support address, which stays open.
+ */
+export const REPORTS_PER_DAY = 100;
+/** The most of them one network sends in its own 24-hour window. */
+export const REPORTS_PER_NETWORK_DAY = 10;
+
+export type FileResult = "sent" | "limited" | "full" | "error";
+
+/**
+ * The store a reported address is now: by the address it names, or by the creator's own domain. A read that fails never
+ * holds the notice up ("unknown"): it is kept and sent with the address it names. Null only where the answer was read and
+ * the address is no store's, so the domain is asked for here, not from what the pages keep for a minute (handleForDomain).
+ */
+async function reportedStore(url: string): Promise<Store | null | "unknown"> {
+  try {
+    // A domain nobody has proved is theirs holds "?" before the address, which is no store's.
+    const handle = handleIn(url) || (await domainHolder(new URL(url).hostname.toLowerCase()));
+    return handle ? await storeForHandleExact(handle) : null;
+  } catch (error) {
+    console.error("the store a notice is about could not be read", error);
+    return "unknown";
+  }
+}
 
 /** Keeps a notice and sends it to the support inbox with the link that acts on it. */
 export async function fileReport(input: ReportInput, ip: string, origin: string): Promise<FileResult> {
   if (!isRedisConfigured() || !isSenderConfigured()) return "error";
-  if (!(await withinLimit("report", ip, 5, 3_600))) return "limited";
+  // A count that cannot be read is never room, nor a limit reached: nothing is sent, and the sender is told so.
+  const refused = (room: LimitState, past: FileResult) => (room === "within" ? null : room === "exceeded" ? past : "error");
+  const no =
+    refused(await essentialLimitState("report", ip, 5, 3_600), "limited") ??
+    refused(await essentialLimitState("report-network-day", ip, REPORTS_PER_NETWORK_DAY, 86_400), "limited") ??
+    refused(await essentialLimitState("report-day", "everybody", REPORTS_PER_DAY, 86_400), "full");
+  if (no) return no;
   const id = randomBytes(8).toString("hex");
   const token = randomBytes(24).toString("hex");
-  const report: Report = { ...input, id, at: new Date().toISOString(), handle: handleIn(input.url) };
+  const found = await reportedStore(input.url);
+  const about = found === "unknown" ? null : found;
+  // A store from before stores had ids gets its own now; one that could not be given is opened by its address, as below.
+  const own = about && (about.sid || (await ensureStoreId(storeRef(about)).catch(() => null))?.sid);
+  const report: Report = { ...input, id, at: new Date().toISOString(), handle: handleIn(input.url) || (about?.handle ?? ""), sid: found === null ? NO_STORE : own || "" };
   await redisPipeline([
     ["SET", reportKey(id), JSON.stringify(report), "EX", REPORT_SECONDS],
     ["SET", tokenKey(token), id, "EX", TOKEN_SECONDS],
@@ -70,7 +111,7 @@ export async function fileReport(input: ReportInput, ip: string, origin: string)
       `A ${report.kind === "copyright" ? "copyright notice (DMCA, 17 U.S.C. § 512(c)(3))" : "notice of illegal content (EU Digital Services Act, Art. 16)"} was sent from ${origin}/report.`,
       "",
       `Where: ${report.url}`,
-      report.handle ? `Store: @${report.handle}` : "Store: not named in the address; check it by hand.",
+      report.handle ? `Store: @${report.handle}${found === null ? " (no store had this address when the notice arrived; check it by hand)" : ""}` : "Store: not named in the address; check it by hand.",
       "",
       report.kind === "copyright" ? "The work, as they describe it:" : "Why it is illegal, as they say:",
       report.work,
@@ -109,7 +150,13 @@ export async function reportedProduct(report: Report, store: Store): Promise<Lis
   }
 }
 
-/** The notice a token opens, and its store when the address names one. */
+/**
+ * The notice a token opens, and its store: the one the address was when the notice arrived, by its own id. A creator who
+ * has since changed address and let that one go is still found, and whoever took it is never the store acted on; nor is
+ * whoever took an address that was no store's then. Only a notice whose store or its id could not be read when it
+ * arrived, or one from before the id was kept, is opened by its address as it is now: the one it names, or the
+ * creator's own domain.
+ */
 export async function openReport(token: string): Promise<{ report: Report; store: Store | null } | null> {
   if (!TAKEDOWN_TOKEN.test(token) || !isRedisConfigured()) return null;
   const [id] = await redisPipeline([["GET", tokenKey(token)]]);
@@ -118,8 +165,8 @@ export async function openReport(token: string): Promise<{ report: Report; store
   if (typeof raw !== "string") return null;
   try {
     const report = JSON.parse(raw) as Report;
-    const store = report.handle ? await storeForHandle(report.handle) : null;
-    return { report, store };
+    const store = report.sid ? await storeForId(report.sid) : report.handle ? await storeForHandle(report.handle) : await reportedStore(report.url);
+    return { report, store: store === "unknown" ? null : store };
   } catch {
     return null;
   }

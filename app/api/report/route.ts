@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
     const ip = clientAddress(request);
     const result = await fileReport(read.report, shareAddress(ip) || ip, linkOrigin(request));
     if (result === "sent") return Response.json({ ok: true });
-    return Response.json({ ok: false, error: result }, { status: result === "limited" ? 429 : 503 });
+    return Response.json({ ok: false, error: result }, { status: result === "limited" || result === "full" ? 429 : 503 });
   } catch (error) {
     console.error("filing a notice failed", error);
     return Response.json({ ok: false, error: "error" }, { status: 500 });

@@ -10,6 +10,9 @@ import { MAX_REPORT_CONTACT, MAX_REPORT_NAME, MAX_REPORT_TEXT, MAX_REPORT_URL, R
 const URL_SHAPE = checkWith((raw) => (/^https?:\/\/\S+$/i.test(raw) ? raw : null), REPORT_PROBLEMS.url, MAX_REPORT_URL);
 const REPORT_URL_CHECK: LinkCheck = (raw) => (raw.trim() ? URL_SHAPE(raw) : { problem: REPORT_PROBLEMS.url, fix: null });
 
+/** Where a notice goes when the form cannot take it (lib/report-response.ts names it in its messages). */
+const SUPPORT = "support@marktmorgen.com";
+
 /**
  * The notice form (app/report, lib/takedown.ts): each thing a copyright
  * notice must say, asked for by name, and checked before it is sent; what is
@@ -140,7 +143,9 @@ export function ReportForm({ url: given }: { url: string }) {
         <input id="report-signature" required maxLength={MAX_REPORT_NAME} value={fields.signature} onChange={set("signature")} className={field} />
       </div>
       {error ? (
-        <p role="alert" className="rounded-2xl bg-danger-soft px-4 py-3 text-sm font-semibold text-ink">{error}</p>
+        <p role="alert" className="rounded-2xl bg-danger-soft px-4 py-3 text-sm font-semibold text-ink">
+          {error.split(SUPPORT).flatMap((words, at) => (at === 0 ? [words] : [<a key={at} href={`mailto:${SUPPORT}`} className="underline">{SUPPORT}</a>, words]))}
+        </p>
       ) : null}
       <button type="submit" disabled={state === "sending"} aria-busy={state === "sending"} className="btn btn-primary">
         {state === "sending" ? "Sending…" : "Send the notice"}

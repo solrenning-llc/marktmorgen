@@ -6,7 +6,8 @@
  * held it twice. A follow-up to a request already waiting, and a message in a
  * conversation, go through as before: the cost of a stranger is in the opening.
  */
-import { inbox, parseDmSetting, requestCount, send, thread } from "@/lib/community-dm";
+import { inbox, parseDmSetting, requestCount, thread } from "@/lib/community-dm";
+import { send } from "./community-members";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";

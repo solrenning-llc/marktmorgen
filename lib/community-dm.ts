@@ -78,6 +78,8 @@ const shutKey = (id: string, who: string) => `${base(id)}:dm:x:${who}`;
 /** Declines with their time, so the cap drops the oldest (SPOP on the set above drops one at random). */
 const shutAtKey = (id: string, who: string) => `${base(id)}:dm:xs:${who}`;
 const readKey = (id: string, pair: string) => `${base(id)}:dm:r:${pair}`;
+/** The community's members, by key (lib/community.ts). */
+const membersKey = (id: string) => `${base(id)}:m`;
 
 export const MAX_MESSAGE_TEXT = 2_000;
 /** How many messages one conversation keeps. Older ones fall off the end. */
@@ -165,7 +167,31 @@ function parseMessage(raw: unknown): Message | null {
 
 export type SendResult =
   | { ok: true; asked: boolean }
-  | { ok: false; reason: "off" | "between" | "self" | "declined" | "empty" | "full" | "slow" };
+  | { ok: false; reason: "off" | "between" | "self" | "declined" | "empty" | "full" | "slow" }
+  // One of the two is not in the community any more (DM_SEND_IF_MEMBERS): nothing was written.
+  | { ok: false; reason: "gone"; who: "from" | "to" };
+
+/**
+ * A private message's five writes, made only while the record of every member in it is there, in one step (#4672): a
+ * person's deletion takes their record and then their conversations (lib/community-erasure.ts), so a message written
+ * before the record went is found and deleted, and none is written after it while they have no record. Somebody who comes
+ * back in between has one again, and a message on its way since before is then written (#6368). KEYS: the members, the
+ * conversation, the sender's inbox, the list of the recipient's that it goes to (inbox or requests), and the read marks.
+ * ARGV: the message, how many a conversation keeps (below zero), when, the pair, "NX" for a request, which keeps the
+ * place it has, the sender, then the members to look for, the sender's first. Answers 0 once written, or which of the
+ * members looked for is not there, from 1, with nothing written. Billed as the EVAL and the calls inside: eight commands
+ * at the most.
+ */
+export const DM_SEND_IF_MEMBERS = `-- marktmorgen:dm-send-if-members:v1
+for i = 7, #ARGV do
+  if redis.call("HEXISTS", KEYS[1], ARGV[i]) == 0 then return i - 6 end
+end
+redis.call("RPUSH", KEYS[2], ARGV[1])
+redis.call("LTRIM", KEYS[2], ARGV[2], -1)
+redis.call("ZADD", KEYS[3], ARGV[3], ARGV[4])
+if ARGV[5] == "NX" then redis.call("ZADD", KEYS[4], "NX", ARGV[3], ARGV[4]) else redis.call("ZADD", KEYS[4], ARGV[3], ARGV[4]) end
+redis.call("HSET", KEYS[5], ARGV[6], ARGV[3])
+return 0`;
 
 /**
  * Whether these two may exchange messages at all, before anything is written.
@@ -282,17 +308,28 @@ export async function send(
     }
   }
 
-  await redisPipeline([
-    ["RPUSH", chatKey(id, pair), JSON.stringify(message)],
-    ["LTRIM", chatKey(id, pair), -MAX_MESSAGES, -1],
-    ["ZADD", inboxKey(id, from), message.at, pair],
-    // NX: a request already in the list keeps its first place, and one a trim
-    // took out while this was on its way is put back, so what is stored stays
-    // in the recipient's list for their copy and their erasure (rule 30).
-    ...(asking ? [["ZADD", askedKey(id, to), "NX", message.at, pair]] : [["ZADD", inboxKey(id, to), message.at, pair]]),
-    // The sender has read what they just wrote.
-    ["HSET", readKey(id, pair), from, message.at],
-  ]);
+  // The creator has no member's record.
+  const members = [from, to].filter((one) => one !== CREATOR);
+  // NX: a request already in the list keeps its first place, and one a trim
+  // took out while this was on its way is put back, so what is stored stays
+  // in the recipient's list for their copy and their erasure (rule 30).
+  // readKey: the sender has read what they just wrote.
+  const wrote = replyCount(
+    repliesFor(
+      await redisPipeline([
+        ["EVAL", DM_SEND_IF_MEMBERS, 5, membersKey(id), chatKey(id, pair), inboxKey(id, from), asking ? askedKey(id, to) : inboxKey(id, to), readKey(id, pair),
+          JSON.stringify(message), -MAX_MESSAGES, message.at, pair, asking ? "NX" : "", from, ...members],
+      ]),
+      1,
+    )?.[0],
+  );
+  if (wrote === null || wrote > members.length) throw new UnknownReplyError("a private message's write");
+  if (wrote > 0) {
+    // What this message took comes back. What it let go (an oldest message longer than it) is not taken again: the
+    // deletion counts the whole conversation at nothing (forgetDmPerson).
+    if (taken > 0) await giveData(room, [{ slot: PAIR_SLOT(pair), bytes: taken }]);
+    return { ok: false, reason: "gone", who: members[wrote - 1] === from ? "from" : "to" };
+  }
   if (asking && (await acceptedMeanwhile(id, to, pair))) return { ok: true, asked: false };
   return { ok: true, asked: asking };
 }

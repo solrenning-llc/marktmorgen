@@ -591,6 +591,21 @@ export class MemoryRedis {
           call(["SET", target, value]);
           return 1;
         }
+        // lib/community-dm.ts DM_SEND_IF_MEMBERS: a private message's five writes, only while the members in it have a record.
+        if (key.startsWith("-- marktmorgen:dm-send-if-members:v1\n") && args[0] === "5" && args.length >= 12) {
+          const [, members, chat, sent, got, read, message, keep, at, pair, mode, from, ...looked] = args;
+          const call = (command: (string | number)[]) => {
+            this.scriptCalls += 1;
+            return this.run(command);
+          };
+          for (const [i, who] of looked.entries()) if (call(["HEXISTS", members, who]) === 0) return i + 1;
+          call(["RPUSH", chat, message]);
+          call(["LTRIM", chat, keep, -1]);
+          call(["ZADD", sent, at, pair]);
+          call(mode === "NX" ? ["ZADD", got, "NX", at, pair] : ["ZADD", got, at, pair]);
+          call(["HSET", read, from, at]);
+          return 0;
+        }
         // lib/closed-store-data.ts CLOSING_UNHELD: what the walk deletes of what an id a live store may hold names,
         // only while no live store holds it, read in the same step.
         if (key.startsWith("-- marktmorgen:closing-unheld:v1\n")) {

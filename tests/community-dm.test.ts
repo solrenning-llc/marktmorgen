@@ -7,7 +7,8 @@
  * the writes, not in any one function, and it is the part of private
  * messages that no other platform we compared against has.
  */
-import { accept, decline, inbox, parseDmSetting, requestCount, send, thread } from "@/lib/community-dm";
+import { accept, decline, inbox, parseDmSetting, requestCount, thread } from "@/lib/community-dm";
+import { send } from "./community-members";
 import { CREATOR } from "@/lib/community";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";

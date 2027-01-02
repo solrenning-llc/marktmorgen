@@ -15,7 +15,8 @@
  * race is made by running the other stranger's send when the follow-up reads
  * its conversation's length (the step after its checks).
  */
-import { MAX_REQUESTS, accept, conversationsOf, forgetDmPerson, inbox, parseDmSetting, requestCount, send, thread } from "@/lib/community-dm";
+import { MAX_REQUESTS, accept, conversationsOf, forgetDmPerson, inbox, parseDmSetting, requestCount, thread } from "@/lib/community-dm";
+import { send } from "./community-members";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { ROOM } from "./data-room";

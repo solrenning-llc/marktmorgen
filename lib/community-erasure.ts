@@ -78,7 +78,7 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
     throw error;
   });
   // Their record is the only place that names their handle and their unsubscribe token: it is read first and
-  // deleted after everything but the room, and only once what it names is gone, so a step that fails leaves it for the retry (Claude 6 on #2957,
+  // deleted after everything but their messages, and only once what it names is gone, so a step that fails leaves it for the retry (Claude 6 on #2957,
   // Claude 5 on #2576). It is read with the exact text it is kept as, and taken only while it still holds it.
   const named = await readMemberRecord(id, who).then(
     (read) => ({ read }),
@@ -107,7 +107,6 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
   await step(() => forgetPointsPerson(id, who));
   await step(() => forgetNoticesPerson(id, who));
   await step(() => forgetPushPerson(id, who, room));
-  await step(() => forgetDmPerson(id, who, room));
   await step(() => forgetGrantPerson(id, who));
   await step(() => forgetRsvpsPerson(id, who, email, room));
   await step(() => forgetChallengesPerson(id, who, room));
@@ -123,9 +122,11 @@ export async function forgetCommunityPerson(id: string, who: string, email: stri
       throw new UnknownReplyError("a member's record that changed while it was deleted");
     });
   }
-  // After their record, which a message needs to be written (lib/community-chat.ts CHAT_SAY_IF_MEMBER, #4670): one on its
-  // way while this ran is in the room by now, and goes here, or is not written, unless they come back first (#6368). Found by the member's key, not by the
+  // After their record, which a message needs to be written, in private or in the room (lib/community-dm.ts
+  // DM_SEND_IF_MEMBERS, #4672; lib/community-chat.ts CHAT_SAY_IF_MEMBER, #4670): one on its way while this ran is there
+  // by now, and goes here, or is not written, unless they come back first (#6368). Found by the member's key, not by the
   // record, so a retry reaches it too.
+  await step(() => forgetDmPerson(id, who, room));
   await step(() => forgetChatPerson(id, who));
   if (failures.length) throw failures[0];
   return records;

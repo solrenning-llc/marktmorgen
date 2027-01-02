@@ -401,10 +401,15 @@ export async function takeGiven(statsId: string, email: string, productId: strin
   if (!given.job.startsWith(prefix)) return false;
   // Deleted only as it was read, so two takes at once (or a take beside a
   // deletion of the person) give its room back once.
-  const deleted = repliesFor(await redisPipeline([["EVAL", HASH_DEL_IF, 1, key, productId, raw]]), 1);
-  if (!deleted) throw new UnknownReplyError("the imported grant deletion");
-  const gone = countOf(deleted[0]);
-  if (gone !== 0 && gone !== 1) throw new UnknownReplyError("the imported grant deletion");
+  const deleted = repliesFor(await redisPipeline([["EVAL", HASH_DEL_IF, 1, key, productId, raw]]).catch(() => null), 1);
+  const gone = countOf(deleted?.[0]);
+  if (gone !== 0 && gone !== 1) {
+    // Its answer was lost or is not one: read again (#4078). Not there any more, it is taken back, and asked again
+    // later nothing would say so. Its room is not given back: the take beside this one may have done it.
+    const left = repliesFor(await redisPipeline([["HGET", key, productId]]), 1);
+    if (left?.[0] === null) return true;
+    throw new UnknownReplyError("the imported grant deletion");
+  }
   if (gone === 0) return false;
   if (room) {
     const value = json(raw);

@@ -166,11 +166,30 @@ for (const [label, reply] of [
   });
 }
 
-test("finishMeta: the old account's lines deleted with no known answer is not 'connected'", async () => {
+// The connection and the old account's lines go in one step (meta-finish), so no answer leaves one without the other.
+const isFinish = (commands: Command[]) => commands.some((c) => c[0] === "EVAL" && String(c[1]).includes("marktmorgen:meta-finish"));
+test("finishMeta: the step that connects not run and unanswered leaves the old account and its lines, and is not 'connected'", async () => {
   const { statsId, sid, handle } = await fresh();
-  answerOnce((commands) => commands.length === 1 && commands[0][0] === "DEL" && commands[0][1] === linesKey(statsId), []);
+  const before = redis.run(["GET", connKey(statsId)]);
+  answerOnce(isFinish, []);
   const done = await settle(() => finishMeta(connectInput(statsId, sid, handle)));
-  assert.ok(done.error || (done.value && !done.value.ok), "the old account's lines may still be counted under the new one");
+  assert.ok(done.error || (done.value && !done.value.ok), "never answered as connected");
+  assert.deepEqual([redis.run(["GET", connKey(statsId)]) === before, redis.run(["EXISTS", linesKey(statsId)])], [true, 1], "both as they were");
+});
+
+test("finishMeta: the step that connects run and its answer lost leaves no line of the old account under the new one", async () => {
+  const { statsId, sid, handle } = await fresh();
+  let lost = false;
+  redis.pipeline = (async (commands: Command[]) => {
+    const replies = await real(commands);
+    if (lost || !isFinish(commands)) return replies;
+    lost = true;
+    throw new Error("the answer was lost");
+  }) as typeof redis.pipeline;
+  await settle(() => finishMeta(connectInput(statsId, sid, handle)));
+  assert.equal(lost, true);
+  assert.equal(JSON.parse(String(redis.run(["GET", connKey(statsId)]))).user, NEW_USER);
+  assert.equal(redis.run(["EXISTS", linesKey(statsId)]), 0, "the old account's $77 is not counted under the new one");
 });
 
 test("finishMeta control: replacing another person's connection gives it back and drops the old account's lines", async () => {

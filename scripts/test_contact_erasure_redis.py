@@ -154,6 +154,9 @@ def main():
         finally:
             client.close()
             server.shutdown()
+    # A buyer's yes to one checkout reminder (lib/assistant-reminder.ts), kept only while a deletion would find it.
+    from test_assist_reminder_redis import main as assist_reminder_checks
+    assist_reminder_checks()
 
 
 if __name__ == "__main__":

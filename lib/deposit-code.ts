@@ -92,8 +92,9 @@ export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | 
   for (const [currency, value] of Object.entries(inOthers as Record<string, { minimum_amount?: unknown } | null>)) {
     const cents = value?.minimum_amount;
     const code = currency.toLowerCase();
-    // One currency written twice is two least prices for it, and nothing says which holds.
-    if (minimum && !(code in minimum.options) && typeof cents === "number" && Number.isSafeInteger(cents) && cents > 0) minimum.options[code] = cents;
+    // Two least prices for one currency: nothing says which holds.
+    const two = minimum && (minimum.options[code] ?? (code === minimum.currency ? minimum.cents : cents)) !== cents;
+    if (minimum && !two && typeof cents === "number" && Number.isSafeInteger(cents) && cents > 0) minimum.options[code] = cents;
     else othersRead = false;
   }
   const otherRules =
@@ -122,7 +123,10 @@ export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | 
     if (raw && typeof raw === "object") {
       for (const [code, value] of Object.entries(raw as Record<string, unknown>)) {
         const cents = num((value as { amount_off?: unknown } | null)?.amount_off);
-        if (cents !== null && Number.isSafeInteger(cents) && cents > 0) options[code.toLowerCase()] = cents;
+        if (cents === null || !Number.isSafeInteger(cents) || cents <= 0) continue;
+        // Two amounts for one currency: nothing says which is the discount.
+        if ((options[code.toLowerCase()] ?? cents) !== cents) return null;
+        options[code.toLowerCase()] = cents;
       }
     }
     off = { kind: "amount", cents: amount, currency: coupon.currency.toLowerCase(), options };

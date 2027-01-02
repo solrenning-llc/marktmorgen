@@ -71,12 +71,17 @@ async function main(): Promise<void> {
   products = { applies_to: null };
   is("(control) a code proven unrestricted is applied", await outcome([row()]), "applied: charged 2500, rest 5000");
   for (const [what, data, extra] of cases()) is(`${what}: not applied`, (await outcome(data, extra)).startsWith("applied"), false);
-  part("A least price written twice for one currency, and a code that takes nothing off");
+  part("Two figures for one currency, and a code that takes nothing off");
   products = {};
   const least = (options: Record<string, unknown>) => [row({ restrictions: { first_time_transaction: false, minimum_amount: 100, minimum_amount_currency: "usd", currency_options: options } })];
   is("(control) a least price in another currency", await outcome(least({ eur: { minimum_amount: 20_000 } })), "applied: charged 2500, rest 5000");
   is("(control) the same, for a booking in it", await outcome(least({ eur: { minimum_amount: 20_000 } }), {}, { currency: "eur" }), "refused: unknown");
   is("eur and EUR: the second does not take the place of the first", await outcome(least({ eur: { minimum_amount: 20_000 }, EUR: { minimum_amount: 100 } }), {}, { currency: "eur" }), "refused: limited");
+  is("the code's own currency again, with another least price: not used", await outcome(least({ usd: { minimum_amount: 9_000 } })), "refused: limited");
+  is("(control) and with the same one: used", await outcome(least({ usd: { minimum_amount: 100 } })), "applied: charged 2500, rest 5000");
+  const amounts = (EUR: number) => [row({}, { percent_off: null, amount_off: 5_000, currency: "usd", currency_options: { eur: { amount_off: 1_000 }, EUR: { amount_off: EUR } } })];
+  is("two amounts off for one currency: not used", await outcome(amounts(9_000), {}, { currency: "eur" }), "refused: no code");
+  is("(control) the same amount twice: used", await outcome(amounts(1_000), {}, { currency: "eur" }), "applied: charged 2500, rest 6500");
   const small = [row({}, { percent_off: 0.01 })];
   is("(control) a hundredth of a percent of $100 is a cent", await outcome(small), "applied: charged 2500, rest 7499");
   is("of $49.99, it is nothing: refused, never said to be used", await outcome(small, {}, { priceCents: 4999 }), "refused: unknown");

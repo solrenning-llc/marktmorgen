@@ -22,6 +22,7 @@ import { type Store, storesAfter } from "@/lib/store";
 import { sellsMemberships } from "@/lib/membership-manage";
 import { fromLine, render } from "@/lib/mail";
 import { tokensFor } from "@/lib/contacts";
+import { isSuppressed } from "@/lib/suppression";
 import { storeBase } from "@/lib/purchase-email";
 import { readListings } from "@/lib/catalog";
 import { membershipWords } from "@/lib/buyer-words/membership";
@@ -80,6 +81,12 @@ export async function nudgeStore(store: Store, deadline: number, now = Date.now(
     if (claimed === null) continue;
     let accepted = false;
     try {
+      // Deleted from the store since the list was read above: nothing is sent, and the mark goes (#4764). Asked after
+      // the mark is taken, just before the email; a reply that does not read throws, and nothing is sent either.
+      if (await isSuppressed(store.listId, member.email)) {
+        await redisPipeline([["DEL", key]]);
+        continue;
+      }
       const mail = nudgeEmail({
         storeName: store.name,
         title: listing.title,

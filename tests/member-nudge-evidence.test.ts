@@ -1,6 +1,7 @@
 import { nudgeStore } from "@/lib/member-nudge";
 import type { Store } from "@/lib/store";
-import { failCount, memory, reset, sent } from "./member-nudge-world";
+import { liftCommand, suppressCommand, suppressedKey } from "@/lib/suppression";
+import { answerDeleted, failCount, memory, reset, sent } from "./member-nudge-world";
 import { done, is, part } from "./check";
 
 const store = {
@@ -35,6 +36,20 @@ async function main(): Promise<void> {
   is("a genuine first claim sends once", [await nudgeStore(store, Date.now() + 60_000, now), sent], [1, 1]);
   is("a genuine repeated claim sends nothing more", [await nudgeStore(store, Date.now() + 60_000, now), sent], [0, 1]);
   is("only the accepted notice is counted", await memory.pipeline([["GET", "nl:nudge:count:statsclub:2026-11"]]), ["1"]);
+
+  part("A member deleted from the store after the list was read is not written to (#4764)");
+  reset();
+  await memory.pipeline([suppressCommand("listclub", "member@example.com")]);
+  is("nothing is sent, and no mark or count is left", [await nudgeStore(store, Date.now() + 60_000, now), sent, memory.keys()], [0, 0, [suppressedKey("listclub")]]);
+  await memory.pipeline([liftCommand("listclub", "member@example.com")]);
+  is("once they agree again themselves, they are written to", [await nudgeStore(store, Date.now() + 60_000, now), sent], [1, 1]);
+  for (const answer of [[], [null], ["0"], [2], [0, 0]]) {
+    reset();
+    answerDeleted(answer);
+    is(`answered ${JSON.stringify(answer)}: nothing is sent and the mark goes`, [await nudgeStore(store, Date.now() + 60_000, now), sent, memory.keys()], [0, 0, []]);
+    answerDeleted(null);
+    is("a later run sends it", [await nudgeStore(store, Date.now() + 60_000, now), sent], [1, 1]);
+  }
 
   part("An accepted notice keeps its period mark when the monthly count fails (Codex I2 / Claude 1 MEDIUM)");
   reset();

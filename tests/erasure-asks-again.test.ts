@@ -14,6 +14,7 @@ import { importContacts, leadsKey } from "@/lib/contacts";
 import { fileContact } from "@/lib/inbox";
 import { confirmErasure, requestErasureLink } from "@/lib/erasure-request";
 import { erasePerson } from "@/lib/person-erasure";
+import { ownErasureCommand } from "@/lib/suppression";
 import { paidPeriod } from "./billing-period-fixture";
 import { afterEnded } from "./erasure-timing-after-world";
 import { advance, store as redis } from "./redis-stub";
@@ -149,6 +150,16 @@ async function main(): Promise<void> {
   const hugo = "hugo@example.com";
   await importContacts(store.listId as string, [hugo], store);
   is("control: on the list only, put there by the creator, a link", [await inLibrary(store, hugo), Boolean(await ask(hugo, HANDLE))], [false, true]);
+
+  part("Only the mark that the deletion is their own could not be written: still found, and a new link finishes it");
+  const lou = "lou@example.com";
+  await joinList(store, lou);
+  const own = ownErasureCommand(store.listId as string, lou);
+  const lous = await ask(lou, HANDLE);
+  fails = (command) => command[0] === own[0] && command[1] === own[1] && command[2] === own[2];
+  is("it is not finished, and the store still knows them", [(await confirmErasure(lous)).state, await found(lou)], ["more", [false, true]]);
+  fails = null;
+  is("asked for every store, a new link finishes it", [(await confirmErasure(await ask(lou))).state, await found(lou)], ["done", [false, false]]);
 
   part("They buy again while the deletion runs, after the note of the stores was taken: that purchase keeps its note, as before");
   const kim = "kim@example.com";

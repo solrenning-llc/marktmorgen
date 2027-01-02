@@ -285,7 +285,8 @@ export async function keptReading<T>(store: ReadingStore, kind: ReadingKind, rea
     if (!large) await keepCopy(store, key, JSON.stringify({ at: now, value: unnamed, unnamed: true }));
     return { value: unnamed, at: now, stale: false, unnamed: true };
   }
-  // Too large to keep: who was deleted while it was made is left out all the same (#4758); not known, it names nobody.
+  // Too large to keep: a person deleted from the store while it was made is left out all the same (#4758); not known, it
+  // names nobody. Nothing is written, so whether the store itself is still there is not asked.
   if (large) {
     const gone = await suppressedAmong(guard.listId, names).catch(() => new Set(names));
     return { value: gone.size ? guard.without(value, gone) : value, at: now, stale: false };

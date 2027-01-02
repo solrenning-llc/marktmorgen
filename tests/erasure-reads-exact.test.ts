@@ -9,10 +9,10 @@
  *   - forgetImportedPerson (imported purchases): the DEL and HDEL;
  *   - forgetHealthPerson (sending health): the DEL (#4476).
  *
- *
  * Synthetic data only.
  */
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { createEvent, forgetRsvpsPerson } from "@/lib/community-events";
 import { MAX_KEPT_EVENTS } from "@/lib/community-text";
@@ -77,6 +77,12 @@ test("forgetHealthPerson deletes one key, so any count but 0 and 1 throws", asyn
     await seed();
     assert.equal(await outcome((b) => b.length === 1 && b[0][0] === "DEL", () => [count], () => forgetHealthPerson(store, "a@example.com")), "threw");
   }
+});
+
+test("forgetHealthPerson says how many marks it deleted", async () => {
+  await seed();
+  redis.run(["SET", `nl:mail:health:${store.sid}:seen:${createHash("sha256").update("a@example.com").digest("hex").slice(0, 32)}`, "1"]);
+  assert.deepEqual([await forgetHealthPerson(store, "a@example.com"), await forgetHealthPerson(store, "a@example.com")], [1, 0]);
 });
 
 for (const [label, pick, run] of steps) {

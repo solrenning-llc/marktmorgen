@@ -5,8 +5,8 @@ const ERASED_NOTICE_SECONDS = 3_600;
 const contextOf = (store: { sid: string; handle: string }) => `erased-notice|${store.sid || store.handle}`;
 
 /**
- * What the address of the buyers page carries after a person was deleted: sealed here for this store, so that no address
- * typed or sent by someone says that a person was deleted (#4400). `discord`: a role there was not taken back.
+ * What the address of the buyers page carries after a person was deleted: sealed here for this store, so that no made-up
+ * address says that a person was deleted (#4400). `discord`: a role there was not taken back.
  */
 export function erasedNotice(store: { sid: string; handle: string }, discord: boolean, now = Date.now()): string {
   // Nothing can be sealed without a key: the person is deleted all the same, and the page does not say so.

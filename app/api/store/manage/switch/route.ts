@@ -95,7 +95,8 @@ export async function POST(request: NextRequest) {
     const yearly = await switchYearly(store, token, subscription, at, consent);
     if (!yearly.ok && yearly.reason === "consent") return askAgain();
     const status = yearly.ok ? "yearly" : yearly.reason === "gone" || yearly.reason === "yearly" ? "cannot-switch" : yearly.reason;
-    if (await linkIsLive(token)) return back(status);
+    // Not known is no: what the switch did is said either way, without the link on the address.
+    if (await linkIsLive(token).catch(() => false)) return back(status);
     return back(status === "expired" ? "offer-expired" : status, false);
   }
 

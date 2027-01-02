@@ -222,10 +222,10 @@ async function main(): Promise<void> {
     const real = redis.pipeline.bind(redis);
     /** What the script that takes them answers in place of its count. */
     let instead: unknown = undefined;
-    let linksRead = 0, unreadLink = false;
+    let linksRead = 0, unreadLink = 0;
     redis.pipeline = (async (batch: Parameters<typeof real>[0]) => {
       linksRead += batch.filter((command) => command[0] === "GET" && /^nl:(manage|yearly:link):/.test(String(command[1]))).length;
-      if (unreadLink && batch.some((command) => command[0] === "GET" && /^nl:(manage|yearly:link):/.test(String(command[1])))) throw new Error("Redis request timed out");
+      if (unreadLink && linksRead >= unreadLink) throw new Error("Redis request timed out");
       if (!String(batch[0]?.[1]).startsWith("-- marktmorgen:take-whole:") || instead === undefined) return real(batch);
       if (instead instanceof Error) throw instead;
       return [instead];
@@ -265,9 +265,19 @@ async function main(): Promise<void> {
     is("and the link is not read for it", linksRead, 0);
     is("nor put on the address, which could call it expired", new URL((await post({ ...fields }, true)).headers.get("location") ?? "https://x.invalid/").searchParams.has("token"), false);
     shiftAddress += 1;
-    unreadLink = true;
-    is("a link that cannot be read: told that nothing changed, never that it expired", await press(), ["error", 1, 0]);
-    unreadLink = false;
+    /** A press with the link unread from its nth read on: what it says, and whether the link is on the address. */
+    const unread = async (from: number, to: string) => {
+      linksRead = 0;
+      unreadLink = from;
+      const query = new URL((await post({ ...fields, at: String(preview.preview.at - 16 * 60), to }, true)).headers.get("location") ?? "https://x.invalid/").searchParams;
+      unreadLink = 0;
+      return [query.get("status"), query.has("token")];
+    };
+    is("a link that cannot be read: told that nothing changed, never that it expired", await unread(1, YEARLY_TARGET), ["error", false]);
+    is("and for another tier, back to the member's page", await unread(1, "tier0001"), ["error", true]);
+    linksRead = 0;
+    await press();
+    is("one that cannot be read once the switch has answered: that answer, not a broken page", await unread(linksRead, YEARLY_TARGET), ["stale", false]);
     shiftAddress = 0;
     // The words of a request for a link by email speak of somebody's inbox, which this press has nothing to do with.
     const codes = Object.keys(LANGUAGES) as LanguageCode[];

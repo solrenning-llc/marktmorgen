@@ -92,6 +92,8 @@ async function main(): Promise<void> {
   is("an id that is not a community's has no pass", [roomPass("cm1", t0), passFits("cm1", "", t0)], ["", false]);
 
   part("Asking what is new");
+  // A member is heard while their record is there (lib/community-chat.ts, CHAT_SAY_IF_MEMBER).
+  await redis.pipeline([["HSET", `nl:cm:${ROOM}:m`, ANA, "{}"]]);
   await say(ROOM, open, ANA, false, "Hello everyone", "Ana");
   await say(ROOM, open, "creator", true, "Welcome", "Harbor Kitchen");
   const now = roomPass(ROOM);

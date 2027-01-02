@@ -507,7 +507,7 @@ export default async function ProductPage({ params, searchParams }: Params) {
       {product.preview > 0 && product.file && previewable(product.file) ? (
         /* The first pages only, as a file of their own (lib/pdf-preview.ts). */
         <p className="mb-4 text-sm font-semibold">
-          <a href={`/api/store/preview?handle=${encodeURIComponent(store.handle)}&product=${encodeURIComponent(product.id)}`} rel="nofollow" className="underline underline-offset-4" style={{ color: "var(--st-text)" }}>
+          <a href={`/api/store/preview?handle=${encodeURIComponent(store.handle)}&product=${encodeURIComponent(product.id)}`} rel="nofollow" className="inline-flex min-h-11 items-center underline underline-offset-4" style={{ color: "var(--st-text)" }}>
             {w.readFirst(product.preview)}
           </a>
         </p>
@@ -558,7 +558,7 @@ export default async function ProductPage({ params, searchParams }: Params) {
       {groupable ? <GroupBox store={store} product={product} problem={groupProblem} consentAgain={consentAgain} /> : null}
       {product.recurring && canManage(store) ? (
         <p className="mt-3 text-center text-sm">
-          <Link href={`/@${store.handle}/manage`} className="st-footer-link font-semibold">
+          <Link href={`/@${store.handle}/manage`} className="st-footer-link inline-flex min-h-11 items-center font-semibold">
             {w.memberManage}
           </Link>
         </p>

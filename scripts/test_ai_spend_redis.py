@@ -12,6 +12,9 @@ from test_form_opportunity_redis import Redis
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_chat_say_redis import main as chat_say_main
+    chat_say_main()
     source = (Path(__file__).resolve().parents[1] / "lib/ai-spend.ts").read_text(encoding="utf-8")
     match = re.search(r"export const RESERVE_AI_SPEND = `([^`]+)`;", source)
     if not match or "${" in match.group(1):

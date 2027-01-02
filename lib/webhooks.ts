@@ -74,7 +74,7 @@ import { UnknownReplyError, countOf, repliesFor, stringList } from "@/lib/redis-
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { StripeError, onAccount } from "@/lib/stripe-account";
 import { STRIPE_VERSION } from "@/lib/stripe-connect";
-import { isSettled } from "@/lib/instant-pay";
+import { isSettledSale } from "@/lib/instant-pay";
 import { SafeFetchError, checkUrl, problemWords, safeFetch } from "@/lib/safe-fetch";
 import { suppressedAmongCommand, wholeErasedReply } from "@/lib/suppression";
 import { ERASING_KEY, MAX_STORE_BYTES, STORE_ID_PATTERN, type Store, erasingField, ownerKey, storeIdCommand, storeRef, storeForHandle, saleHandles } from "@/lib/store";
@@ -2058,7 +2058,7 @@ async function fromStripe(store: Store, event: StripeEvent, lookups: Lookups, he
   const created = typeof event.created === "number" ? event.created * 1000 : Date.now();
 
   if (event.type === "checkout.session.completed") {
-    if (!handles.has(meta.store ?? "") || !isSettled(object)) return true;
+    if (!handles.has(meta.store ?? "") || !isSettledSale(object)) return true;
     const session = str(object.id);
     if (!session) return true;
     // Read before anything is sent: an amount or a money that does not read waits, never a sale of $0 or in dollars.

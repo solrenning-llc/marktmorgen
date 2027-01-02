@@ -57,7 +57,7 @@ function Delivery({ delivery, language }: { delivery: CardDelivery; language: un
   if (delivery.external) {
     return (
       <span className="block">
-        <a href={delivery.href} rel="noopener noreferrer" target="_blank" className="btn st-btn btn-block">
+        <a href={delivery.href} rel="noopener noreferrer" target="_blank" className="btn st-btn btn-block btn-wrap">
           {delivery.label}
         <NewTab language={language} /></a>
         {/* Where it is kept: the address when short, else the host alone; the whole address is the button's (C3-80, C3-90). */}
@@ -66,7 +66,7 @@ function Delivery({ delivery, language }: { delivery: CardDelivery; language: un
     );
   }
   return (
-    <a href={delivery.href} className="btn st-btn btn-block">
+    <a href={delivery.href} className="btn st-btn btn-block btn-wrap">
       {delivery.label}
     </a>
   );
@@ -79,7 +79,7 @@ function Delivery({ delivery, language }: { delivery: CardDelivery; language: un
 function CourseLink({ course, progress }: { course: CardLink; progress: CardProgress | null }) {
   return (
     <>
-      <Link href={course.href} className="btn st-btn btn-block" aria-describedby={progress?.id}>
+      <Link href={course.href} className="btn st-btn btn-block btn-wrap" aria-describedby={progress?.id}>
         {course.label}
       </Link>
       {progress ? (
@@ -114,7 +114,7 @@ export function PurchaseCard({ card, language, titleRef }: { card: PurchaseCardM
           <>
             <p className="st-muted text-sm">{card.ended.note}</p>
             {card.ended.renew ? (
-              <Link href={card.ended.renew.href} className="btn st-btn btn-block">
+              <Link href={card.ended.renew.href} className="btn st-btn btn-block btn-wrap">
                 {card.ended.renew.label}
               </Link>
             ) : null}
@@ -123,7 +123,7 @@ export function PurchaseCard({ card, language, titleRef }: { card: PurchaseCardM
         {card.course ? <CourseLink course={card.course} progress={card.progress} /> : null}
         {card.package ? (
           "href" in card.package ? (
-            <Link href={card.package.href} className="btn st-btn btn-block">
+            <Link href={card.package.href} className="btn st-btn btn-block btn-wrap">
               {card.package.label}
             </Link>
           ) : (
@@ -131,7 +131,7 @@ export function PurchaseCard({ card, language, titleRef }: { card: PurchaseCardM
           )
         ) : null}
         {card.podcast ? (
-          <Link href={card.podcast.href} className="btn st-btn btn-block">
+          <Link href={card.podcast.href} className="btn st-btn btn-block btn-wrap">
             {card.podcast.label}
           </Link>
         ) : null}

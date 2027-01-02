@@ -129,6 +129,16 @@ export function isSettled(session: { status?: unknown; payment_status?: unknown 
   );
 }
 
+/**
+ * Whether a settled checkout is a sale. One opened only to save a card
+ * ("setup": a member changing the card of a membership, lib/card-update.ts)
+ * settles as well, with "no_payment_required" and no amount. Nothing was
+ * bought there, unlike an order that a code brought to zero.
+ */
+export function isSettledSale(session: { status?: unknown; payment_status?: unknown; mode?: unknown }): boolean {
+  return isSettled(session) && session.mode !== "setup";
+}
+
 const DELIVERY_INTENT_ID = /^pi_[A-Za-z0-9]{8,255}$/;
 
 /** An indexed payment ID, an empty string for a confirmed zero total, or null when the receipt does not read. */

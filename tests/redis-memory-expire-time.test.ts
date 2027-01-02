@@ -271,8 +271,7 @@ test("stand-in: a key that ends at 2^53 + 1 is there when the clock is at 2^53",
 
 // Was RED (GPT-6.1 Terra on #6045): a key that ends in this very millisecond is there to the end of it, as in Redis (the
 // real server says so below, in one script), so DEL counts it, here as its second key; no longer a millisecond on, nor
-// one that ended before (issue #5998, item 2). A read does not find it: the stand-in takes a key away at its end, not
-// after it (#6022).
+// one that ended before (issue #5998, item 2).
 test("stand-in: DEL counts a second key that ends in this very millisecond, and none whose end is past", () => {
   const now = 1_800_000_000_000;
   for (const [unit, time, kept] of [["PXAT", now, 1], ["PXAT", now - 1, 0], ["EXAT", now / 1000, 1], ["EXAT", now / 1000 - 1, 0]] as const) {
@@ -284,6 +283,21 @@ test("stand-in: DEL counts a second key that ends in this very millisecond, and 
     store.now = () => now + 1;
     assert.equal(store.run(["DEL", "other", "k"]), 0, `${unit} ${time}, a millisecond on`);
     assert.equal(store.run(["EXISTS", "k"]), 0, `${unit} ${time}, after the DEL`);
+  }
+});
+
+// Was RED (GPT-6.1 Terra on #6121): a read, SET NX and DEL as the first key find such a key too. The real server says
+// the same below, in one script.
+test("stand-in: a key that SET ends in this very millisecond is read, refuses NX and is counted by DEL", () => {
+  const now = 1_800_000_000_000;
+  for (const [unit, time] of [["PXAT", now], ["EXAT", now / 1000]] as const) {
+    const store = new MemoryRedis();
+    store.now = () => now;
+    store.run(["SET", "k", "v", unit, String(time)]);
+    assert.deepEqual([store.run(["GET", "k"]), store.run(["SET", "k", "w", "NX"]), store.run(["GET", "k"]), store.run(["DEL", "k"])], ["v", null, "v", 1], unit);
+    store.run(["SET", "k", "v", unit, String(time)]);
+    store.now = () => now + 1;
+    assert.deepEqual([store.run(["GET", "k"]), store.run(["SET", "k", "w", "NX"])], [null, "OK"], `${unit}, a millisecond on`);
   }
 });
 
@@ -421,6 +435,8 @@ test("Redis 7 answers every compared case as written here", { skip: !process.env
     const AT_THE_END = "local t = redis.call('TIME') local at = string.format('%.0f', t[1] * 1000 + math.floor(t[2] / 1000) + ARGV[1]) redis.call('SET', KEYS[1], 'v', 'PXAT', at) return redis.call('EXISTS', KEYS[1])";
     assert.equal(await send(["EVAL", AT_THE_END, "1", "k", "0"]), ":1\r\n", "SET k v PXAT now, then EXISTS k");
     assert.equal(await send(["EVAL", AT_THE_END, "1", "k", "-1"]), ":0\r\n", "SET k v PXAT now - 1, then EXISTS k");
+    const AGAIN = AT_THE_END.replace("return redis.call('EXISTS', KEYS[1])", "return {redis.call('GET', KEYS[1]), redis.call('SET', KEYS[1], 'w', 'NX'), redis.call('DEL', KEYS[1])}");
+    assert.equal(await send(["EVAL", AGAIN, "1", "k", "0"]), "*3\r\n$1\r\nv\r\n$-1\r\n:1\r\n", "SET k v PXAT now, then GET, SET NX and DEL");
     for (const one of CASES.filter((each) => !TTL_ROUNDED.includes(each))) {
       await send(["FLUSHALL"]);
       if (one.set) await send(["SET", "k", "v"]);

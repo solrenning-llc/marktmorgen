@@ -369,6 +369,95 @@ async function main(): Promise<void> {
       listed.length = 0;
     }
   }
+
+  part("A booking's own time never refuses its move (#6320)");
+  {
+    let close = await anotherCall(MAYA, weekly);
+    let store = (await storeForEmail(MAYA)) as Store;
+    const before = weekdayAt(12, 660);
+    const next = before + HOUR / 2;
+    const booking = await hold(store, close, before);
+    if (!booking.ok) throw new Error(`no hold for the close move: ${booking.reason}`);
+    await confirmBooking({ store, product: close, session: booking.session, start: before, end: before + HOUR, buyerEmail: "buyer@example.com", buyerTz: NY, due: null, cancel: null, origin: "https://marktmorgen.com" });
+    listed.push(paidRow(booking.session, store, close, before, false));
+    // Her hours begin half an hour later now, so a time on offer runs half into the one that the booking has.
+    await setProductCall(MAYA, close.id, { ...weekly, weekly: WEEKDAYS.map((day) => day.map(([, to]) => [570, to] as [number, number])) } as CallSetup);
+    store = (await storeForEmail(MAYA)) as Store;
+    close = (await readListing(store, close.id)) as CallListing;
+    const move = async (start: number) => {
+      const result = await moveBooking({ store, product: close, session: booking.session, booked: { start: before, end: before + HOUR, email: "buyer@example.com", buyerTz: NY }, start, origin: "https://marktmorgen.com" });
+      return result.ok ? "moved" : result.reason;
+    };
+    const mine = async () => (await mayaClaims()).filter((c) => c.start >= before && c.start <= before + 3 * HOUR);
+    is("(control) the page offers a time half into its own", Boolean((await slotsForMove(store, close, booking.session, before, HOUR))?.days.some((d) => d.starts.includes(next))), true);
+    is("(control) another buyer is not sold that time", (await hold(store, close, next)).ok, false);
+    is("Was RED: moved to the time half into its own", await move(next), "moved");
+    is("and it is the only one taken", await mine(), [{ start: next, held: false }]);
+
+    // A move whose writing is not known keeps the time it asked for. The next one asks for a time half into that.
+    const pipeline = redis.pipeline;
+    const moveKey = movedKey(booking.session);
+    const far = next + 2 * HOUR;
+    let sent = false;
+    redis.pipeline = async (commands) => {
+      if (commands.some((c) => c[0] === "SET" && c[1] === moveKey)) sent = true;
+      return sent && commands.some((c) => c[1] === moveKey) ? commands.map(() => "unknown") : pipeline.call(redis, commands);
+    };
+    is("a move to another time, and whether it was written is not known", await move(far), "error");
+    redis.pipeline = pipeline;
+    is("(control) both times are kept", await mine(), [{ start: next, held: false }, { start: far, held: false }]);
+    // Her hours begin half an hour later once more, as above.
+    await setProductCall(MAYA, close.id, { ...weekly, weekly: WEEKDAYS.map((day) => day.map(([, to]) => [600, to] as [number, number])) } as CallSetup);
+    store = (await storeForEmail(MAYA)) as Store;
+    close = (await readListing(store, close.id)) as CallListing;
+    is("(control) the page offers a time half into the one it asked for", Boolean((await slotsForMove(store, close, booking.session, next, HOUR))?.days.some((d) => d.starts.includes(far + HOUR / 2))), true);
+    is("(control) another buyer is not sold that time", (await hold(store, close, far + HOUR / 2)).ok, false);
+    is("Was RED: moved there", await move(far + HOUR / 2), "moved");
+    is("the time asked for before stays kept, since that move may still be written", await mine(), [{ start: far, held: false }, { start: far + HOUR / 2, held: false }]);
+    listed.length = 0;
+  }
+
+  part("A seat moved again after a lost answer never lets go of the hour its group shares (#6102)");
+  {
+    const group = await anotherCall(MAYA, { ...weekly, seats: 3 } as CallSetup);
+    const store = (await storeForEmail(MAYA)) as Store;
+    const shared = weekdayAt(13, 600);
+    const [second, third] = [shared + 2 * HOUR, shared + 4 * HOUR];
+    const seats: string[] = [];
+    for (const n of [1, 2]) {
+      const seat = await hold(store, group, shared);
+      if (!seat.ok) throw new Error(`no hold for seat ${n}: ${seat.reason}`);
+      await confirmBooking({ store, product: group, session: seat.session, start: shared, end: shared + HOUR, buyerEmail: `seat${n}@example.com`, buyerTz: NY, due: null, cancel: null, origin: "https://marktmorgen.com" });
+      listed.push(paidRow(seat.session, store, group, shared, false));
+      seats.push(seat.session);
+    }
+    const move = async (start: number) => {
+      const result = await moveBooking({ store, product: group, session: seats[0], booked: { start: shared, end: shared + HOUR, email: "seat1@example.com", buyerTz: NY }, start, origin: "https://marktmorgen.com" });
+      return result.ok ? "moved" : result.reason;
+    };
+    const taken = async () => (await mayaClaims()).filter((c) => c.start >= shared && c.start <= third);
+    const pipeline = redis.pipeline;
+    const moveKey = movedKey(seats[0]);
+    try {
+      is("(control) the two paid seats share one claim", await taken(), [{ start: shared, held: false }]);
+      // The move is written, and nobody is told: the diary keeps the first hour, and its shared claim.
+      let sent = false;
+      redis.pipeline = async (commands) => {
+        const out = await pipeline.call(redis, commands);
+        if (commands.some((c) => c[0] === "SET" && c[1] === moveKey)) sent = true;
+        return sent && commands.some((c) => c[1] === moveKey) ? commands.map(() => "unknown") : out;
+      };
+      is("one seat's move is written, and its answer lost", [await move(second), (JSON.parse(String(redis.run(["GET", moveKey]))) as { s: number }).s], ["error", second]);
+      redis.pipeline = pipeline;
+      is("it moves again, to a third hour", await move(third), "moved");
+      is("Was RED: the other seat's hour is still taken", (await taken()).some((c) => c.start === shared && !c.held), true);
+      is("and another store of hers does not offer it", await offered(harbor.store, harbor.product, shared), false);
+      is("the third hour is taken too", (await taken()).some((c) => c.start === third && !c.held), true);
+    } finally {
+      redis.pipeline = pipeline;
+      listed.length = 0;
+    }
+  }
   done();
 }
 

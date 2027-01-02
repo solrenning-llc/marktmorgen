@@ -7,6 +7,7 @@ import {execFileSync, spawn} from 'node:child_process';
 import {copyFile, mkdir, mkdtemp, readFile, rm, realpath, writeFile} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {createHash} from 'node:crypto';
+import {ciBuildNodeEnvironment} from '../../scripts/ci-build-args.mjs';
 
 export async function prepareReviewedMailApp(root, env) {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(env.RESEND_API_BASE ?? '') || env.RESEND_API_KEY !== 're_local_only_a_stand_in') throw Error('Disposable loopback mail service required');
@@ -32,8 +33,9 @@ export async function prepareReviewedMailApp(root, env) {
     // deleting this build removes directory entries, never the originals.
     execFileSync('cp',['-al',await realpath(join(root,'node_modules')),join(folder,'node_modules')]);
     await writeFile(join(folder,'lib/email.ts'),original.replace(token,'from "@/tests/e2e/reviewed-resend-transport";'));
+    // Its type check needs the heap that the CI build has, as that one does (#6230).
     const built = await new Promise((resolve,reject) => {
-      const child=spawn(process.execPath,[join(folder,'node_modules/next/dist/bin/next'),'build'],{cwd:folder,env,stdio:['ignore','pipe','pipe']});
+      const child=spawn(process.execPath,[join(folder,'node_modules/next/dist/bin/next'),'build'],{cwd:folder,env:{...env,...ciBuildNodeEnvironment(process.platform,env.NODE_OPTIONS)},stdio:['ignore','pipe','pipe']});
       let output='';for (const stream of [child.stdout,child.stderr]) stream.on('data',chunk=>output=(output+chunk).slice(-8000));
       child.once('error',reject);child.once('close',status=>resolve({status,output}));
     });

@@ -32,7 +32,7 @@ import { saleHandles } from "@/lib/store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { claimMark, claimValue, releaseMark } from "@/lib/claim-mark";
 import { UnknownReplyError, countOf, repliesFor } from "@/lib/redis-reply";
-import { isSettled } from "@/lib/instant-pay";
+import { isSettledSale } from "@/lib/instant-pay";
 import { alertCreator } from "@/lib/phone-alerts";
 import { queuePerson } from "@/lib/email-sync";
 import type { Listing, Store } from "@/lib/store";
@@ -173,7 +173,7 @@ export async function noteSales(store: Store, records: SaleRecord[]): Promise<nu
   if (!listensToSales(store) || !isRedisConfigured()) return 0;
   const handles = saleHandles(store);
   const paid = records.filter(
-    (r): r is SaleRecord & { id: string } => typeof r.id === "string" && isSettled(r) && handles.has(r.metadata?.store ?? ""),
+    (r): r is SaleRecord & { id: string } => typeof r.id === "string" && isSettledSale(r) && handles.has(r.metadata?.store ?? ""),
   );
   if (!paid.length) return 0;
   // One round trip for which of them were told already.

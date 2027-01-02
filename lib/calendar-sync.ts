@@ -48,7 +48,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { claimMark, claimValue } from "@/lib/claim-mark";
 import { UnknownReplyError, countOf, listSlots, repliesFor } from "@/lib/redis-reply";
-import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
+import { deletedTimes, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { type Busy, isTimeZone, roomFor, seatsAt } from "@/lib/call-setup";
 import { SafeFetchError, checkUrl, problemWords, safeFetch } from "@/lib/safe-fetch";
 import { CalendarTooComplex, type Interval, looksLikeCalendar, parseIcs } from "@/lib/ics-parse";
@@ -744,6 +744,8 @@ export type BookedCall = {
   email: string | null;
   name: string | null;
   moves: number;
+  /** When its checkout was opened (seconds), to tell a call booked after an earlier deletion. */
+  opened?: number;
   /** The buyer deleted their details from the store (lib/suppression.ts): the time stays, the person is not named. */
   erased?: boolean;
   /** Not named, the store having no list to look a deleted person up in (app/api/store/calendar/[token]): "A buyer". */
@@ -753,14 +755,16 @@ export type BookedCall = {
 /**
  * The booked calls with every buyer who deleted their details from the store
  * (their print in nl:erased, lib/suppression.ts) left unnamed: Stripe keeps
- * the booking, so the feed would name them again (review of #2111). One
- * HMGET; when it cannot be read, nothing is made (the caller's reading fails).
+ * the booking, so the feed would name them again (review of #2111). A call
+ * whose checkout was opened after that deletion is named: its buyer came back
+ * (#6018). One HMGET; when it cannot be read, nothing is made (the caller's reading fails).
  */
 export async function withoutErasedBookers(store: Pick<Store, "listId">, calls: BookedCall[]): Promise<BookedCall[]> {
   const emails = [...new Set(calls.map((c) => c.email).filter((e): e is string => Boolean(e)))];
   if (!emails.length) return calls;
-  const gone = await suppressedAmong(store.listId, emails);
-  return gone.size ? calls.map((c) => (c.email && gone.has(c.email) ? { ...c, email: null, name: null, erased: true } : c)) : calls;
+  const gone = await deletedTimes(store.listId, emails);
+  const since = (c: BookedCall, print: string | number) => /^\d{1,15}$/.test(String(print)) && Number(print) < (c.opened ?? 0);
+  return gone.size ? calls.map((c) => (c.email && gone.has(c.email) && !since(c, gone.get(c.email)!) ? { ...c, email: null, name: null, erased: true } : c)) : calls;
 }
 
 /**
@@ -949,17 +953,19 @@ async function giveCounted(key: string, seconds: number): Promise<void> {
  * The copy written only while the store's calendar settings exist (KEYS[1];
  * else 0) and nobody it names was deleted from the store (their prints,
  * ARGV[3..], in KEYS[3], nl:erased; one found: the copy goes, 2), in one step
+ * (after the prints, as many seconds: a print older than its own is of a deletion before the call named, #6018)
  * with the write: SET with its expiry (KEYS[2]; 1). A person's erasure writes
  * their print and then deletes the copy, so a file made before it and kept
  * after it would name them again (review of #2111). lib/redis-memory.ts runs
  * it the same way. Billed 1 + EXISTS + HMGET + SET or DEL (lib/read-ceilings.ts).
  */
-export const KEEP_COPY = `-- marktmorgen:calendar-copy:v2
+export const KEEP_COPY = `-- marktmorgen:calendar-copy:v3
 if redis.call("EXISTS", KEYS[1]) == 0 then return 0 end
 if #ARGV > 2 then
-  local found = redis.call("HMGET", KEYS[3], unpack(ARGV, 3))
-  for i = 1, #found do
-    if found[i] then
+  local n = (#ARGV - 2) / 2
+  local found = redis.call("HMGET", KEYS[3], unpack(ARGV, 3, 2 + n))
+  for i = 1, n do
+    if found[i] and not (string.match(found[i], "^%d+$") and tonumber(found[i]) < tonumber(ARGV[2 + n + i])) then
       redis.call("DEL", KEYS[2])
       return 2
     end
@@ -973,7 +979,20 @@ return 1`;
  * deleted people's prints are) and the address of everyone the file may name,
  * checked again where the copy is written (KEEP_COPY).
  */
-export type MadeFeed = { ics: string; listId: string | null; named: string[] };
+export type MadeFeed = {
+  ics: string;
+  listId: string | null;
+  named: string[];
+  /** When the first named call of each of them was opened (seconds): a deletion before it does not leave them out. */
+  opened?: Map<string, number>;
+};
+
+/** Who a feed of these calls may name, for the check where its copy is kept. */
+export function namedIn(calls: BookedCall[]): Pick<MadeFeed, "named" | "opened"> {
+  const opened = new Map<string, number>();
+  for (const c of calls) if (c.email) opened.set(c.email, Math.min(c.opened ?? 0, opened.get(c.email) ?? Infinity));
+  return { named: [...opened.keys()], opened };
+}
 
 /** Thrown by a feed's `make` when the store behind its token is not the one that kept it. */
 export class FeedGone extends Error {}
@@ -1202,7 +1221,7 @@ export async function bookedCalendarFeed(owner: { statsId: string; handle: strin
   } else {
     const prints = listId ? named.map((email) => suppressionPrint(listId, email)) : [];
     const erased = listId ? suppressedKey(listId) : "nl:none";
-    [written] = await redisPipeline([["EVAL", KEEP_COPY, 3, cfgKey(owner.statsId), outKey(owner.statsId), erased, file, CALENDAR_COPY_SECONDS, ...prints]]).catch(() => [null]);
+    [written] = await redisPipeline([["EVAL", KEEP_COPY, 3, cfgKey(owner.statsId), outKey(owner.statsId), erased, file, CALENDAR_COPY_SECONDS, ...prints, ...(listId ? named.map((email) => made.opened?.get(email) ?? 0) : [])]]).catch(() => [null]);
   }
   if (written !== 0 && written !== 1 && written !== 2) return copy ? { state: "copy", ics: copy.ics } : { state: "none" };
   if (written === 0) return { state: "gone" };

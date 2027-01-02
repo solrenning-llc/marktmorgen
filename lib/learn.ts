@@ -1425,7 +1425,7 @@ export async function registerDrip(store: Store, product: Listing, course: Cours
  * course that gains a drip module does not email about months gone by.
  *
  * Nobody new is written to after `until`. Each day starts a third of the list further on, so a course at its end is
- * among the first on one of those three days (#4584).
+ * nearer the start on one of those three days (#4584): still missed when those before it take all of the time.
  */
 export async function sendDripEmails(
   load: (handle: string) => Promise<Store | null>,

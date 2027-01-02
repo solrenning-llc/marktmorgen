@@ -96,18 +96,25 @@ async function main(): Promise<void> {
   if (!made.ok) throw new Error("no product");
   const pipeline = redis.pipeline.bind(redis);
   let asked = 0;
-  // Reading the list of courses takes longer than the emails may: not one course is opened.
+  let slow = 199_000;
+  // How long reading the list of courses takes, of the time that the emails may take.
   redis.pipeline = (async (commands: (string | number)[][]) => {
     if (commands[0]?.[0] === "SMEMBERS" && commands[0][1] === "nl:courses:drip") {
-      ahead += 200_000;
+      ahead += slow;
       return [[`${"9".repeat(32)}|turnjob|${made.product.id}`]];
     }
     if (commands.some((command) => command[0] === "SREM" && command[1] === "nl:courses:drip")) asked += 1;
     return pipeline(commands);
   }) as typeof redis.pipeline;
-  const answer = (await (await cron(new NextRequest("http://localhost/api/cron/courses"))).json()) as Record<string, unknown>;
+  const job = async () => {
+    asked = 0;
+    const answer = (await (await cron(new NextRequest("http://localhost/api/cron/courses"))).json()) as Record<string, unknown>;
+    return [asked, answer.ok, answer.sent, answer.courses, answer.unusedUploads];
+  };
+  is("199 seconds in, the course is opened", await job(), [1, true, 0, 0, 0]);
+  slow = 200_000;
+  is("200 seconds in, no course is opened, and the rest of the job runs", await job(), [0, true, 0, 0, 0]);
   redis.pipeline = pipeline;
-  is("no course is opened, and the rest of the job runs", [asked, answer.ok, answer.sent, answer.courses, answer.unusedUploads], [0, true, 0, 0, 0]);
   is("within the function's own time, with room", maxDuration, 300);
   done();
 }

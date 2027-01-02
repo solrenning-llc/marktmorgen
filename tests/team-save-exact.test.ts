@@ -1,11 +1,11 @@
 /**
- * A change to a team is said to be saved only when Redis answered exactly "OK" (#4188). The answer was not read, so the
- * owner could be told that two-step sign-in is required of the team while the record still had the rule off, and a
- * teammate who signs in by the emailed link was let in. Synthetic store, in-memory Redis; the answers are changed here.
+ * The team's two-step rule is said to be saved only when Redis says so, or when it is read back (#4188). The answer was
+ * not read, so the owner could be told that two-step sign-in is required of the team while the record still had the
+ * rule off, and a teammate who signs in by the emailed link was let in. Synthetic store, in-memory Redis; the answers are changed here.
  */
 import { claimHandle, ensureStatsId, ensureStoreId, storeForEmail } from "@/lib/store";
 import { keyStates, makeKey } from "@/lib/api-keys";
-import { putMember, readTeam, removeMember, setMemberRole, setRequireTwoStep, teamTwoStepBlocks } from "@/lib/team";
+import { putMember, readTeam, setMemberRole, setRequireTwoStep, teamTwoStepBlocks } from "@/lib/team";
 import { UnknownReplyError } from "@/lib/redis-reply";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
@@ -56,39 +56,35 @@ async function main(): Promise<void> {
     is(`${label}: nothing logged as required, and the rule is still off`, [await logLines(store.sid) - before, (await readTeam(store.sid)).requireTwoStep === true], [0, false]);
   }
 
-  part("Another change to the team, with the same answer");
-  is("a role: unknown, and the member keeps the one they had", [await setAnswered(store.sid, [null], () => setMemberRole(store, MATE, "support")).then(() => "said done", (error: unknown) => error instanceof UnknownReplyError), (await readTeam(store.sid)).members.map((m) => m.role)], [true, ["editor"]]);
-
-  await original([["DEL", `nl:team:${store.sid}`]]);
-  is("the first of a team, with no record there after it: unknown, and nobody is on it", [await setAnswered(store.sid, [null], () => putMember(store, MATE, "editor")).then(() => "said done", (error: unknown) => error instanceof UnknownReplyError), (await readTeam(store.sid)).members], [true, []]);
-  await putMember(store, MATE, "editor");
-
   part("The write made, and answered in another shape");
   const lines = await logLines(store.sid);
-  is("read back, so said as done, and logged once", [await setAnswered(store.sid, [null], () => setRequireTwoStep(store, true, OWNER), true), (await readTeam(store.sid)).requireTwoStep, await logLines(store.sid) - lines], [true, true, 1]);
-  await setRequireTwoStep(store, false, OWNER);
+  is("read back on, so said as done, and logged once", [await setAnswered(store.sid, [null], () => setRequireTwoStep(store, true, OWNER), true), (await readTeam(store.sid)).requireTwoStep, await logLines(store.sid) - lines], [true, true, 1]);
+
+  part("Turned off, with the same answers");
+  const off = (made: boolean, back?: unknown[]) => setAnswered(store.sid, [null], () => setRequireTwoStep(store, false, OWNER), made, back).then(() => "said done", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+  const then = await logLines(store.sid);
+  is("not written: unknown, still on, and nothing logged", [await off(false), (await readTeam(store.sid)).requireTwoStep === true, await logLines(store.sid) - then], ["unknown", true, 0]);
+  is("written: done", [await off(true), (await readTeam(store.sid)).requireTwoStep === true], ["said done", false]);
 
   part("Neither the write nor its reading back is known");
-  for (const back of [[], [7], ["a", "b"]]) {
+  for (const back of [[], [7], ["a", "b"], ["not a team"]]) {
     for (const made of [true, false]) {
       const before = await logLines(store.sid);
-      const rule = await setAnswered(store.sid, [null], () => setRequireTwoStep(store, true, OWNER), made, back).then(() => "said done", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
-      is(`the two-step rule, ${made ? "written" : "not written"}, read back as ${JSON.stringify(back)}: never said as done, nor logged`, [rule, (await logLines(store.sid)) - before], ["unknown", 0]);
+      const on = await setAnswered(store.sid, [null], () => setRequireTwoStep(store, true, OWNER), made, back).then(() => "said done", (error: unknown) => (error instanceof UnknownReplyError ? "unknown" : String(error)));
+      is(`${made ? "written" : "not written"}, read back as ${JSON.stringify(back)}: never said as done, nor logged`, [on, (await logLines(store.sid)) - before], ["unknown", 0]);
       await setRequireTwoStep(store, false, OWNER);
     }
   }
-  await setRequireTwoStep(store, true, OWNER);
-  is("the rule turned off goes on as before", [await setAnswered(store.sid, [null], () => setRequireTwoStep(store, false, OWNER), true, []), (await readTeam(store.sid)).requireTwoStep === true], [true, false]);
 
-  // Their other half is not undone after a write that may have been made (#4188): the keys paused for a smaller role stay so.
+  part("The team's other changes do with that answer what they did before (#6369)");
   const key = await makeKey(store.sid, "From before makers were recorded");
   if (!key.ok) throw new Error("no key");
   const states = async () => (await keyStates(store.sid, [key.made.id])).get(key.made.id);
   await setMemberRole(store, MATE, "admin");
   is("(control) a key that nobody is recorded as making works", await states(), "live");
-  const down = await setAnswered(store.sid, [null], () => setMemberRole(store, MATE, "support"), true, []);
+  const down = await setAnswered(store.sid, [null], () => setMemberRole(store, MATE, "support"), true);
   is("a role made smaller: it goes on, and the key stays paused", [down.ok, (await readTeam(store.sid)).members[0]?.role, await states()], [true, "support", "paused"]);
-  is("somebody taken off the team: what follows is done, and they are off it", [await setAnswered(store.sid, [null], () => removeMember(store, MATE), true, []), (await readTeam(store.sid)).members], [true, []]);
+  await setMemberRole(store, MATE, "editor");
 
   part("Control: an exact answer");
   is("turned on, and read back on", [await setRequireTwoStep(store, true, OWNER), (await readTeam(store.sid)).requireTwoStep], [true, true]);

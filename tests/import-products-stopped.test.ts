@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { addRows, finishUpload, runImport, startImport } from "@/lib/imports";
 import { readAbout, writeAbout } from "@/lib/product-about";
+import { writeStoreAbout } from "@/lib/product-about-live";
 import { addDraftProducts, claimHandle, ensureListId, ensureStatsId, removeProduct, setProductAbout, storeForEmail, storeRef } from "@/lib/store";
 import { readAllListings } from "@/lib/catalog";
 import { dataUsed, noteData } from "@/lib/store-data";
@@ -128,6 +129,85 @@ test("what the creator did to the drafts meanwhile stays: their own words, none,
   const job = await finish(id);
   assert.equal(job?.counts.added, 3);
   assert.deepEqual(await made(), [{ title: "First guide", about: "The creator's own words." }, { title: "Second guide", about: "" }]);
+});
+
+test("what the creator writes while the next run looks for what is missing stays, and the store's room says its size", async () => {
+  const id = await stoppedAtDescription();
+  const store = (await storeForEmail(OWNER))!;
+  const [first] = await readAllListings(store);
+  const plain = redis.pipeline;
+  const OWN = "The creator's own words, a little longer than those of the file, and written just now.";
+  redis.pipeline = (async (batch: Batch) => {
+    if (batch.some((command) => String(command[1]).startsWith("-- marktmorgen:about-write-live"))) {
+      redis.pipeline = plain;
+      await writeStoreAbout(store, first.id, OWN);
+    }
+    return plain(batch);
+  }) as typeof redis.pipeline;
+  await finish(id);
+  assert.deepEqual(await made(), WHOLE.map((p) => (p.title === "First guide" ? { ...p, about: OWN } : p)));
+  const before = (await dataUsed(store))!.used;
+  await writeStoreAbout(store, first.id, OWN);
+  assert.equal((await dataUsed(store))!.used, before);
+});
+
+test("an id that the store has is not chosen for a row, so that product is never taken for the row's", async () => {
+  const id = await started();
+  const store = (await storeForEmail(OWNER))!;
+  const had = await addDraftProducts(storeRef(store), [{ title: "Another product", summary: "", priceCents: 0, link: null }]);
+  assert.ok(had.ok);
+  const uuid = crypto.randomUUID.bind(crypto);
+  let given = 0;
+  // The first id drawn for a row is the other product's; the answer to the marks is lost before anything is added.
+  crypto.randomUUID = (() => (new Error().stack!.includes("productsStep") && !given++ ? `${had.ids[0]}-0000-0000-0000-000000000000` : uuid())) as typeof crypto.randomUUID;
+  const plain = redis.pipeline;
+  const error = console.error;
+  console.error = () => undefined;
+  redis.pipeline = (async (batch: Batch) => {
+    const answer = await plain(batch);
+    if (batch[0][0] === "HSET" && String(batch[0][2]).startsWith("m:")) throw new Error("answer lost");
+    return answer;
+  }) as typeof redis.pipeline;
+  await runImport(id, Date.now() + 30_000).catch(() => null);
+  redis.pipeline = plain;
+  console.error = error;
+  crypto.randomUUID = uuid;
+  assert.ok(given > 0, "setup: the other product's id was drawn");
+  const job = await finish(id);
+  assert.deepEqual([job?.counts.added, (await made()).map((p) => p.title).sort()], [3, ["Another product", "First guide", "Second guide", "Third guide"]]);
+});
+
+test("a run that stops again and again further on reads and writes the descriptions once", async () => {
+  const id = await stoppedAtDescription();
+  const plain = redis.pipeline;
+  const error = console.error;
+  console.error = () => undefined;
+  let touched = 0;
+  let stopped = false;
+  redis.pipeline = (async (batch: Batch) => {
+    touched += batch.filter((command) => command.some((part) => /^nl:product:about:/.test(String(part)))).length;
+    // The place reached is never saved.
+    if (batch.some((command) => command.some((part) => String(part).includes('"cursor":{"batch":1')))) {
+      stopped = true;
+      throw new Error("refused");
+    }
+    return plain(batch);
+  }) as typeof redis.pipeline;
+  const passes: number[] = [];
+  for (let i = 0; i < 4; i += 1) {
+    redis.advance(10 * 60_000);
+    touched = 0;
+    stopped = false;
+    await runImport(id, Date.now() + 30_000).catch(() => null);
+    assert.ok(stopped, "setup: the place was refused");
+    passes.push(touched);
+  }
+  redis.pipeline = plain;
+  console.error = error;
+  assert.ok(passes[0] > 0);
+  assert.deepEqual(passes.slice(1), [0, 0, 0]);
+  assert.equal((await finish(id))?.counts.added, 3);
+  assert.deepEqual(await made(), WHOLE);
 });
 
 test("out of room for a description: the import ends, says why, and counts the drafts that it made", async () => {

@@ -5,7 +5,7 @@
  * studio's product editor in the browser (#4969, Claude 5 ibqho's H1; tests/product-about-client-bundle.test.ts).
  */
 import { redisPipeline } from "@/lib/redis";
-import { aboutKey } from "@/lib/product-about";
+import { aboutKey, readAbout } from "@/lib/product-about";
 import { ERASING_KEY, STORE_ID_PATTERN, type Store, ensureStoreId, erasingField, storeIdCommand, storeRef } from "@/lib/store";
 import { giveData, needData, noteData } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
@@ -92,6 +92,13 @@ export async function writeStoreAbout(store: Store, productId: string, text: str
   if (always) await noteData(store, changes);
   else await needData(store, changes);
   await writeWhileStoreLive(store, productId, text, null);
+}
+
+/** writeStoreAbout only where there is none: one written since it was looked for stays, and the room is told its size (#6277). */
+export async function writeStoreAboutIfNone(store: Store, productId: string, text: string): Promise<void> {
+  const size = (kept: string) => [{ slot: `ab:${productId}`, bytes: kept ? dataBytes([kept], 1) : 0, set: true }];
+  await needData(store, size(text));
+  if ((await writeWhileStoreLive(store, productId, text, "")) === "changed") await noteData(store, size(await readAbout(store.statsId, productId)));
 }
 
 /**

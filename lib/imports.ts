@@ -82,7 +82,7 @@ import {
 import { readAllListings, readListings, readTitles } from "@/lib/catalog";
 import { priceInRange, rangeWords, readMoney } from "@/lib/money";
 import { LINK_PROBLEMS, type LinkProblem, readLink } from "@/lib/product-link";
-import { MAX_ABOUT_LENGTH, cleanAbout, readAbouts } from "@/lib/product-about";
+import { MAX_ABOUT_LENGTH, cleanAbout } from "@/lib/product-about";
 import { writeStoreAbout, writeStoreAboutIfNone } from "@/lib/product-about-live";
 import { BATCH_BYTES, BATCH_ROWS } from "@/lib/import-batches";
 import { ContactImportUnknownError, type ContactOutcome, type ImportedContact, MAX_CONTACT_NAME, importContactRows, leftListAmong, previewContactRows, readTags } from "@/lib/contacts";
@@ -1283,8 +1283,7 @@ async function productsStep(job: ImportJob, store: Store, rows: string[][]): Pro
   job.counts.added += unseen.length - notMade.length;
   // Its description may not have been written then. What the creator wrote since, or took off, stays.
   const due = unseen.filter((d) => d.about && landed.get(ids.get(d.line) ?? "")?.about);
-  const kept = due.length ? await readAbouts(store.statsId, due.map((d) => ids.get(d.line)!)) : [];
-  for (const [i, d] of due.entries()) if (!kept[i]) await writeStoreAboutIfNone(store, ids.get(d.line)!, d.about);
+  for (const d of due) await writeStoreAboutIfNone(store, ids.get(d.line)!, d.about);
   // Done once: a run that stops again further on, however many times, does not read and write these again.
   const whole = unseen.filter((d) => landed.has(ids.get(d.line) ?? ""));
   if (whole.length) await redisPipeline([["HSET", seenKey(job.id), ...whole.flatMap((d) => [`m:${d.line}`, "1"])]]);

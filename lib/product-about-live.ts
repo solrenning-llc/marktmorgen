@@ -94,7 +94,7 @@ export async function writeStoreAbout(store: Store, productId: string, text: str
   await writeWhileStoreLive(store, productId, text, null);
 }
 
-/** writeStoreAbout only where there is none: one written since it was looked for stays, and the room is told its size (#6277). */
+/** writeStoreAbout only where there is none: one that is there stays, and the room is told its size (#6277). */
 export async function writeStoreAboutIfNone(store: Store, productId: string, text: string): Promise<void> {
   const size = (kept: string) => [{ slot: `ab:${productId}`, bytes: kept ? dataBytes([kept], 1) : 0, set: true }];
   await needData(store, size(text));

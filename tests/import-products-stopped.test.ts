@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { addRows, finishUpload, runImport, startImport } from "@/lib/imports";
-import { readAbout, writeAbout } from "@/lib/product-about";
+import { readAbout } from "@/lib/product-about";
 import { writeStoreAbout } from "@/lib/product-about-live";
 import { addDraftProducts, claimHandle, ensureListId, ensureStatsId, removeProduct, setProductAbout, storeForEmail, storeRef } from "@/lib/store";
 import { readAllListings } from "@/lib/catalog";
@@ -123,20 +123,29 @@ test("what the creator did to the drafts meanwhile stays: their own words, none,
   const id = await stoppedAtDescription();
   const [first, second, third] = await readAllListings((await storeForEmail(OWNER))!);
   const store = (await storeForEmail(OWNER))!;
-  await writeAbout(store.statsId!, first.id, "The creator's own words.", store);
+  await writeStoreAbout(store, first.id, OWN);
   await setProductAbout(OWNER, second.id, false);
   await removeProduct(OWNER, third.id);
   const job = await finish(id);
   assert.equal(job?.counts.added, 3);
-  assert.deepEqual(await made(), [{ title: "First guide", about: "The creator's own words." }, { title: "Second guide", about: "" }]);
+  assert.deepEqual(await made(), [{ title: "First guide", about: OWN }, { title: "Second guide", about: "" }]);
+  assert.ok(await countsOwn(first.id));
 });
 
-test("what the creator writes while the next run looks for what is missing stays, and the store's room says its size", async () => {
+const OWN = "The creator's own words, a little longer than those of the file, and written just now.";
+/** The store's room counts OWN at its size: writing it again moves nothing. */
+async function countsOwn(productId: string): Promise<boolean> {
+  const store = (await storeForEmail(OWNER))!;
+  const before = (await dataUsed(store))!.used;
+  await writeStoreAbout(store, productId, OWN);
+  return (await dataUsed(store))!.used === before;
+}
+
+test("what the creator writes while the next run goes on stays, and the store's room says its size", async () => {
   const id = await stoppedAtDescription();
   const store = (await storeForEmail(OWNER))!;
   const [first] = await readAllListings(store);
   const plain = redis.pipeline;
-  const OWN = "The creator's own words, a little longer than those of the file, and written just now.";
   redis.pipeline = (async (batch: Batch) => {
     if (batch.some((command) => String(command[1]).startsWith("-- marktmorgen:about-write-live"))) {
       redis.pipeline = plain;
@@ -146,9 +155,18 @@ test("what the creator writes while the next run looks for what is missing stays
   }) as typeof redis.pipeline;
   await finish(id);
   assert.deepEqual(await made(), WHOLE.map((p) => (p.title === "First guide" ? { ...p, about: OWN } : p)));
-  const before = (await dataUsed(store))!.used;
-  await writeStoreAbout(store, first.id, OWN);
-  assert.equal((await dataUsed(store))!.used, before);
+  assert.ok(await countsOwn(first.id));
+});
+
+test("out of room when the next run writes what is missing: the import ends, and says why", async () => {
+  const id = await stoppedAtDescription();
+  const store = (await storeForEmail(OWNER))!;
+  const [first] = await readAllListings(store);
+  await writeStoreAbout(store, first.id, "");
+  await noteData(store, [{ slot: "test:full", bytes: contentRoomFor(store) - (await dataUsed(store))!.used }]);
+  redis.advance(10 * 60_000);
+  const job = await runImport(id, Date.now() + 30_000);
+  assert.deepEqual([job?.state, job?.counts.added, (await made()).map((p) => p.about)], ["failed", 3, ["", "", ""]]);
 });
 
 test("an id that the store has is not chosen for a row, so that product is never taken for the row's", async () => {

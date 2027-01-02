@@ -10,7 +10,8 @@ import { POST as welcomeRoute } from "@/app/api/store/welcome-offer/route";
 import { POST as saveRoute } from "@/app/api/store/save-offer/route";
 import { POST as comeBackRoute } from "@/app/api/store/come-back/route";
 import { SESSION_COOKIE, openSession } from "@/lib/auth";
-import { addProduct, claimHandle, clearStripeAccount, ensureStatsId, setProductLink, setStripeAccount, setSubscription } from "@/lib/store";
+import { addProduct, claimHandle, clearStripeAccount, ensureStatsId, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { couponStillFits } from "@/lib/offer-coupon-reuse";
 import { store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
 import { paidPeriod } from "./billing-period-fixture";
@@ -26,7 +27,7 @@ const made: string[] = [];
 const held = new Map<string, Record<string, unknown>>();
 let reads = 0;
 /** Stripe answers a reading of a coupon with this status, when set. */
-let readFails = 0;
+let readFails: number | "network" | "html" = 0;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(String(input instanceof Request ? input.url : input));
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
@@ -48,9 +49,11 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     held.set(`${account}:${id}`, coupon);
     return json(coupon);
   }
+  if (url.pathname.startsWith("/v1/coupons/")) reads += 1;
   const one = /^\/v1\/coupons\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
   if (one && (init?.method ?? "GET") === "GET") {
-    reads += 1;
+    if (readFails === "network") throw new TypeError("fetch failed");
+    if (readFails === "html") return new Response("<html>Bad gateway</html>", { status: 502 });
     if (readFails) return json({ error: { message: "try again" } }, readFails);
     const coupon = held.get(`${account}:${one[1]}`);
     return coupon ? json(coupon) : json({ error: { message: `No such coupon: '${one[1]}'`, code: "resource_missing" } }, 404);
@@ -119,14 +122,25 @@ async function main(): Promise<void> {
   const anew = await welcome();
   is("one payment off, and the coupon is for every one", [anew === once, anew?.startsWith("coupon_b_")], [false, true]);
 
-  part("Stripe does not answer");
-  const last = await stay();
-  const madeBefore = made.length;
-  readFails = 500;
-  const refused = await post(saveRoute, "save-offer", { percent: 20, months: 2 });
-  is("nothing is saved and nothing is made: the studio is told so", [refused.status, (refused.body as Record<string, unknown>).error, made.length], [502, "stripe_refused", madeBefore]);
+  part("Stripe's answer cannot be read: the coupon is kept, and the rest of what was typed is saved");
+  const log = console.error;
+  console.error = () => {};
+  const asked = made.length;
+  const reminds = async (address: string) => {
+    const saved = (await post(comeBackRoute, "come-back", { percent: 30, months: 1, days: 7, address })).body.winback as { coupon?: string; address?: string } | undefined;
+    return [saved?.coupon, saved?.address];
+  };
+  const back = (await comeBack())!;
+  for (const [what, how] of [["refused", 403], ["down", 500], ["not reached", "network"], ["a page that is not JSON", "html"]] as const) {
+    readFails = how;
+    is(what, [await reminds(`${what} 2 Harbor Way, Portland, OR 97201`), made.length], [[back, `${what} 2 Harbor Way, Portland, OR 97201`], asked]);
+  }
   readFails = 0;
-  is("the offer is as it was", await stay(), last);
+  console.error = log;
+
+  part("An id that no coupon has is never asked of Stripe");
+  const before = reads;
+  is("a new coupon is made instead", [await couponStillFits((await storeForEmail(OWNER))!, "a/b", 20, 2), reads - before], [false, 0]);
   done();
 }
 main().catch((e) => {

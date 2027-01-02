@@ -6,7 +6,7 @@ import { done, is, part } from "./check";
 
 const now = Date.UTC(2026, 10, 5, 1);
 const store = { sid: "c0dec0dec0dec0dec0dec0dec0dec0e1", email: "owner-recovery-evidence@example.com", handle: "recovery-evidence", previousHandles: [], releasedHandles: [], stripeAccountId: "acct_test_recovery_evidence", statsId: "f".repeat(32), currency: "usd" } as unknown as Store;
-const cache = `nl:dun:report:${store.statsId}:v2`;
+const cache = `nl:dun:report:${store.statsId}:v3`;
 const invoice = (id = "in_confirmed", extra: Record<string, unknown> = {}) => ({ id, currency: "usd", amount_paid: 1234, attempt_count: 2, paid_out_of_band: false, billing_reason: "subscription_cycle", status_transitions: { paid_at: now / 1000 - 60 }, parent: { subscription_details: { metadata: { store: store.handle } } }, ...extra });
 const page = (data: unknown, has_more: unknown = false) => ({ object: "list", data, has_more });
 const original = redis.pipeline;
@@ -80,9 +80,10 @@ async function main() {
   try { await recoveryReport(store, false, now); } catch { unsafeCacheRefused = true; }
   is("cached monthly counter total outside the exact integer range is refused", unsafeCacheRefused, true);
   is("unsafe cached monthly total starts no provider work or replacement write", [reads, writes], [0, 0]);
-  for (const reply of [[], [undefined], [null], ["1"], [2], [true], [1, 0]] as unknown[][]) {
-    reset(); fault = { command: "EXISTS", reply }; await refuses("Unknown email receipt " + JSON.stringify(reply));
+  for (const reply of [[], [undefined], [""], ["0"], ["2"], ["not-a-time"], ["1793839200000x"], ["17938392.5"], ["x1"], ["x1793839200000"], [1], [["1"]], ["1", null]] as unknown[][]) {
+    reset(); fault = { command: "GET", reply }; await refuses("Unknown mark of the email " + JSON.stringify(reply));
   }
+  reset(); await original([["SADD", sentKey(store.stripeAccountId!, "in_confirmed"), "1"]]); await refuses("A mark that is not text");
   for (const reply of [[], [undefined], [0], [{}], ["{}"], ["broken JSON"], ["[]"]] as unknown[][]) {
     reset(); fault = { command: "GET", reply }; await refuses("Unknown cached reading " + JSON.stringify(reply), false); is("unknown cached response starts no provider work", reads, 0);
   }

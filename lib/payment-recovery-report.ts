@@ -31,8 +31,8 @@ const BILLING_REASONS = new Set([
   "subscription_create", "subscription_cycle", "subscription_threshold", "subscription_update", "upcoming",
 ]);
 
-// v2: with the renewals in another currency counted (22 [E5], unit 2e).
-const cacheKey = (store: Store) => `nl:dun:report:${store.statsId}:v2`;
+// v2: with the renewals in another currency counted (22 [E5], unit 2e). v3: with a reminder marked after the payment left out (#4431).
+const cacheKey = (store: Store) => `nl:dun:report:${store.statsId}:v3`;
 
 export type RecoveryReport = {
   /** When Stripe was read, in seconds. */
@@ -185,10 +185,17 @@ export async function recoveryReport(store: Store, fresh = false, now = Date.now
   const ours = invoices.filter((i) => typeof i.id === "string" && handles.has(storeOf(i)));
   const emailed = new Set<string>();
   if (ours.length && isRedisConfigured()) {
-    const found = await redisPipeline(ours.map((i) => ["EXISTS", sentKey(account, i.id as string)]));
-    if (!Array.isArray(found) || found.length !== ours.length || found.some(value => value !== 0 && value !== 1)) throw unknownReport();
+    const marks = await redisPipeline(ours.map((i) => ["GET", sentKey(account, i.id as string)]));
+    if (!Array.isArray(marks) || marks.length !== ours.length) throw unknownReport();
     ours.forEach((i, n) => {
-      if (found[n] === 1) emailed.add(i.id as string);
+      const mark: unknown = marks[n];
+      if (mark === null) return;
+      // The time it was taken, in milliseconds (lib/claim-mark.ts), or the "1" of before, which says no time.
+      const at = typeof mark === "string" ? /^(?:1|([0-9]{13,16})(?:\.[0-9]+)?)$/.exec(mark) : null;
+      if (!at) throw unknownReport();
+      // Taken in a later second than the payment's, no email had gone when it was paid: nothing is credited to it (#4431).
+      if (at[1] && Math.floor(Number(at[1]) / 1000) > (i.status_transitions?.paid_at as number)) return;
+      emailed.add(i.id as string);
     });
   }
   const month = { failed: 0, cards: 0 };

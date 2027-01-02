@@ -4723,7 +4723,10 @@ export class MemoryRedis {
       case "ZSCAN": {
         // ZSCAN key cursor [COUNT n]: everything at once, member and score, the cursor back at "0", as HSCAN does.
         const flat: string[] = [];
-        for (const e of this.zset(key)) flat.push(e.member, scoreText(e.score));
+        const all = this.zset(key);
+        // A set past a listpack's size writes its scores another way here, and only here: "%.17Lg" (GPT-6.1 Terra on #6077).
+        const large = all.length > 128 || all.some((e) => Buffer.byteLength(e.member, "utf8") > 64);
+        for (const e of all) flat.push(e.member, large ? printfText(e.score, 17) : scoreText(e.score));
         return ["0", flat];
       }
       case "LLEN":
@@ -5952,20 +5955,24 @@ const sameNumber = (held: unknown, asked: unknown): boolean => luaNumber(held) =
 
 /**
  * A number as a script's tostring() writes it (Lua 5.1, "%.14g"), which is neither JavaScript's text nor a score's: "inf",
- * "1e+20", "1e-05", "-0", and 14 digits at the most, a tie going to the even one, as C's printf rounds.
+ * "1e+20", "1e-05", "-0", and 14 digits at the most.
  */
-function luaText(value: number): string {
+const luaText = (value: number): string => printfText(value, 14);
+
+/** A number as C's printf writes it for "%.<most>g": at the most so many digits, a tie going to the even one. */
+function printfText(value: number, most: number): string {
   if (!Number.isFinite(value)) return Number.isNaN(value) ? "nan" : value > 0 ? "inf" : "-inf";
   const sign = value < 0 || Object.is(value, -0) ? "-" : "";
   if (value === 0) return `${sign}0`;
   const [mantissa, power] = Math.abs(value).toExponential(100).split("e");
   const all = mantissa.replace(".", "");
-  let digits = Number(all.slice(0, 14)), exponent = Number(power);
-  const rest = all.slice(14);
-  if (rest[0] > "5" || (rest[0] === "5" && (/[1-9]/.test(rest.slice(1)) || digits % 2 === 1))) digits += 1;
-  if (digits === 1e14) { digits = 1e13; exponent += 1; }
-  const text = String(digits).replace(/0+$/, "");
-  if (exponent < -4 || exponent >= 14) {
+  let digits = BigInt(all.slice(0, most)), exponent = Number(power);
+  const rest = all.slice(most);
+  if (rest[0] > "5" || (rest[0] === "5" && (/[1-9]/.test(rest.slice(1)) || digits % BigInt(2) === BigInt(1)))) digits += BigInt(1);
+  const written = String(digits);
+  if (written.length > most) exponent += 1;
+  const text = written.replace(/0+$/, "");
+  if (exponent < -4 || exponent >= most) {
     return `${sign}${text[0]}${text.length > 1 ? `.${text.slice(1)}` : ""}e${exponent < 0 ? "-" : "+"}${String(Math.abs(exponent)).padStart(2, "0")}`;
   }
   if (exponent < 0) return `${sign}0.${"0".repeat(-exponent - 1)}${text}`;

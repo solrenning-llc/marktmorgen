@@ -335,6 +335,36 @@ test("stand-in: a store of several sets takes the smallest first", async () => {
   assert.deepEqual(await stores((command) => standIn(store, command)), STORES.map(([, score]) => score));
 });
 
+/**
+ * ZSCAN writes the scores of a large set (over 128 members, or one over 64 bytes) in another way than ZSCORE and the
+ * ranges do (review of #6077): each score, and what ZSCAN answers for it there.
+ */
+const SCANNED: [score: string, text: string][] = [
+  ["0.0001220703125", "0.0001220703125"], ["0.1", "0.10000000000000001"], ["0.30000000000000004", "0.30000000000000004"], ["-2.5", "-2.5"], ["0", "0"],
+  ["1e17", "1e+17"], ["1e20", "1e+20"], ["12345678901234567", "12345678901234568"], ["4611686018427387904", "4.6116860184273879e+18"],
+  ["1e-5", "1.0000000000000001e-05"], ["1e300", "1.0000000000000001e+300"], ["8920023896426.938", "8920023896426.9375"], ["99999999999999999", "1e+17"], ["inf", "inf"], ["-inf", "-inf"],
+];
+const LONG_MEMBER = "m".repeat(65);
+/** ZSCAN's text for a score in a set made large by one long member, then by its 129 members; and in two that are small. */
+async function scanned(run: (command: string[]) => Promise<Reply> | Reply, score: string): Promise<Reply[]> {
+  const many = (count: number) => Array.from({ length: count }, (_, i) => ["1", `n${i}`]).flat();
+  const seen: Reply[] = [];
+  for (const [member, others] of [[LONG_MEMBER, []], ["m", many(128)], [LONG_MEMBER.slice(1), []], ["m", many(127)]] as const) {
+    await run(["DEL", "z"]);
+    await run(["ZADD", "z", score, member, ...others]);
+    const flat = ((await run(["ZSCAN", "z", "0", "COUNT", "1000"])) as Reply[])[1] as Reply[];
+    seen.push(flat[flat.indexOf(member) + 1]);
+  }
+  return seen;
+}
+test("stand-in: ZSCAN writes a large set's scores as Redis does there, and a small one's as ZSCORE", async () => {
+  const store = new MemoryRedis();
+  for (const [score, text] of SCANNED) {
+    const seen = await scanned((command) => standIn(store, command), score);
+    assert.deepEqual(seen, [text, text, standIn(store, ["ZSCORE", "z", "m"]), standIn(store, ["ZSCORE", "z", "m"])], score);
+  }
+});
+
 for (const one of CASES) {
   const [start, command, reply, after] = one;
   test(`stand-in: ${label(one)}`, () => {
@@ -505,6 +535,12 @@ test("Redis 7 answers every case, and every reading after it, as written here", 
     console.log(`# the sample: ${SAMPLE.length} words; ${grisu.length} scores written with another last digit by Redis: ${grisu.slice(0, 5).join("; ")}`);
     await send(["FLUSHALL"]);
     assert.deepEqual(await pauses(send), PAUSES_READ, "a pause's time and the score it is listed at");
+    for (const [score, text] of SCANNED) assert.deepEqual((await scanned(send, score)).slice(0, 2), [text, text], `ZSCAN of a large set, ${score}`);
+    for (const word of SAMPLE.filter((_, i) => i % 5 === 0)) {
+      const store = new MemoryRedis();
+      const both = [await scanned((command) => standIn(store, command), word), await scanned(send, word)].map((seen) => seen.slice(0, 2));
+      assert.deepEqual(both[0], both[1], `ZSCAN of a large set, ${JSON.stringify(word)}`);
+    }
     assert.deepEqual(await stores(send), STORES.map(([, score]) => score), "a store of several sets");
     for (const one of CASES) {
       const [start, command, reply, after] = one;

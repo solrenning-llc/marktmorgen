@@ -68,7 +68,8 @@ def main():
         out = {}
         for line in db.command("INFO", "COMMANDSTATS").splitlines():
             match = re.match(r"cmdstat_([^:]+):calls=(\d+),", line)
-            if match and match[1] != "info": out[match[1]] = int(match[2])
+            # The count is the server's, for every client: CI's health check sends a PING every 5 seconds, and nothing here does.
+            if match and match[1] not in ("info", "ping"): out[match[1]] = int(match[2])
         return out
     def measured(run):
         before = stats(); result = run(); after = stats()

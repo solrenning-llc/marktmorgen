@@ -183,7 +183,7 @@ async function main(): Promise<void> {
   const refused = (reason: string, cited = true) => ({ ok: false, reason, ...(cited ? { digest } : {}), keys: 1 });
   is("the text whole: restored", await drill({}), { ok: true, keys: 1 });
   is("a contract that cites another version, kept too: refused", await drill({ "cites:ctr_one": citedBy("ctr_two", digest) }), refused("terms_digest_mismatch"));
-  is("a full ledger is over what one run copies while its review sets no maxRunBytes, as the registry says", LEDGER_COPY_BYTES_MOST > BACKUP_MAX_BYTES, true);
+  is("a full ledger is over what one run copies while its review sets neither maxRunBytes nor maxParts, as the registry says", LEDGER_COPY_BYTES_MOST > BACKUP_MAX_BYTES, true);
   let asked = 0;
   const gone = { version: 1 as const, capturedAt: T0, rows: [{ key: COMMERCIAL_TERMS_LEDGER, expiresAt: T0 + 10, dump: "AA==" }] };
   is("a ledger whose end passed while the restore ran: skipped as any other key, and not read", [await restoreSnapshot(gone, { exists: async () => [0], restore: async () => "skipped", read: async () => { asked += 1; return null; } }, T0), asked], [{ ok: true, keys: 0, skipped: 1 }, 0]);

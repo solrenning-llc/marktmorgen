@@ -114,8 +114,8 @@ export const COMMERCIAL_TERMS_VERSIONS_MOST = 64;
  * its receipt (1,024 and the contract it follows), its digest, its pending and active pointers and proof (256), a restart's
  * intent (4,096), owner, checkpoint (384) and publication (1,536), and twelve months of resources (140 each), each held
  * by the code or the script that writes it. What follows a full ledger is the succession's (#6337), not built.
- * What one run of the backup copies, of all keys and in base64, is another limit, and its review sets it (maxRunBytes,
- * lib/backup-run.ts): left unset it is 4 MiB, less than a full ledger, which takes LEDGER_COPY_BYTES_MOST.
+ * What one run of the backup copies, of all keys and in base64, is another limit, and its review sets it (maxRunBytes
+ * and maxParts, lib/backup-run.ts): left unset it is one part of 4 MiB, less than a full ledger, which takes LEDGER_COPY_BYTES_MOST.
  */
 export const CONTRACTS_A_LEDGER_MOST = 500;
 export const CONTRACT_BYTES_MOST = 11_000;

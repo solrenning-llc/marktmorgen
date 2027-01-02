@@ -51,6 +51,8 @@ import { resendGroupReceipt, settleGroup } from "@/lib/group-buy";
 import { ordersLinkFor } from "@/lib/buyer-orders";
 import { saleHandles } from "@/lib/store";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
+import { repliesFor } from "@/lib/redis-reply";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { stopTags } from "@/lib/mail-health-rules";
 import { StripeError, onAccount } from "@/lib/stripe-account";
@@ -862,6 +864,8 @@ export type TakenOffer = {
   currency: string | null;
   /** When what was added is a bundle: the products it hands over. */
   items?: Listing[];
+  /** When the offer was answered, in seconds, for one settled later: nobody deleted from the store since is emailed (#4762). */
+  since?: number;
   /** The offer's own payment metadata, where its yes to start access at once is kept (lib/digital-consent.ts). */
   metadata?: Record<string, string> | null;
 };
@@ -911,6 +915,10 @@ export async function confirmOffer(store: Store, offer: TakenOffer): Promise<Con
   const mark = confirmationKey(offer.reference);
   const [seen] = await redisPipeline([["GET", mark]]);
   if (seen) return "already";
+  if (offer.since !== undefined && store.listId) {
+    const gone = repliesFor(await redisPipeline([["HGET", suppressedKey(store.listId), suppressionPrint(store.listId, offer.email)]]), 1);
+    if (!gone || (gone[0] !== null && !(Number(gone[0]) < offer.since))) return "failed";
+  }
   let key: SaleKey | null = null;
   if (activeKeys(offer.product)) {
     try {

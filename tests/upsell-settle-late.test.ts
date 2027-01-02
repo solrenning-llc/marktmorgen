@@ -16,7 +16,8 @@
  *     is about another offer is still let go.
  */
 import { TEST_CONSENT } from "./digital-consent-fixture";
-import { addProduct, storeForHandle, claimHandle, ensureStatsId, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { addProduct, storeForHandle, claimHandle, ensureListId, ensureStatsId, setProductFunnel, setProductLink, setStripeAccount, setSubscription, storeForEmail } from "@/lib/store";
+import { suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { readUpsell, settlePendingOffers, settleUpsells, takeUpsell, newUpsellKey } from "@/lib/upsell";
 import { shownRef } from "./upsell-ref-fixture";
 import { store as redis } from "./redis-stub";
@@ -251,6 +252,44 @@ async function main(): Promise<void> {
     redis.run(["ZADD", "nl:upsell:pending", Date.now() - DAY, `harbor|${bare}|`]);
     await job();
     is("paid, with no payment named, on the list: taken off it, and never turned into a failed one", await standing(bare), ["paid", false]);
+    const list = (await ensureListId(OWNER))?.listId as string;
+    const fresh = (await storeForEmail(OWNER))!;
+    for (const [what, when, sent] of [["deleted from the store since", 60_000, 0], ["deleted before, and back since", -DAY, 1]] as const) {
+      const person = `cs_test_settlelate0000${(n += 1)}`;
+      ahead = 0;
+      nextCharge = "processing";
+      sessions[person] = paidCheckout(person, front, browser.fingerprint);
+      await take(person, "kit001", "yes");
+      made[made.length - 1].status = "succeeded";
+      redis.run(["HSET", suppressedKey(list), suppressionPrint(list, BUYER), Math.floor((Date.now() + when) / 1000)]);
+      ahead = 5 * 60_000;
+      const from = emails.length;
+      await settleUpsells(fresh, person);
+      is(`Was RED (#4762): the buyer was ${what}: paid, and ${sent ? "emailed" : "not emailed"}`, [...(await standing(person)), emails.length - from], ["paid", false, sent]);
+    }
+    {
+      const person = `cs_test_settlelate0000${(n += 1)}`;
+      ahead = 0;
+      sessions[person] = paidCheckout(person, front, browser.fingerprint);
+      await take(person, "kit001", "yes");
+      made[made.length - 1].status = "succeeded";
+      redis.run(["DEL", suppressedKey(list)]);
+      ahead = 5 * 60_000;
+      const from = emails.length;
+      redis.pipeline = async (commands: (string | number)[][]) => (commands[0]?.[1] === suppressedKey(list) ? ([{ unclear: true }] as never) : plain(commands));
+      await settleUpsells(fresh, person);
+      redis.pipeline = plain;
+      is("whether they were deleted does not read: paid, and not emailed", [...(await standing(person)), emails.length - from], ["paid", false, 0]);
+      const back = `cs_test_settlelate0000${(n += 1)}`;
+      ahead = 0;
+      nextCharge = "succeeded";
+      sessions[back] = paidCheckout(back, front, browser.fingerprint);
+      redis.run(["HSET", suppressedKey(list), suppressionPrint(list, BUYER), Math.floor((Date.now() - DAY) / 1000)]);
+      const then = emails.length;
+      await takeUpsell({ headers: new Headers(), store: fresh, session: back, secret: browser.secret, origin, step: await shownRef(fresh, "kit001"), answer: "yes", consent: TEST_CONSENT });
+      is("(control) paid at the press, by a buyer deleted before and back since: emailed", [...(await standing(back)), emails.length - then], ["paid", false, 1]);
+    }
+    redis.run(["DEL", suppressedKey(list)]);
     for (const later of [5 * 60_000, 3 * DAY]) {
       const both = `cs_test_settlelate0000${(n += 1)}`;
       ahead = 0;
@@ -290,9 +329,9 @@ async function main(): Promise<void> {
   const looks = stripeReads.filter((path) => path.endsWith(id)).length - looksBefore + 1;
   is("still processing all week: looked at no more than its declared number of times after the second day", looks <= OFFER_WATCH_LOOKS_MOST, true);
   is("and let go by the eighth day", await listed("cs_test_settlelate000004"), null);
-  // A result written down costs what it did before (#4658), in another order. One never written is looked at as a payment
+  // A result written down costs what it did before (#4658), in another order, and one read more for one paid (#4762). One never written is looked at as a payment
   // still waiting is, at every look of its watch: nothing that follows a payment is done for it.
-  for (const [n, ends, how, most] of [["91", "canceled", "written", [8, 1]], ["92", "canceled", "never written", [7]], ["93", "succeeded", "written", [17, 1]], ["94", "succeeded", "never written", [7]]] as const) {
+  for (const [n, ends, how, most] of [["91", "canceled", "written", [8, 1]], ["92", "canceled", "never written", [7]], ["93", "succeeded", "written", [18, 1]], ["94", "succeeded", "never written", [7]]] as const) {
     const looked = `cs_test_settlelate0000${n}`;
     ahead = 0;
     sessions[looked] = paidCheckout(looked, front, browser.fingerprint);

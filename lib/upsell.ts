@@ -697,7 +697,7 @@ export async function takeUpsell(input: {
  * (lib/sale-events.ts). None can undo the payment, so none failing is passed
  * on. Answers what counting it answered (lib/orders.ts, countOrder).
  */
-async function afterPaid(store: Store, session: string, slot: string, target: Listing, pi: Record<string, unknown>, email: string): Promise<boolean | "unknown"> {
+async function afterPaid(store: Store, session: string, slot: string, target: Listing, pi: Record<string, unknown>, email: string, since?: number): Promise<boolean | "unknown"> {
   await creditCharge(store, session, slot, pi);
   const reference = typeof pi.id === "string" ? pi.id : "";
   // What Stripe charged, read exactly (CX-123 rule 24; audit R48): a whole number of cents, never below zero, in a
@@ -710,7 +710,7 @@ async function afterPaid(store: Store, session: string, slot: string, target: Li
   const listed = bundleFromMeta(pi.metadata as Record<string, string> | null, "bundle");
   const items = listed.length ? (await contentsOf(store, listed).catch(() => null))?.items : undefined;
   const metadata = (pi.metadata as Record<string, string> | null) ?? null;
-  const sent = await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata }).catch((error) => {
+  const sent = await confirmOffer(store, { reference, parent: session, product: target, email, amountCents, currency, items, metadata, since }).catch((error) => {
     console.error("sending an offer's confirmation failed", error);
     return "failed" as const;
   });
@@ -840,7 +840,7 @@ async function settleOne(
       await settle("paid", id);
       const target = await readListing(store, record.product);
       const email = typeof pi.receipt_email === "string" ? pi.receipt_email : "";
-      if (target) await afterPaid(store, session, slot, target, pi, email);
+      if (target) await afterPaid(store, session, slot, target, pi, email, Math.floor(record.at / 1000));
       else await creditCharge(store, session, slot, pi);
     } else if (pi.status === "requires_payment_method" || pi.status === "canceled") {
       await settle("failed", id);

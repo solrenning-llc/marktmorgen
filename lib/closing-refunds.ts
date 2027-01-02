@@ -417,7 +417,7 @@ export async function giveBackUnused(
 
     /**
      * One member's unused part given back over every paid charge of an invoice paid in more than one (#4411), in the
-     * order Stripe lists them, each within what its charge can still give back.
+     * order Stripe lists them unless one also paid another invoice (below), each within what its charge can still give.
      *
      * Every charge, its refunds and its disputes are read again before each refund (Codex G on #4428): a refund made
      * elsewhere on any of them between two of ours is taken off what is owed, never added to it on old figures. What
@@ -471,7 +471,7 @@ export async function giveBackUnused(
         // One refund of ours per charge under this invoice, and none on a disputed charge (Stripe refuses it).
         const held = (c: Read) => (c.prior || c.charge.disputed === true ? 0 : (c.charge.amount as number) - c.refunded);
         const partOf = (c: Read) => Math.max(0, Math.min(held(c), (shares.get(c.intent) ?? Infinity) - c.refunded));
-        // Only where the one it falls to would give past its part: another whose part is enough gives it all, or each its own.
+        // Only where the one it falls to holds more than its part: the first whose part is enough gives it all, or each its own.
         const first = charges.find((c) => held(c) > 0);
         const past = first !== undefined && held(first) > partOf(first) && charges.reduce((sum, c) => sum + partOf(c), 0) >= left;
         const gives = past ? partOf : held;

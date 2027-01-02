@@ -1,5 +1,6 @@
 /**
- * A closing refund asks each payment for no more than it paid toward the member's invoice (#4451, Codex X8, money).
+ * A closing refund asks each payment for no more than it paid toward the member's invoice, while those parts can give
+ * all that is owed (#4451, Codex X8, money).
  *
  * A $100 invoice was paid $10 by charge A ($80, which also paid another invoice) and $90 by charge B, and $50 of unused
  * time is owed. A was asked for all $50, so $40 was money of the other invoice. The harness stands in for Stripe; real
@@ -110,6 +111,8 @@ async function main() {
   run = await closing({ charges: PARTS });
   is("each payment is asked for no more than its part of this invoice", posts, [[A, 1000], [B, 4000]]);
   is("the member has the whole $50 back", [run.saved.r, run.saved.back], ["done", 5000]);
+  run = await closing({ charges: [[A, { amount: 8000, share: 0 }], [B, { amount: 9000, share: 3000 }], ["pi_closesharec1", { amount: 9000, share: 3000 }]] });
+  is("of three, one that paid none of it is passed over, and the last gives the rest alone", [posts, run.saved.r, run.saved.back], [[[B, 3000], ["pi_closesharec1", 2000]], "done", 5000]);
   run = await closing({ charges: [[A, { amount: 8000, share: [400, 600] }], PARTS[1]] });
   is("a payment listed twice for this invoice paid the sum of its parts", posts, [[A, 1000], [B, 4000]]);
   run = await closing({ charges: [[A, { amount: 8000, share: "1000" }], SPLIT[1]] });
@@ -128,6 +131,8 @@ async function main() {
   is("and that payment is not asked again", [posts, run.saved.r, run.saved.back], [[[B, 4000]], "done", 5000]);
   run = await closing({ charges: SPLIT, made: [refund(A, 400, INVOICE)] });
   is("nor for what is left of its part: one refund of ours on each", [posts, run.saved.r, run.saved.back], [[[B, 4600]], "done", 5000]);
+  run = await closing({ charges: PARTS, made: [refund(A, 400, INVOICE)] });
+  is("nor where B's part alone is not enough for the rest", [posts, run.saved.r, run.saved.back], [[[B, 4600]], "done", 5000]);
   run = await closing({ charges: SPLIT, made: [refund(A, 5000, INVOICE)] });
   is("one made before this fix, past its part, counts whole", [posts, run.saved.r, run.saved.back], [[], "done", 5000]);
 

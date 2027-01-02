@@ -5,9 +5,9 @@
  * studio's product editor in the browser (#4969, Claude 5 ibqho's H1; tests/product-about-client-bundle.test.ts).
  */
 import { redisPipeline } from "@/lib/redis";
-import { aboutKey } from "@/lib/product-about";
+import { aboutKey, readAbout } from "@/lib/product-about";
 import { ERASING_KEY, STORE_ID_PATTERN, type Store, ensureStoreId, erasingField, storeIdCommand, storeRef } from "@/lib/store";
-import { giveData, needData, noteData } from "@/lib/store-data";
+import { giveData, needData, noteData, noteDataConfirmed } from "@/lib/store-data";
 import { dataBytes } from "@/lib/store-data-rules";
 
 /**
@@ -92,6 +92,27 @@ export async function writeStoreAbout(store: Store, productId: string, text: str
   if (always) await noteData(store, changes);
   else await needData(store, changes);
   await writeWhileStoreLive(store, productId, text, null);
+}
+
+/**
+ * writeStoreAbout only where there is none: one that is there stays, and asks for no room (#6277). Its size is set again,
+ * confirmed or thrown, since a try before this one may have counted the size of `text` and stopped there.
+ */
+export async function writeStoreAboutIfNone(store: Store, productId: string, text: string): Promise<void> {
+  const size = (kept: string) => [{ slot: `ab:${productId}`, bytes: kept ? dataBytes([kept], 1) : 0, set: true }];
+  if (!(await readAbout(store.statsId, productId))) {
+    await needData(store, size(text));
+    if ((await writeWhileStoreLive(store, productId, text, "")) === true) return;
+  }
+  // Counted, and looked at again: one saved between the two is counted in its turn.
+  let kept = await readAbout(store.statsId, productId);
+  for (let round = 0; round < 3; round += 1) {
+    if (!(await noteDataConfirmed(store, size(kept)))) break;
+    const now = await readAbout(store.statsId, productId);
+    if (now === kept) return;
+    kept = now;
+  }
+  throw new Error("the size of a description could not be counted");
 }
 
 /**

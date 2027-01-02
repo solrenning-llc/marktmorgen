@@ -72,6 +72,7 @@ import {
   MAX_SUMMARY_LENGTH,
   MAX_TITLE_LENGTH,
   addDraftProducts,
+  productIdAhead,
   ensureListId,
   ensureStatsId,
   setPastBuyers,
@@ -82,7 +83,7 @@ import { readAllListings, readListings, readTitles } from "@/lib/catalog";
 import { priceInRange, rangeWords, readMoney } from "@/lib/money";
 import { LINK_PROBLEMS, type LinkProblem, readLink } from "@/lib/product-link";
 import { MAX_ABOUT_LENGTH, cleanAbout } from "@/lib/product-about";
-import { writeStoreAbout } from "@/lib/product-about-live";
+import { writeStoreAbout, writeStoreAboutIfNone } from "@/lib/product-about-live";
 import { BATCH_BYTES, BATCH_ROWS } from "@/lib/import-batches";
 import { ContactImportUnknownError, type ContactOutcome, type ImportedContact, MAX_CONTACT_NAME, importContactRows, leftListAmong, previewContactRows, readTags } from "@/lib/contacts";
 import { moveStopLink, remindersStoppedAmong } from "@/lib/checkout-recovery";
@@ -1257,6 +1258,12 @@ async function listingsNamed(store: Store, rows: string[][]): Promise<Awaited<Re
   return inside.length ? [...first, ...(await readListings(store, inside))] : first;
 }
 
+/** What each row's mark says, null for none, read exactly: an unknown answer throws, and nothing is made twice. */
+function markedRows(reply: unknown, rows: number): (string | null)[] {
+  if (!Array.isArray(reply) || reply.length !== rows || !reply.every((mark) => mark === null || (typeof mark === "string" && mark !== ""))) throw new UnknownReplyError("the rows an import worked on");
+  return reply as (string | null)[];
+}
+
 async function productsStep(job: ImportJob, store: Store, rows: string[][]): Promise<void> {
   const { valid: drafts, problems } = classifyProducts(store, rows);
   const skipped: Problem[] = [];
@@ -1266,22 +1273,44 @@ async function productsStep(job: ImportJob, store: Store, rows: string[][]): Pro
     skipped.push({ line: d.line, column: "title", problem: `The same title as row ${seen[i]}`, value: d.draft.title });
     return false;
   });
-  // Rows a run already made a product of, before it stopped short of saving
-  // its place: made once, never twice.
-  const madeBefore = unseen.length
-    ? ((await redisPipeline([["HMGET", seenKey(job.id), ...unseen.map((d) => `m:${d.line}`)]]))[0] as unknown[])
-    : [];
-  const notMade = unseen.filter((_, i) => !(Array.isArray(madeBefore) && madeBefore[i]));
+  // Rows a run already worked on, before it stopped short of saving its place, are made once, never twice (#6277). Each
+  // row's mark names the product chosen for it: "<id>" before it is added, "+<id>" once it is known to be; "1" is done, and its description is not looked for.
+  const marks = unseen.length ? markedRows(repliesFor(await redisPipeline([["HMGET", seenKey(job.id), ...unseen.map((d) => `m:${d.line}`)]]), 1)?.[0], unseen.length) : [];
+  const ids = new Map(unseen.flatMap((d, i) => (marks[i] && marks[i] !== "1" ? [[d.line, marks[i].replace("+", "")] as const] : [])));
+  const landed = new Map((ids.size ? await readListings(store, [...ids.values()]) : []).map((p) => [p.id, p]));
+  const notMade = unseen.filter((d, i) => !marks[i] || (marks[i] === ids.get(d.line) && !landed.has(marks[i])));
+  // Made by this import, in a run that did not save its counts.
+  job.counts.added += unseen.length - notMade.length;
+  // Its description may not have been written then. What the creator wrote since, or took off, stays.
+  const due = unseen.filter((d) => d.about && landed.get(ids.get(d.line) ?? "")?.about);
+  for (const d of due) await writeStoreAboutIfNone(store, ids.get(d.line)!, d.about);
+  // Done once: a run that stops again further on, however many times, does not read and write these again.
+  const whole = unseen.filter((d) => landed.has(ids.get(d.line) ?? ""));
+  if (whole.length) await redisPipeline([["HSET", seenKey(job.id), ...whole.flatMap((d) => [`m:${d.line}`, "1"])]]);
   // A product the store already has, by its title, is already there: importing
   // the same file again, or a second export of the same products, makes no copies.
-  const titles = notMade.length ? await storeTitles(store) : new Set<string>();
+  const has = notMade.length ? await readTitles(store) : new Map<string, string>();
+  const titles = new Set([...has.values()].map(titleKey));
   const fresh = notMade.filter((d) => {
     if (!titles.has(titleKey(d.draft.title))) return true;
     job.counts.already += 1;
     return false;
   });
   if (fresh.length) {
-    let made = await addDraftProducts(storeRef(store), fresh.map((d) => ({ ...d.draft, about: d.about !== "" })));
+    // None that the store has: a mark with another product's id would be read as this row's product, added.
+    const taken = new Set([...has.keys(), ...store.links.map((link) => link.id)]);
+    const chosen = new Map(fresh.map((d) => {
+      let id = productIdAhead();
+      while (taken.has(id)) id = productIdAhead();
+      taken.add(id);
+      return [d.line, id];
+    }));
+    await redisPipeline([
+      ["HSET", seenKey(job.id), ...[...chosen].flatMap(([line, id]) => [`m:${line}`, id])],
+      ["EXPIRE", seenKey(job.id), KEEP_SECONDS],
+    ]);
+    const drafts = (list: typeof fresh) => list.map((d) => ({ ...d.draft, about: d.about !== "", id: chosen.get(d.line) }));
+    let made = await addDraftProducts(storeRef(store), drafts(fresh));
     let taking = fresh;
     if (!made.ok && made.reason === "too_many") {
       // As many as there is room for, and the rest said plainly.
@@ -1289,20 +1318,15 @@ async function productsStep(job: ImportJob, store: Store, rows: string[][]): Pro
       for (const d of fresh.slice(made.room)) {
         problems.push({ line: d.line, column: "title", problem: `Your store is full (${MAX_PRODUCTS.toLocaleString("en-US")} products)`, value: d.draft.title });
       }
-      made = taking.length ? await addDraftProducts(storeRef(store), taking.map((d) => ({ ...d.draft, about: d.about !== "" }))) : { ok: true, store, ids: [] };
+      made = taking.length ? await addDraftProducts(storeRef(store), drafts(taking)) : { ok: true, store, ids: [] };
     }
     if (!made.ok) throw new Error(`adding imported products failed: ${made.reason}`);
-    if (made.ids.length) {
-      await redisPipeline([
-        ["HSET", seenKey(job.id), ...taking.slice(0, made.ids.length).flatMap((d) => [`m:${d.line}`, "1"])],
-        ["EXPIRE", seenKey(job.id), KEEP_SECONDS],
-      ]);
-    }
+    if (made.ids.length) await redisPipeline([["HSET", seenKey(job.id), ...made.ids.flatMap((id, i) => [`m:${taking[i].line}`, `+${id}`])]]);
+    job.counts.added += made.ids.length;
     const statsId = made.store.statsId;
     for (let i = 0; i < made.ids.length; i += 1) {
       if (taking[i].about && statsId) await writeStoreAbout(made.store, made.ids[i], taking[i].about);
     }
-    job.counts.added += made.ids.length;
   }
   await note(job, skipped, "skipped");
   await note(job, problems, "errors");

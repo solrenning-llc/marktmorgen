@@ -5528,7 +5528,12 @@ export type DraftProduct = {
   link: string | null;
   /** Whether a long description is written for it, in its own record, by the caller. */
   about?: boolean;
+  /** The id that the caller chose for it (productIdAhead); another is made when the store has one like it. */
+  id?: string;
 };
+
+/** An id for a product not made yet, for a caller that writes it down first (lib/imports.ts, #6277). */
+export const productIdAhead = (): string => crypto.randomUUID().replace(/-/g, "").slice(0, 10);
 
 export type DraftsResult =
   | { ok: true; store: Store; ids: string[] }
@@ -5549,9 +5554,9 @@ export async function addDraftProducts(email: string, drafts: DraftProduct[]): P
     for (const link of store.links) taken.add(link.id);
     const made: Product[] = [];
     for (const draft of drafts) {
-      let id = "";
+      let id = draft.id ?? "";
       for (let attempt = 0; attempt < 50 && (!id || taken.has(id)); attempt += 1) {
-        id = crypto.randomUUID().replace(/-/g, "").slice(0, 10);
+        id = productIdAhead();
       }
       taken.add(id);
       made.push({

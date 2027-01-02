@@ -16,6 +16,7 @@ import JoinPage from "@/app/[handle]/join/page";
 import { POST as press } from "@/app/api/store/join/confirm/route";
 import { advance, store as redis } from "./redis-stub";
 import { done, is, part } from "./check";
+import { answering } from "./security/next-headers";
 import { claimHandle, ensureListId, ensureStatsId, setJoin, setSubscription, storeForEmail } from "@/lib/store";
 import { leadsKey, parseContact, upsertContact } from "@/lib/contacts";
 import { suppressedKey, suppressionPrint } from "@/lib/suppression";
@@ -300,8 +301,10 @@ async function main(): Promise<void> {
     is(`${code}: three different things said`, new Set([expired.title, error.title, busy.title]).size, 3);
   }
   const shown = async (status: string) => {
+    answering(new Request(`https://marktmorgen.com/@${store.handle}/join?status=${status}`));
     const page = await renderToReadableStream(await JoinPage({ params: Promise.resolve({ handle: `@${store.handle}` }), searchParams: Promise.resolve({ status }) }), { onError: () => {} });
     await page.allReady;
+    answering(null);
     return /<h1[^>]*>([^<]*)<\/h1>/.exec(await new Response(page).text())?.[1].replace(/&#x27;/g, "'");
   };
   is("the page shows each", [await shown("busy"), await shown("expired"), await shown("full")], [givingWords("en").waitNotices.busy.title, joinWords("en").notices.expired.title, joinWords("en").notices.full.title]);

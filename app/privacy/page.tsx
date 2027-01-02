@@ -781,7 +781,8 @@ export default function PrivacyPage() {
           only, under a one-way hash of the address. Not what you bought, when
           or for how much; each store&apos;s list is read from that
           creator&apos;s own payment records when you open it. It is kept for
-          at least three years after your last purchase, and at most 39 months.
+          at least three years after a store last added to it, such as with a
+          purchase, and at most 39 months.
           When you ask for your library,
           we email a link that opens it for 24 hours, only if that address
           bought something, and the page says the same either way. The
@@ -2416,12 +2417,13 @@ export default function PrivacyPage() {
             they run on, gifts and group places,
             pre-orders, packages of calls, your place on a booked group
             call&apos;s guest list until 60 days after it, and when a physical
-            order shipped. Until a deletion finishes, if a part of it could
-            not, we also keep the note of which stores you bought from or signed
-            up with (the store&apos;s id only, under a one-way hash of your
-            address), so that we can email you a new link when you ask again. It
-            runs out by itself, at most 39 months after you last bought or
-            signed up. The links emailed to you before stop working. A few
+            order shipped. If a part of a deletion could not finish, in most
+            cases we also keep the note of which stores know you, such as from a
+            purchase, a sign-up or a gift (the store&apos;s id only, under a
+            one-way hash of your address), so that we can email you a new link
+            when you ask again. It runs out by itself, at most 39 months after a
+            store last added to it, such as with a purchase or a sign-up. If no
+            new link comes, write to support@marktmorgen.com. The links emailed to you before stop working. A few
             records are not kept by your address and run out by themselves: a
             link that opens a page for a day or less; the list of addresses an
             email already going out is sent down, which passes a deleted address

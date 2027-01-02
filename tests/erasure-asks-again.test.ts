@@ -190,11 +190,11 @@ async function main(): Promise<void> {
 
   console.error = quiet;
   part("What is kept until then is said, with its end");
-  const end = `at most ${PERSON_RECORD_MONTHS} months after`;
-  is("to the store's team", keptLines("team").filter((line) => line.what.includes("the note that they bought from your store or joined your list") && line.why.includes(end)).length, 1);
+  const end = `It runs out by itself, at most ${PERSON_RECORD_MONTHS} months after a store last added to it, such as with a purchase or a sign-up. If no new link comes,`;
+  is("to the store's team", keptLines("team").filter((line) => line.what.includes("If a part of a deletion could not finish, in most cases: the note that your store knows them") && line.why.includes(end)).length, 1);
   const page = (path: string) => readFileSync(path, "utf8").replace(/\s+/g, " ");
-  is("to the person, on the page where they delete", page("app/privacy/delete/page.tsx").includes(`It runs out by itself, ${end} you last bought or signed up.`), true);
-  is("and by the privacy policy", page("app/privacy/page.tsx").includes(`It runs out by itself, ${end} you last bought or signed up.`), true);
+  is("to the person, on the page where they delete", page("app/privacy/delete/page.tsx").includes(end), true);
+  is("and by the privacy policy", page("app/privacy/page.tsx").includes(end), true);
 
   done();
 }

@@ -46,6 +46,7 @@ import { communityWords } from "@/lib/buyer-words/community";
 import { isRedisConfigured, redisPipeline } from "@/lib/redis";
 import { countOf, repliesFor, stringList } from "@/lib/redis-reply";
 import type { LanguageCode } from "@/lib/store-language";
+import { setWhileStoreLive } from "@/lib/store-live-cache";
 
 /** How long kept counts are shown before the next visit works them out again; also how long they are kept. */
 export const ABOUT_FRESH_SECONDS = 6 * 60 * 60;
@@ -55,8 +56,8 @@ export const ACTIVITY_DAYS = 30;
 export const ABOUT_POSTS_READ = 20;
 /** The most one post's record may weigh as it is kept (its title, text, poll and picture, escaped as JSON), a review ceiling. */
 export const ABOUT_POST_BYTES = 32_768;
-/** What working the counts out sends: the kept counts read, the members counted, the feed's newest, the posts, the counts kept. */
-export const ABOUT_REFRESH_COMMANDS = 5;
+/** What working the counts out sends: the kept counts read, the members counted, the feed's newest, the posts, and the counts kept while the store is live (one script: its EVAL, HGET, GET and SET). */
+export const ABOUT_REFRESH_COMMANDS = 8;
 /** What it reads, at the most. */
 export const ABOUT_REFRESH_BYTES = ABOUT_POSTS_READ * ABOUT_POST_BYTES + 4_096;
 /** The store's public requests working the counts out takes, before it reads (tests/sk1-community-about.test.ts holds them against its cost). */
@@ -260,7 +261,9 @@ export async function aboutCounts(
   // A full window of hidden posts is kept as read (shown as unknown), so the next visits do not pay to read it again.
   if (joined !== null && read !== null) {
     const value: Kept = { at, joined, posts: read.n, more: read.more };
-    await redisPipeline([["SET", aboutKey(id), JSON.stringify(value), "EX", ABOUT_FRESH_SECONDS]]);
+    // Only while the store is live, in one step with the write: one erased while its posts were read gets nothing of its
+    // community back (#5211). Not kept, or not known to be, the next visit reads again; this one shows what it read.
+    if ((await setWhileStoreLive(store, aboutKey(id), JSON.stringify(value), ABOUT_FRESH_SECONDS)) === "unknown") console.error("the community's counts could not be kept");
   }
   return { joined, posts: read ? shownPosts(read.n, read.more) : null };
 }

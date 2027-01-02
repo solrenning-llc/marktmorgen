@@ -1321,11 +1321,11 @@ export type Sale = {
   title: string;
   /**
    * What it cost, in the currency's smallest unit, exactly as Stripe gave it.
-   * null when Stripe did not give a whole number of at least zero: unknown,
-   * shown as unknown, never as 0 (rule 24).
+   * null when Stripe did not give a whole number of at least zero, or did not
+   * say its money: unknown, shown as unknown, never as 0 (rule 24).
    */
   amount: number | null;
-  /** What it was paid in, as Stripe says. */
+  /** What it was paid in, as Stripe says; "" when it does not read, and then the amount is null. */
   currency: string;
   email: string | null;
   /** Seconds since the epoch, as Stripe counts them. */

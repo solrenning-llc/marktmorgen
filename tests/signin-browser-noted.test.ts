@@ -1,7 +1,6 @@
 /**
- * The browser that a login came from (noteSignIn in lib/auth.ts): told about before it is noted, so that a write whose
- * answer is lost never takes the email away (#6317), and the list's end asked for once more when it is not confirmed
- * (#4228).
+ * The browser that a login came from (noteSignIn in lib/auth.ts): a write whose answer is lost never takes the email
+ * away (#6317), and the write is asked for once more when it is not confirmed with its end (#4228).
  *
  * Synthetic addresses; no email leaves.
  */
@@ -57,30 +56,50 @@ async function main(): Promise<void> {
     ["cut short after the browser, an unknown answer for its end", async (batch) => [...(await send(batch.slice(0, 1))), null], true],
     ["nothing written, no answer", lost, false],
   ];
-  for (const [what, how, isNoted] of answers) {
-    redis.clear();
-    mails.length = 0;
-    await changed(noting, how, () => login(HOME));
-    is(`the first browser, ${what}: no email, and nothing is left without an end`, [mails.length, kept()], [0, isNoted ? [[1, true]] : []]);
-    redis.clear();
-    await login(HOME);
-    // The time the set has left is short, so that only this login can give it its days.
-    redis.run(["EXPIRE", set()[0], 5]);
-    let told = -1;
-    const { hits } = await changed(noting, (batch) => { told = mails.length; return how(batch); }, () => login(WORK));
-    is(`a new one beside it, ${what}: told about once, before it is noted`, [hits, told, mails.map((mail) => mail.to), kept()], [1, 1, [LIA], [[isNoted ? 2 : 1, true]]]);
-    await login(WORK);
-    is(`its next login, ${what}: ${isNoted ? "known" : "told about again"}`, [mails.length, kept()], [isNoted ? 1 : 2, [[2, true]]]);
+  /** Only the first write is answered by `how`, or every one. */
+  const once = (how: (batch: Batch) => Promise<unknown[]>, all: boolean) => { let n = 0; return (batch: Batch) => ((n += 1) === 1 || all ? how(batch) : send(batch)); };
+  for (const all of [false, true]) {
+    for (const [what, how, isNoted] of answers) {
+      const when = `${what}, ${all ? "twice" : "once"}`;
+      const ended = !all || what.startsWith("both");
+      redis.clear();
+      mails.length = 0;
+      await changed(noting, once(how, all), () => login(HOME));
+      is(`the first browser, ${when}: no email`, [mails.length, kept()], [0, !all || isNoted ? [[1, ended]] : []]);
+      redis.clear();
+      await login(HOME);
+      // The time the set has left is short, so that only this login can give it its days.
+      redis.run(["EXPIRE", set()[0], 5]);
+      const { hits } = await changed(noting, once(how, all), () => login(WORK));
+      is(`a new one beside it, ${when}: told about once`, [hits, mails.map((mail) => mail.to), kept()], [2, [LIA], [[!all || isNoted ? 2 : 1, ended]]]);
+      await login(WORK);
+      is(`its next login, ${when}: ${!all || isNoted ? "known" : "told about again"}`, [mails.length, kept()], [!all || isNoted ? 1 : 2, [[2, true]]]);
+    }
   }
 
+  part("A list that takes no more, its end confirmed each time");
+  redis.clear();
+  mails.length = 0;
+  await login(HOME);
+  const refused: string[] = [];
+  const loud = console.error;
+  for (const _ of [1, 2]) {
+    await changed(noting, async (batch) => [null, (await send(batch.slice(1)))[0]], async () => {
+      console.error = (line: unknown) => void refused.push(String(line));
+      await login(WORK);
+    });
+  }
+  console.error = loud;
+  is("each login is told about, and the log says each time that it was not noted", [mails.length, refused], [2, ["noting a sign-in failed", "noting a sign-in failed"]]);
+
   part("Its end is not confirmed the second time either");
-  for (const [what, reply] of [["no answer", lost], ["an unknown answer", async () => [null]]] as [string, () => Promise<unknown[]>][]) {
+  for (const [what, reply] of [["no answer", lost], ["an unknown answer", async () => [1, null]]] as [string, () => Promise<unknown[]>][]) {
     redis.clear();
     mails.length = 0;
     const said: string[] = [];
     const quiet = console.error;
     console.error = (line: unknown) => void said.push(String(line));
-    redis.pipeline = (async (batch: Batch) => (noting(batch) ? answers[1][1](batch) : batch[0][0] === "EXPIRE" ? reply() : send(batch))) as typeof redis.pipeline;
+    redis.pipeline = (async (batch: Batch) => (noting(batch) ? (await send(batch.slice(0, 1)), reply()) : send(batch))) as typeof redis.pipeline;
     const cookie = await login(HOME);
     redis.pipeline = send as typeof redis.pipeline;
     console.error = quiet;
@@ -93,7 +112,7 @@ async function main(): Promise<void> {
   redis.clear();
   mails.length = 0;
   await login(HOME);
-  await changed(noting, async (batch) => { redis.run(["DEL", String(batch[0][1])]); return answers[1][1](batch); }, () => login(WORK));
+  await changed(noting, once(async (batch) => { redis.run(["DEL", String(batch[0][1])]); return answers[1][1](batch); }, false), () => login(WORK));
   is("the new list has an end", [mails.length, kept()], [1, [[1, true]]]);
 
   part("Two logins at once, and a full list");

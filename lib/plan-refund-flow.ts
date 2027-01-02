@@ -15,9 +15,9 @@
  *      renewal can be charged while the refund is made;
  *   3. the refund, once (lib/plan-refund-write.ts);
  *   4. made: the subscription is ended now (DELETE, no proration, no final
- *      invoice), its open invoices voided and its drafts deleted (Stripe
- *      "stops automatic collection" of them on a cancel but they could still
- *      be paid by hand), the store written down as having no plan (which
+ *      invoice), its unpaid invoices voided and its drafts told never to
+ *      advance (Stripe "stops automatic collection" on a cancel but an
+ *      unpaid one could still be paid by hand), the store written down as having no plan (which
  *      starts the closing rules of lib/plan-closing-rules.ts), a break taken
  *      back and the add-on set to stop at the end of its paid month as its
  *      policy says (lib/assistant-billing.ts); then the note is removed;
@@ -45,6 +45,7 @@
  */
 import { BillingError, PLAN_REFUND_STOP_MARK, PLAN_STOP_LOCK_SECONDS, PLAN_STOP_LOCK_WAIT_MS, isBillingConfigured, onPlatform, planStopLockKey } from "@/lib/billing";
 import { holdLock, withLock } from "@/lib/redis-lock";
+import { PAYABLE_STATUSES, voidPlanInvoice } from "@/lib/plan-invoice-void";
 import { LOCK_SECONDS, type PlanRefundMade, refundPlanPayment } from "@/lib/plan-refund-write";
 import { dropPause } from "@/lib/plan-pause";
 import { syncAssistant } from "@/lib/assistant-billing";
@@ -421,19 +422,26 @@ export async function endPlanNow(store: Store, id: string): Promise<PlanEnding |
     }
     if (!sub || sub.id !== id || !ENDED.includes(String(sub.status))) sub = await subscriptionOf(id);
     if (!sub || !ENDED.includes(String(sub.status))) return null;
-    for (const status of ["open", "draft"] as const) {
-      const listed = await onPlatform("GET", `/invoices?${new URLSearchParams({ subscription: id, status, limit: "10" })}`, undefined, { version: AT });
+    for (const status of PAYABLE_STATUSES) {
+      const listed = await onPlatform("GET", `/invoices?${new URLSearchParams({ subscription: id, status, limit: "100" })}`, undefined, { version: AT });
       // An unnamed or differently named reply cannot prove that no invoice remains payable.
       if (ownValue(listed, "object") !== "list") return null;
       // Read exactly (rule 24): a page that is not a list, a row with no id of its own or of another status than the one
       // asked for proves nothing about what is still payable, so the plan is not taken as ended (null; the daily job
       // tries again). readStripePage throws on a page that does not read, caught below as null too.
-      const page = readStripePage(listed, (row) => row.status === status, OBJECT_ID);
+      const page = readStripePage(listed, (row) => row.status === status && Number.isSafeInteger(row.amount_paid) && (row.amount_paid as number) >= 0, OBJECT_ID);
       if (page.hasMore || page.unreadable > 0) return null;
       for (const invoice of page.rows) {
         const invoiceId = invoice.id as string;
-        if (status === "open") await onPlatform("POST", `/invoices/${encodeURIComponent(invoiceId)}/void`, new URLSearchParams(), { version: AT, idempotencyKey: `plan-refund-void:${invoiceId}` });
-        else await onPlatform("DELETE", `/invoices/${encodeURIComponent(invoiceId)}`, undefined, { version: AT });
+        // Paid in part: Stripe voids no invoice with money on it, today or on any later run, so asking would keep the
+        // plan from ever being written as ended. The subscription is ended, and nothing collects the rest by itself.
+        // The amount the creator was shown and agreed to is the one given back; this money is not part of it.
+        if ((invoice.amount_paid as number) > 0) {
+          console.error(`plan-refund: invoice ${invoiceId} of the ended plan ${id} was paid in part and cannot be voided; what was paid on it is not given back here`);
+          continue;
+        }
+        // Done only once Stripe confirms that very invoice (#4689): any other answer leaves the plan for the daily job.
+        if (!(await voidPlanInvoice({ id: invoiceId, auto_advance: invoice.auto_advance }, status, "plan-refund-void", AT))) return null;
       }
     }
     // Only the subscription this store still names: a plan started since is not this one's to end.

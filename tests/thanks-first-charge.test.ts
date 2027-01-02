@@ -31,7 +31,7 @@ async function main(): Promise<void> {
   const product = (await readListing((await storeForEmail(OWNER))!, made.product.id))!;
   const now = Math.floor(Date.now() / 1000);
 
-  /** Which of the four prices the page names, for an order with this metadata. */
+  /** The dollar amounts that the page names, each once, for an order with this metadata. */
   const named = async (metadata: Record<string, string>, more: object, subscription: unknown = "sub_kilnmember01"): Promise<string[]> => {
     answerOrder({
       state: "paid", product, option: null, file: null, link: null, amount: 0, email: "buyer@example.com", secondsLeft: 86_400, call: null,
@@ -46,7 +46,7 @@ async function main(): Promise<void> {
     const html = (await new Response(stream).text()).replaceAll("<!-- -->", "");
     if (!html.includes("Supper Club")) throw new Error("the page was not drawn");
     const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
-    return ["$200", "$220", "$20", "$25"].filter((price) => new RegExp(`\\${price}(?![0-9])`).test(main));
+    return [...new Set(main.match(/-?\$-?[0-9][0-9,.]*[0-9]|-?\$-?[0-9]|\$?NaN/g) ?? [])];
   };
 
   part("A free trial");
@@ -54,6 +54,7 @@ async function main(): Promise<void> {
   is("paid yearly: the $200 of its checkout", await named({ trial_days: "7", every: "year", first_cents: "20000" }, trial), ["$200"]);
   is("paid monthly: the $20 of its checkout", await named({ trial_days: "7", first_cents: "2000" }, trial), ["$20"]);
   is("an order that keeps no figure names none", await named({ trial_days: "7", every: "year" }, trial), []);
+  for (const kept of ["0", "-2000", "2000.5", "", "2e3", 2000]) is(`nor one that keeps ${JSON.stringify(kept)}`, await named({ trial_days: "7", first_cents: kept as string }, trial), []);
 
   part("The subscription sent with the order");
   const monthly = { interval: "month", interval_count: 1 };

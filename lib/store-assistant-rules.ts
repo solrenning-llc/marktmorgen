@@ -1550,12 +1550,38 @@ export type AddOnMonth = {
   disputeReserveCents: number;
   refundReserveCents: number;
   aiCents: number;
+  /** The yeses to a checkout reminder (ASSIST_REMIND_YES). */
+  remindCents: number;
   /** Absolute reviewed taxes are reserved before the positive net cent. Unknown is null. */
   allowedCents: number | null;
   totalCents: number;
   roomCents: number | null;
   review: CustomerWorstCase;
 };
+
+/**
+ * A yes to a checkout reminder (lib/assistant-reminder.ts keepAssistReminder; #4381), which is written whether its email
+ * is ever sent or not: the store may switch the reminders off before it is due. At most `aDay` are taken in each of the
+ * 32 day windows that touch a month, each at the commands of a kept one, those inside its script among them, and 4 KiB for
+ * its keys, its script and the sentence. Then the job (sendAssistReminders) passes each one: it looks for what is due,
+ * takes it from the line, finds its store, whose record it reads at its longest, reads the yes and its checkout at Stripe
+ * and, when it could not go on, puts it back: lib/reminder-retry.ts REMINDER_RETRIES times after the first, and as many
+ * passes again once its checkout was found still open. In each it takes its public requests, and for a plan with a paid
+ * contract the store's window is first confirmed there (lib/contract-resource-window.ts): one script, `windowCommands` and
+ * `windowBytes` at the most. What a pass reads for a checkout found closed (its products, their
+ * stock, the marks) is not here: it is in the public requests that the pass takes first
+ * (ASSIST_REMIND_REQUEST_UNITS). tests/assistant-reminder-erasure-race.test.ts counts the commands and bytes of a
+ * yes, the passes and the commands of each, and holds the window's two to its script and its own limit.
+ */
+export const ASSIST_REMIND_YES = { aDay: 50, windowsAMonth: 32, commands: 10, bytes: 4_096, passes: 8, passCommands: 10, passBytes: STORE_RECORD_BYTES + 4_096, windowCommands: 25, windowBytes: 12_288 } as const;
+/** What a month of those yeses costs at the most, in cents rounded up. */
+export function assistRemindYesCents(): number {
+  const { aDay, windowsAMonth, commands, bytes, passes, passCommands, passBytes, windowCommands, windowBytes } = ASSIST_REMIND_YES;
+  const million = BigInt(1_000_000), yeses = BigInt(aDay * windowsAMonth);
+  const spent = yeses * BigInt(commands + passes * (passCommands + windowCommands)) * BigInt(UPSTASH_MICRO_USD_PER_MILLION_COMMANDS);
+  const moved = yeses * BigInt(bytes + passes * (passBytes + windowBytes)) * BigInt(UPSTASH_MICRO_USD_PER_GB_TRANSFER);
+  return Number(ceilDiv(ceilDiv(spent, million) + ceilDiv(moved, BigInt(1_000) * million), BigInt(10_000)));
+}
 
 /** One month of the add-on, every message used at its worst, every fee and reserve counted, in whole cents rounded up. */
 export function assistantMonthWorst(messages = ASSISTANT_MESSAGES_MONTHLY, input: CustomerTaxInput | null = null, now = new Date()): AddOnMonth {
@@ -1564,10 +1590,11 @@ export function assistantMonthWorst(messages = ASSISTANT_MESSAGES_MONTHLY, input
   // never substitutes for annual BRL books and actual incoming exchanges.
   const received = receivingOf(ASSISTANT_PRICE_CENTS, MOST_CORRECT_READING, true);
   const { revenueCents, chargedCents, feeCents, remittanceCents, disputeReserveCents, refundReserveCents } = received;
+  const remindCents = assistRemindYesCents();
   const ai = ceilDiv(BigInt(messages) * BigInt(assistantMessageWorstMicroUsd()), BigInt(10_000));
-  if (ai > BigInt(Number.MAX_SAFE_INTEGER - received.totalCents)) throw new RangeError("Assistant cost exceeds exact cents");
+  if (ai > BigInt(Number.MAX_SAFE_INTEGER - received.totalCents - remindCents)) throw new RangeError("Assistant cost exceeds exact cents");
   const aiCents = Number(ai);
-  const totalCents = received.totalCents + aiCents;
+  const totalCents = received.totalCents + aiCents + remindCents;
   const pretax = revenueCents - totalCents;
   // One detached pair serves the date check, tax calculator and assessor.
   // Mutable/proxy input cannot change the fiscal period between those checks.
@@ -1593,7 +1620,7 @@ export function assistantMonthWorst(messages = ASSISTANT_MESSAGES_MONTHLY, input
     refundableRevenueCents: 0,
     taxesCeilingCents,
     costCeilings: {
-      infrastructure: 0,
+      infrastructure: remindCents,
       storageDeliveryVideo: 0,
       email: 0,
       ai: aiCents,
@@ -1611,7 +1638,7 @@ export function assistantMonthWorst(messages = ASSISTANT_MESSAGES_MONTHLY, input
     taxReview: captured?.taxReview ?? null,
     taxContext: captured?.taxContext ?? null,
   };
-  return { revenueCents, chargedCents, feeCents, remittanceCents, disputeReserveCents, refundReserveCents, aiCents, allowedCents, totalCents, roomCents, review };
+  return { revenueCents, chargedCents, feeCents, remittanceCents, disputeReserveCents, refundReserveCents, aiCents, remindCents, allowedCents, totalCents, roomCents, review };
 }
 
 /** Whether the add-on alone keeps the owner's floor, with its room to spare: what the release gate and the tests read. */

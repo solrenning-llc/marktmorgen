@@ -124,7 +124,7 @@ export function floorPriceCents(usageCents: number, room = 0): number {
 /** The Store assistant add-on, every reply of its month used at its worst. */
 export function assistantUnit(onSale: boolean): Unit {
   const month = assistantMonthWorst();
-  return { id: "store-assistant", name: `Store assistant add-on ($${ASSISTANT_PRICE_CENTS / 100}/mo, ${ASSISTANT_MESSAGES_MONTHLY} replies)`, priceCents: ASSISTANT_PRICE_CENTS, usageCents: month.aiCents, coreUsageCents: month.aiCents, ownTransaction: true, onSale };
+  return { id: "store-assistant", name: `Store assistant add-on ($${ASSISTANT_PRICE_CENTS / 100}/mo, ${ASSISTANT_MESSAGES_MONTHLY} replies)`, priceCents: ASSISTANT_PRICE_CENTS, usageCents: month.aiCents + month.remindCents, coreUsageCents: month.aiCents + month.remindCents, ownTransaction: true, onSale };
 }
 
 /** AI captions at their dearest per charge: the service's ten cents a minute a language, and a dime more for the spoken language counted apart. */

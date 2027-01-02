@@ -45,13 +45,13 @@
  * from the same pool at the same worst cost as a chat message
  * (ASSISTANT_POOL) before the model is asked, settled at what it billed,
  * given back when nothing was billed; its request is inside a chat reply's
- * caps (withinReminderReply), so the add-on's month is unchanged. The email
+ * caps (withinReminderReply), so the pool's month is unchanged. The email
  * is one of the store's own emails (store-email, lib/email.ts), checked for
  * room before the model is asked and taken before it is sent; the reads and
  * Stripe calls around it are ASSIST_REMIND_REQUEST_UNITS of the store's
  * public requests.
  */
-import { ASSISTANT_OUTPUT_TOKENS, ASSISTANT_PRODUCTS, DEAL_WORDS, MAX_ASSISTANT_REPLY, heldToFacts, writesAFigure } from "@/lib/store-assistant-rules";
+import { ASSIST_REMIND_YES, ASSISTANT_OUTPUT_TOKENS, ASSISTANT_PRODUCTS, DEAL_WORDS, MAX_ASSISTANT_REPLY, heldToFacts, writesAFigure } from "@/lib/store-assistant-rules";
 import { MAX_CART } from "@/lib/cart-rules";
 
 /** What the creator sets in the studio: whether the box is offered at checkout. Off until they switch it on. */
@@ -76,7 +76,7 @@ export const ASSIST_REMIND_STALE_SECONDS = 6 * 60 * 60;
  */
 export const ASSIST_REMIND_KEEP_SECONDS = 3 * 86_400;
 /** Consents one store takes in a day. Each is at most one email, from the store's own figure. */
-export const ASSIST_REMINDERS_PER_STORE_DAY = 50;
+export const ASSIST_REMINDERS_PER_STORE_DAY = ASSIST_REMIND_YES.aDay;
 /** The longest answer the model may write: one line. */
 export const ASSIST_REMIND_OUTPUT_TOKENS = 80;
 /** The longest line that is sent. */

@@ -1088,6 +1088,24 @@ export class MemoryRedis {
           this.run(["PERSIST", index]);
           return 1;
         }
+        // lib/assistant-reminder.ts KEEP_YES: a buyer's yes, only while their note names its checkout and no print stands.
+        if (key.startsWith("-- marktmorgen:assist-reminder-keep:v1\n") && args[0] === "4" && args.length === 11) {
+          const [, yes, who, prints, queue, value, seconds, print, session, due, entry] = args;
+          const call = (command: string[]) => {
+            this.scriptCalls += 1;
+            return this.run(command);
+          };
+          if (call(["HEXISTS", prints, print]) === 1) {
+            call(["DEL", yes]);
+            call(["SREM", who, session]);
+            return 0;
+          }
+          if (call(["SISMEMBER", who, session]) === 0) return 0;
+          call(["SET", yes, value, "EX", seconds]);
+          call(["EXPIRE", who, seconds]);
+          call(["ZADD", queue, due, entry]);
+          return 1;
+        }
         // lib/outreach.ts PITCH_IF_READ: a pitch written only over the exact record read.
         if (key.startsWith("-- marktmorgen:outreach-pitch-if-read:v1\n") && args[0] === "1" && args.length === 5) {
           const [, pitches, id, before, after] = args;

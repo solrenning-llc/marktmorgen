@@ -146,7 +146,7 @@ async function main(): Promise<void> {
   const month = assistantMonthWorst();
   const taxInput=assistantTaxFixture(),reviewed=assistantMonthWorst(700,taxInput,ASSISTANT_TAX_TEST_NOW);
   is("unknown tax evidence does not fabricate tax, room or an approval", [month.review.taxesCeilingCents,month.allowedCents,month.roomCents,assistantMeetsFloor()], [null,null,null,false]);
-  is("the add-on's non-tax month and rights stay unchanged", month.totalCents, receivingOf(ASSISTANT_PRICE_CENTS).totalCents + Math.ceil((ASSISTANT_MESSAGES_MONTHLY * assistantMessageWorstMicroUsd()) / 10_000));
+  is("the add-on's non-tax month and rights stay unchanged", month.totalCents, receivingOf(ASSISTANT_PRICE_CENTS).totalCents + Math.ceil((ASSISTANT_MESSAGES_MONTHLY * assistantMessageWorstMicroUsd()) / 10_000) + month.remindCents);
   is("a synthetic complete review exercises the unchanged room without opening sales", [assistantMeetsFloor(700,taxInput,ASSISTANT_TAX_TEST_NOW),reviewed.roomCents!==null&&reviewed.roomCents>=ADD_ON_ROOM_CENTS,ASSISTANT_ON_SALE], [true,true,false]);
 
   part("Off until switched on, paid for and with a postal address");

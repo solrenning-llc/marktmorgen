@@ -42,7 +42,6 @@ export const NO_MENU: Readonly<Record<string, string>> = {
 /** How many places the bar at the bottom of a phone holds before "More": the first four, the ones used most. */
 export const BAR_PLACES = 4;
 
-/** The link of one place, as the menu draws it. */
 export type MenuLink = Pick<MenuPlace, "id" | "label" | "icon"> & { href: string };
 
 /** The places this person may open, in the menu's order; `href` is the address of a studio screen on this store. */

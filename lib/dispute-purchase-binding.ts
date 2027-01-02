@@ -12,6 +12,17 @@ function id(value: unknown, prefix: string): string | null {
   const raw = typeof value === "string" ? value : row(value)?.id;
   return typeof raw === "string" && new RegExp("^" + prefix + "_[A-Za-z0-9]{1,128}$").test(raw) ? raw : null;
 }
+/**
+ * A dispute's id as Stripe gives it: du_ in the API reference (docs.stripe.com/api/disputes/object), dp_ in Stripe's own
+ * recorded dispute (stripe/openapi, openapi/fixtures3.json), both read 27 December 2026 (#6097).
+ */
+export const DISPUTE_ID = /^d[pu]_[A-Za-z0-9]{1,200}$/;
+/** A checkout's id as Stripe gives it, cs_live_ or cs_test_ and its own letters (#4713), as the store's other readers take it. */
+export const DISPUTED_CHECKOUT = /^cs_(?:test|live)_[A-Za-z0-9]{10,200}$/;
+/** A product's id as the store makes it (freshId, lib/store.ts: ten letters and digits), in the form the store's other readers take. */
+export const DISPUTED_PRODUCT = /^[a-z0-9]{6,40}$/;
+/** A charge's id is ch_ for a card and py_ for some other ways to pay; the object is a charge in both (as lib/closing-refunds.ts). */
+const CHARGE = "(?:ch|py)";
 function integer(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -21,8 +32,8 @@ export type StripePurchaseBinding = {
   checkoutCreatedAt: number; chargeCreatedAt: number; amount: number; disputedAmount: number; currency: string;
 };
 /**
- * This initial adapter supports fully captured Checkout payments with an expanded charge.
- * Missing/mismatched records, subscription invoices and other payment rails return
+ * This initial adapter supports fully captured Checkout payments with an expanded charge, whichever way to pay made it.
+ * Missing/mismatched records, subscription invoices and payments with no charge return
  * null; callers must show unavailable evidence rather than guess a relationship.
  */
 export function bindStripeDisputePurchase(input: {
@@ -35,18 +46,18 @@ export function bindStripeDisputePurchase(input: {
   const session = row(input.session);
   if (!dispute || !session || !id(input.account, "acct") ||
       dispute.object !== "dispute" || session.object !== "checkout.session" ||
-      !id(dispute.id, "du") || !id(session.id, "cs") ||
+      typeof dispute.id !== "string" || !DISPUTE_ID.test(dispute.id) || typeof session.id !== "string" || !DISPUTED_CHECKOUT.test(session.id) ||
       session.mode !== "payment" || session.status !== "complete" || session.payment_status !== "paid") return null;
   const metadata = row(session.metadata);
   if (!metadata || typeof metadata.store !== "string" || !input.saleHandles.has(metadata.store) ||
-      typeof metadata.product !== "string" || !/^[a-f0-9]{32}$/.test(metadata.product)) return null;
+      typeof metadata.product !== "string" || !DISPUTED_PRODUCT.test(metadata.product)) return null;
   const intent = row(session.payment_intent);
   const charge = row(intent?.latest_charge);
   const paymentIntent = id(intent, "pi");
-  const chargeId = id(charge, "ch");
+  const chargeId = id(charge, CHARGE);
   if (!intent || !charge || intent.object !== "payment_intent" || charge.object !== "charge" ||
       !paymentIntent || !chargeId || intent.status !== "succeeded" || charge.paid !== true || charge.captured !== true ||
-      id(dispute.charge, "ch") !== chargeId ||
+      id(dispute.charge, CHARGE) !== chargeId ||
       id(dispute.payment_intent, "pi") !== paymentIntent ||
       id(charge.payment_intent, "pi") !== paymentIntent) return null;
   if (!integer(session.amount_total) || !integer(charge.amount) || !integer(charge.amount_captured) || !integer(dispute.amount) ||

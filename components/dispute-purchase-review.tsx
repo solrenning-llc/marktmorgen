@@ -91,8 +91,8 @@ export function DisputePurchaseReviewPanel({ connected }: { connected: boolean }
       <fieldset disabled={loading || !connected || !sid} className="space-y-4">
         <legend className="sr-only">Find one disputed purchase</legend>
         <div><label htmlFor="dispute-reference" className="block font-semibold">Stripe dispute reference</label>
-          <input id="dispute-reference" name="dispute" required pattern="du_[A-Za-z0-9]{1,128}" maxLength={132} autoComplete="off" spellCheck={false} placeholder="du_…" className="field mt-2 w-full" aria-describedby="dispute-reference-hint" />
-          <p id="dispute-reference-hint" className="mt-2 text-sm text-ink-soft">Copy the reference beginning with du_ from this store&apos;s Stripe account.</p>
+          <input id="dispute-reference" name="dispute" required pattern="d[pu]_[A-Za-z0-9]{1,200}" maxLength={203} autoComplete="off" spellCheck={false} placeholder="du_…" className="field mt-2 w-full" aria-describedby="dispute-reference-hint" />
+          <p id="dispute-reference-hint" className="mt-2 text-sm text-ink-soft">Copy the reference beginning with du_ or dp_ from this store&apos;s Stripe account.</p>
         </div>
         <button type="submit" className="btn btn-primary min-h-11 inline-flex items-center justify-center">{loading ? "Reviewing purchase…" : "Review purchase record"}</button>
       </fieldset>
@@ -131,7 +131,7 @@ export function DisputePurchaseReviewPanel({ connected }: { connected: boolean }
           <p className="text-sm text-ink-soft">The source expiry was read without extending it. These records are not kept by this page.</p>
         </> : <p className="text-sm text-ink-soft">{result.preorder?.status === "missing" ? "No retained pre-order row was found for this checkout. This does not mean no purchase or access grant occurred." : "The retained pre-order record could not be checked. An unavailable record does not mean there was no purchase or access grant."}</p>}
       </section>
-      <p className="notice">Historical terms, refund-policy acceptance, original emails, downloads, attendance and buyer messages have not been loaded. No evidence has been submitted.</p>
+      <p className="notice">Historical terms, refund-policy acceptance, original emails, downloads, attendance and buyer messages have not been loaded. This page does not submit evidence.</p>
     </div> : null}
   </div>;
 }

@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bindStripeDisputePurchase } from "@/lib/dispute-purchase-binding";
+import { readFileSync } from "node:fs";
+import { DISPUTE_ID, bindStripeDisputePurchase } from "@/lib/dispute-purchase-binding";
+import { addProduct, claimHandle } from "@/lib/store";
 function fixture() {
   const charge = { object: "charge", id: "ch_fixture", paid: true, captured: true, created: 200, payment_intent: "pi_fixture", amount: 1000, amount_captured: 1000, currency: "usd" };
   const session = {
-    object: "checkout.session", id: "cs_fixture", mode: "payment", status: "complete", payment_status: "paid",
-    metadata: { store: "old-handle", product: "a".repeat(32), title: "Original synthetic title" },
+    object: "checkout.session", id: "cs_test_fixture0001", mode: "payment", status: "complete", payment_status: "paid",
+    metadata: { store: "old-handle", product: "0a1b2c3d4e", title: "Original synthetic title" },
     payment_intent: { object: "payment_intent", status: "succeeded", id: "pi_fixture", latest_charge: charge },
     customer_details: { email: "buyer@example.test" }, amount_total: 1000, currency: "usd", created: 100,
   };
@@ -19,11 +21,42 @@ test("binds partial dispute to original account, payment, buyer and recorded tit
   assert.equal(bound.amount, 1000);
   assert.equal(bound.buyerEmail, "buyer@example.test");
   assert.equal(bound.title, "Original synthetic title");
-  assert.equal(bound.purchase, "cs_fixture");
+  assert.equal(bound.purchase, "cs_test_fixture0001");
   assert.equal(bound.checkoutCreatedAt, 100);
   assert.equal(bound.chargeCreatedAt, 200);
   assert.equal("paidAt" in bound, false);
   assert.equal("submitted" in bound, false);
+});
+test("a dispute's id is taken in both forms Stripe gives, and in no other", () => {
+  for (const [id, bound] of [["du_fixture", true], ["dp_fixture", true], ["idp_fixture", false], ["dx_fixture", false], ["dp_", false]] as const) {
+    const input = fixture();
+    input.dispute.id = id;
+    assert.equal(bindStripeDisputePurchase(input)?.dispute ?? null, bound ? id : null, id);
+  }
+});
+test("a payment that is not by card, whose charge is py_, is bound under the same conditions", () => {
+  const other = () => {
+    const input = fixture();
+    input.session.payment_intent.latest_charge.id = "py_fixture";
+    input.dispute.charge = "py_fixture";
+    return input;
+  };
+  const bound = bindStripeDisputePurchase(other());
+  assert.equal(bound?.charge, "py_fixture");
+  assert.equal(bound?.purchase, "cs_test_fixture0001");
+  assert.equal(bound?.disputedAmount, 500);
+  // The charge's own evidence is asked for as for a card's, and both records must name the same charge.
+  for (const patch of [{ id: "ch_fixture" }, { id: "pyr_fixture" }, { object: "payment" }, { paid: false }, { captured: false }, { amount_captured: undefined }, { amount_captured: 800 }, { payment_intent: "pi_other" }, { currency: "eur" }]) {
+    const input = other();
+    Object.assign(input.session.payment_intent.latest_charge, patch);
+    assert.equal(bindStripeDisputePurchase(input), null, JSON.stringify(patch));
+  }
+  for (const id of ["pyr_fixture", "re_fixture", "xpy_fixture"]) {
+    const input = other();
+    input.session.payment_intent.latest_charge.id = id;
+    input.dispute.charge = id;
+    assert.equal(bindStripeDisputePurchase(input), null, id);
+  }
 });
 test("renames work only through server-resolved sale handles", () => {
   const input = fixture();
@@ -79,4 +112,36 @@ test("authorization without capture or a succeeded intent is not settled purchas
   const incomplete = fixture();
   incomplete.session.payment_intent.status = "requires_capture";
   assert.equal(bindStripeDisputePurchase(incomplete), null);
+});
+test("a checkout's id as Stripe gives it, live or test, is bound; anything else is not (#4713)", () => {
+  for (const id of ["cs_live_a1SyntheticCheckout01", "cs_test_a1SyntheticCheckout01"]) {
+    const input = fixture();
+    input.session.id = id;
+    assert.equal(bindStripeDisputePurchase(input)?.purchase, id);
+  }
+  for (const id of ["cs_fixture", "xcs_live_a1SyntheticCheckout01", "cs_live_", "cs_live_short", "cs_other_a1SyntheticCheckout01", "cs_live_a1Synthetic_Checkout01", "cs_live_a1SyntheticCheckout01\n", "pi_a1SyntheticCheckout01", "", null, 7, ["cs_live_a1SyntheticCheckout01"], { id: "cs_live_a1SyntheticCheckout01" }]) {
+    const input = fixture();
+    (input.session as { id: unknown }).id = id;
+    assert.equal(bindStripeDisputePurchase(input), null, String(id));
+  }
+  const listed = fixture();
+  assert.equal(bindStripeDisputePurchase({ ...listed, dispute: { ...listed.dispute, id: [listed.dispute.id] } }), null, "a dispute's id in a list");
+});
+test("the product of a sale is taken by the id the store really gives, and by no other form", async () => {
+  await claimHandle("owner@example.test", "bindshop", "Bind Shop", "");
+  const made = await addProduct("owner@example.test", "Guide", "", "19", null);
+  assert.ok(made.ok);
+  for (const [product, bound] of [[made.product.id, true], ["short", false], ["0A1B2C3D4E", false], ["0a1b2c3d4e:x", false], ["0a1b2c3d4e\n", false], ["a".repeat(41), false]] as const) {
+    const input = fixture();
+    input.session.metadata.product = product;
+    assert.equal(bindStripeDisputePurchase(input)?.product ?? null, bound ? product : null, product);
+  }
+});
+test("the longest dispute id is taken, and the form takes what the server takes", () => {
+  const id = "dp_" + "x".repeat(200);
+  const input = fixture();
+  input.dispute.id = id;
+  assert.equal(bindStripeDisputePurchase(input)?.dispute, id);
+  const form = readFileSync("components/dispute-purchase-review.tsx", "utf8");
+  assert.ok(form.includes(`pattern="${DISPUTE_ID.source.slice(1, -1)}" maxLength={${id.length}}`));
 });

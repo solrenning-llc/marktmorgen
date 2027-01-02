@@ -62,6 +62,14 @@ async function main(): Promise<void> {
   is("this one is given", await give("cal@example.com", guide), [200, "given"]);
   is("and asked again, it is there already", await give("cal@example.com", guide), [200, "already"]);
 
+  part("Whether this product's access is there gives no answer");
+  damage("fay@example.com", workbook);
+  const answers = redis.pipeline.bind(redis);
+  redis.pipeline = (async (commands: (string | number)[][]) => (commands[0]?.[0] === "HEXISTS" && commands[0][1] === importedKey(store.statsId!, "fay@example.com") ? [] : answers(commands))) as typeof redis.pipeline;
+  is("the request fails", await give("fay@example.com", guide), [503, "unavailable"]);
+  redis.pipeline = answers;
+  is("asked again: given", await give("fay@example.com", guide), [200, "given"]);
+
   part("Everything reads");
   is("given, then already", [await give("dee@example.com", guide), await give("dee@example.com", guide)], [[200, "given"], [200, "already"]]);
 

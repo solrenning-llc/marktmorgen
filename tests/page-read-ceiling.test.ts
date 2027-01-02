@@ -413,10 +413,9 @@ async function main(): Promise<void> {
     const turned = readToken(statsId, PRODUCT, Date.now(), nonce(true));
     const turnedWindow = allowanceWindow(store)!;
     const depthBefore = (await readDepth(statsId, PRODUCT)).visitors;
-    const from = Date.now();
     await sale(turned, "blok0005", 30);
     is("the calendar month turns too: a full month behind, a new one counting", [turnedWindow.id !== window.id, (await readDepth(statsId, PRODUCT)).visitors - depthBefore, Number(redis.run(["GET", readsKey(statsId, turnedWindow.id)]))], [true, 1, 1]);
-    is("and the count is kept to the window's end and a day", Number(redis.run(["TTL", readsKey(statsId, turnedWindow.id)])) <= Math.ceil((turnedWindow.end - from) / 1000) + 86_400, true);
+    is("and the count is kept to the window's end and a day", Number(redis.run(["TTL", readsKey(statsId, turnedWindow.id)])) <= Math.ceil((turnedWindow.end - Date.now()) / 1000) + 86_400, true);
   } finally {
     Date.now = realNow;
   }

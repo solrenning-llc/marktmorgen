@@ -239,16 +239,16 @@ export async function readTeam(sid: string): Promise<Team> {
  * Writes a team. Every change is made with the team's lock held, so the
  * owner's two-step requirement is read back here and kept unless the change
  * itself says otherwise: a member joining or leaving never switches it off.
- * A record read in an unknown shape throws before anything is written.
+ * A record read in an unknown shape throws before anything is written. Whether the write was confirmed.
  */
-async function saveTeam(sid: string, team: Team): Promise<void> {
+async function saveTeam(sid: string, team: Team): Promise<boolean> {
   let required = team.requireTwoStep;
   if (required === undefined) {
     // Unreadable, nothing is written: the rule is never switched off by a save that could not read it.
     required = parseTeam(await teamRecord(sid)).requireTwoStep === true;
   }
   const kept: Team = { members: team.members, invites: team.invites, ...(required ? { requireTwoStep: true } : {}) };
-  await redisPipeline([["SET", teamKey(sid), JSON.stringify(kept)]]);
+  return repliesFor(await redisPipeline([["SET", teamKey(sid), JSON.stringify(kept)]]), 1)?.[0] === "OK";
 }
 
 /**
@@ -929,19 +929,18 @@ export async function spendInvite(token: string): Promise<JoinResult> {
     if (!already && team.members.length >= MAX_TEAM) return { ok: false, reason: "full" };
 
     const member: Member = already ?? { email, role: invite.role, joinedAt: new Date().toISOString() };
-    await saveTeam(store.sid, {
+    const saved = await saveTeam(store.sid, {
       members: already ? team.members : [...team.members, member],
       invites: team.invites.filter((i) => i.id !== invite.id),
-    }).catch(async (error) => {
-      // It may have been saved and its answer lost: the team says (#6283).
-      if (!(await readTeam(store.sid)).members.some((m) => m.email === email)) throw error;
-    });
+    }).catch(() => false);
+    // It may have been saved and its answer lost: the team says (#6283).
+    if (!saved && !(await readTeam(store.sid)).members.some((m) => m.email === email)) throw new UnknownReplyError("a team, saved with who joined it");
     return { ok: true, member };
   });
   if (!joined.ok) return joined;
   // Without this their studio does not show the store, and the link is spent: tried once more when it is not confirmed.
-  const list = () => redisPipeline([["SADD", indexKey(email), store.sid]]);
-  await list().catch(list);
+  const listed = async () => countOf(repliesFor(await redisPipeline([["SADD", indexKey(email), store.sid]]).catch(() => null), 1)?.[0]) !== null;
+  if (!(await listed()) && !(await listed())) throw new UnknownReplyError("the stores of who joined a team");
   return { ok: true, store, member: joined.member };
 }
 

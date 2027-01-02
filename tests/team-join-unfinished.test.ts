@@ -41,9 +41,10 @@ const tap = async (token: string) =>
     body: new URLSearchParams({ token }),
   }))).headers.get("location")).replace(ORIGIN, "").replace(/^.*team=joined.*$/, "joined");
 
-type Fault = "refused" | "lost";
+type Fault = "refused" | "lost" | "unread";
 /**
- * A write fails the first `times` it is sent: refused, or done with its answer lost. `reads`: the team does not answer
+ * A write fails the first `times` it is sent: refused, done with its answer lost, or not done and answered with nothing
+ * that reads. `reads`: the team does not answer
  * after it either.
  */
 function fails(write: (command: Command) => boolean, how: Fault, { times = 1, reads = false } = {}): void {
@@ -53,6 +54,7 @@ function fails(write: (command: Command) => boolean, how: Fault, { times = 1, re
     if (failed >= times || !commands.some(write)) return real(commands);
     failed++;
     if (how === "lost") await real(commands);
+    if (how === "unread") return commands.map(() => null);
     throw new Error("fetch failed");
   }) as typeof redis.pipeline;
 }
@@ -106,11 +108,14 @@ async function main(): Promise<void> {
   part("The write to the person's own list");
   is("refused once: they joined, and the store is in their studio", await pressed("own-refused@join.example", own, "refused"), joined);
   is("its answer lost: the same", await pressed("own-lost@join.example", own, "lost"), joined);
+  is("not done, and an answer that does not read: the same", await pressed("own-unread@join.example", own, "unread"), joined);
+  is("that twice: not said as joined", (await pressed("own-unread-twice@join.example", own, "unread", { times: 2 }))[0], unsure);
   is("refused twice: not said as joined", (await pressed("own-twice@join.example", own, "refused", { times: 2 }))[0], unsure);
 
   part("The save of the team");
   is("its answer lost: the team is read, and they joined", await pressed("team-lost@join.example", team, "lost"), joined);
   is("refused: nobody is on the team, and it is not said that they joined", (await pressed("team-refused@join.example", team, "refused")).slice(0, 2), [unsure, [false, false, true]]);
+  is("not done, and an answer that does not read: the same", (await pressed("team-odd@join.example", team, "unread")).slice(0, 2), [unsure, [false, false, true]]);
   is("its answer lost and the team unread: not said as joined", (await pressed("team-unread@join.example", team, "lost", { reads: true }))[0], unsure);
 
   part("They joined, and the login that follows fails");
@@ -119,7 +124,7 @@ async function main(): Promise<void> {
   part("The words, which the page shows for each of these");
   const page = readFileSync("app/signin/page.tsx", "utf8");
   const words = (status: string) => new RegExp(`"${status}": \\{\\s*title: "([^"]*)",\\s*body: "([^"]*)"`).exec(page)?.slice(1).join(" ") ?? "";
-  is("nothing is said to be unchanged, and the next step is there", [words("invite-error").includes("Nothing was changed"), words("invite-error").includes("Log in below to see if the store is in your studio"), words("invite-error").includes("ask the store's owner for a new one")], [false, true, true]);
+  is("nothing is said to be unchanged, and the next step is there", [words("invite-error").includes("Nothing was changed"), words("invite-error").includes("Open your studio, or log in below, to see if the store is there"), words("invite-error").includes("ask the store's owner for a new one")], [false, true, true]);
   is("after joining, no account is said to be there already", [words("invite-joined").startsWith("You joined the team"), words("invite-joined").includes("already has an account")], [true, false]);
 
   done();

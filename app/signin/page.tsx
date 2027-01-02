@@ -124,7 +124,7 @@ const NOTICES: Record<string, { title: string; body: string; tone?: "success" }>
   },
   "invite-error": {
     title: "Joining did not finish",
-    body: "We could not confirm that you joined. Log in below to see if the store is in your studio. If it is not, open the invitation again. If it no longer works, ask the store's owner for a new one.",
+    body: "We could not confirm that you joined. Open your studio, or log in below, to see if the store is there. If it is not, open the invitation again. If it no longer works, ask the store's owner for a new one.",
   },
   reauth: {
     title: "Log in again to add a passkey",

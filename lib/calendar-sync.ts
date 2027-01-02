@@ -1128,7 +1128,8 @@ export async function bookedCalendarFeed(owner: { statsId: string; handle: strin
     if (typeof raw !== "string" || !/^\d{1,15}$/.test(raw)) return null;
     return Number(raw);
   };
-  const changed = countOf(changedRaw) ?? 0;
+  // A mark that does not read is taken for a change, never for none (#3958). The next booking writes it over.
+  const changed = countOf(changedRaw) ?? Infinity;
   const changedSince = copy !== null && changed > copy.at;
   const fresh = copy !== null && !changedSince && now - copy.at < CALENDAR_REFRESH_SECONDS * 1000;
   if (fresh) return { state: "copy", ics: copy.ics };

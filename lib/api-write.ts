@@ -28,7 +28,7 @@ import { LANGUAGES, parseLanguage } from "@/lib/store-language";
 import { deliverableItems } from "@/lib/bundle-rules";
 import { MAX_CONTACT_NAME, changeLabels, importContactRows, leadsKey, parseContact, readTags } from "@/lib/contacts";
 import { enroll } from "@/lib/flows";
-import { grantUnlessErased, importedFor, takeGiven } from "@/lib/imported-purchases";
+import { grantUnlessErased, importedRowsFor, takeGiven } from "@/lib/imported-purchases";
 import { suppressedAmong, suppressedKey, suppressionPrint } from "@/lib/suppression";
 import { NIMBUS_FROM, isSenderConfigured, sendEmail } from "@/lib/email";
 import { mailDay, releaseDay, reserveDay } from "@/lib/mail";
@@ -226,8 +226,8 @@ export async function giveAccess(
   const before = await notDeleted();
   if (before === null) return fail("unavailable");
   if (!before) return fail("deleted");
-  const already = (await importedFor({ ...store, statsId, pastBuyers: true }, email)).some((p) => p.productId === product.id);
-  if (already) return { ok: true, value: { email, product: product.id, status: "already", emailed: false } };
+  const had = await importedRowsFor({ ...store, statsId, pastBuyers: true }, email);
+  if (had.found.some((p) => p.productId === product.id)) return { ok: true, value: { email, product: product.id, status: "already", emailed: false } };
   if (store.period?.funded === true && !(await reservePaidResourceWindow(store))) return fail("unavailable");
   if (!(await withinLimit("api-give", store.sid, GIVES_PER_DAY, 86_400))) return fail("daily_limit");
   const taken = await takeAllowance(store, "api", API_WRITE_UNITS - 1);
@@ -239,6 +239,9 @@ export async function giveAccess(
   });
   if (!answers) return fail("unavailable");
   if (answers[0] === "erased") return fail("deleted");
+  // There already, and not among what was read above: the row that did not read may be this product's, and then the
+  // person has no access to it (#4206). Not said to be given.
+  if (answers[0] === "already" && had.unknown) return fail("unavailable");
   if (!store.pastBuyers) await setPastBuyers(storeRef(store));
   if (answers[0] !== "new") return { ok: true, value: { email, product: product.id, status: "already", emailed: false } };
 

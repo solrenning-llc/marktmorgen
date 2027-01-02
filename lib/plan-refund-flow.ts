@@ -438,12 +438,16 @@ export async function endPlanNow(store: Store, id: string): Promise<PlanEnding |
       }
     }
     // Only the subscription this store still names: a plan started since is not this one's to end.
-    const fresh = (await storeForId(store.sid)) ?? store;
-    const ends = fresh.subscriptionId === id && fresh.subscriptionActive;
-    if (ends) {
-      // Only on the plan just read: another one written down since stays as it is, and the daily job reads again (#6309).
-      const saved = await setSubscription(storeRef(fresh), { active: false, period: null }, fresh);
-      if (!saved || saved.subscriptionActive) return null;
+    let fresh = (await storeForId(store.sid)) ?? store;
+    const named = () => fresh.subscriptionId === id && fresh.subscriptionActive;
+    const ends = named();
+    // Written only on the plan just read: another one written down since stays as it is (#6309). Refused, the store is
+    // read again, since it may say by now that this plan ended, and it is tried once more while it does not.
+    for (const last of [false, true]) {
+      if (!named()) break;
+      const next = (await setSubscription(storeRef(fresh), { active: false, period: null }, fresh)) ?? (last ? null : await storeForId(store.sid));
+      if (!next) return null;
+      fresh = next;
     }
     await dropPause(fresh).catch((error) => console.error("dropping a break after a refund failed", error));
     const now = (await storeForId(store.sid)) ?? fresh;

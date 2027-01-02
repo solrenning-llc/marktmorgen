@@ -66,24 +66,41 @@ async function main(): Promise<void> {
   await daily();
   is("the add-on is set to stop, the creator is told so, and the note goes", [world.subs.get(trial.addOn)!.cancel_at_period_end, told(), await trial.shop.note()], [true, [[true, true, true]], null]);
 
-  part("A new plan written down between the read of the old one and its end");
+  part("The store written down between the read of the old plan and its end");
   const pipe = redis.pipeline.bind(redis);
-  const race = await asked("pending");
-  for (const refund of race.shop.refunds()) refund.status = "succeeded";
-  let raced = false;
-  redis.pipeline = (async (commands: (string | number)[][]) => {
-    // The store's lock, asked for once the old plan's last invoice is gone: the store was read just before.
-    if (!raced && world.calls.includes(`DELETE /invoices/in_flow${n}draft`) && commands.some((command) => command[0] === "SET" && command.includes("NX") && String(command[1]).includes("lock"))) {
-      raced = true;
-      await race.another();
-    }
-    return pipe(commands);
-  }) as typeof redis.pipeline;
+  /** One daily run with `instead` done just there, the first `times`: what was told, whether the note went, and the plan. */
+  const between = async (instead: (one: Awaited<ReturnType<typeof asked>>, count: number) => Promise<unknown>, times = 1) => {
+    const race = await asked("pending");
+    for (const refund of race.shop.refunds()) refund.status = "succeeded";
+    let raced = 0;
+    let busy = false;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      // The store's lock, asked for once the old plan's last invoice is gone: the store was read just before.
+      if (raced < times && !busy && world.calls.includes(`DELETE /invoices/in_flow${n}draft`) && commands.some((command) => command[0] === "SET" && command.includes("NX") && String(command[1]).includes("lock"))) {
+        raced += 1;
+        busy = true;
+        await instead(race, raced);
+        busy = false;
+      }
+      return pipe(commands);
+    }) as typeof redis.pipeline;
+    await daily();
+    redis.pipeline = pipe as typeof redis.pipeline;
+    return { race, raced, said: [told(), (await race.shop.note()) === null, await plan(race.shop)] };
+  };
+  const other = await between((one) => one.another());
+  is("another plan: it stays, and the refund is finished", [other.raced, other.said], [1, [[[true, true, false]], true, [other.race.next, true]]]);
+  const old = (one: Awaited<ReturnType<typeof asked>>) => `sub_flow${/(\d+)0001$/.exec(one.next)![1]}0001`;
+  const write = async (one: Awaited<ReturnType<typeof asked>>, state: Parameters<typeof setSubscription>[1]) => setSubscription((await one.shop.store()).email, state);
+  const synced = await between((one) => write(one, { active: false }));
+  is("the same plan, as ended (a sync with Stripe): the refund is finished, and the add-on set to stop", [synced.raced, synced.said, world.subs.get(synced.race.addOn)!.cancel_at_period_end], [1, [[[true, false, true]], true, [old(synced.race), false]], true]);
+  const cycles = ["year", "month"] as const;
+  const changed = await between((one, count) => write(one, { active: true, cycle: cycles[count - 1] }));
+  is("the same plan, still active: ended all the same", [changed.raced, changed.said], [1, [[[true, false, true]], true, [old(changed.race), false]]]);
+  const twice = await between((one, count) => write(one, { active: true, cycle: cycles[count - 1] }), 2);
+  is("that twice: left for the next run, and nothing is said", [twice.raced, twice.said], [2, [[], false, [old(twice.race), true]]]);
   await daily();
-  redis.pipeline = pipe as typeof redis.pipeline;
-  is("the new plan stays", [raced, await plan(race.shop)], [true, [race.next, true]]);
-  await daily();
-  is("the next run finishes the refund, tells the creator, and leaves the new plan", [told(), await race.shop.note(), await plan(race.shop)], [[[true, true, false]], null, [race.next, true]]);
+  is("the next run finishes it", [told(), await twice.race.shop.note(), await plan(twice.race.shop)], [[[true, false, true]], null, [old(twice.race), false]]);
 
   part("After the old plan is written down as ended");
   /** What the daily job does when `instead` comes before the store is read again. */

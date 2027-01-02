@@ -1022,13 +1022,17 @@ export class MemoryRedis {
           this.run(["EXPIRE", notes, keep]);
           return 1;
         }
-        // lib/licence-keys.ts POOL_PUSH: the first keys pushed onto the pool while it is under its bound, and how many.
-        if (key.startsWith("-- marktmorgen:license-pool-push:v1\n") && args[0] === "1" && args.length >= 3) {
-          const [, pool, bound, ...keys] = args;
-          const length = Number(this.run(["LLEN", pool]));
-          const n = Math.max(0, Math.min(keys.length, Number(bound) - length));
-          for (const k of keys.slice(0, n)) this.run(["RPUSH", pool, k]);
-          return n;
+        // lib/licence-keys.ts POOL_PUSH: each new key in the set and on the pool while it is under its bound; 1, 0 (had) or -1 (no room).
+        if (key.startsWith("-- marktmorgen:license-pool-push:v2\n") && args[0] === "2" && args.length >= 5) {
+          const [, all, pool, bound, ...keys] = args;
+          let room = Number(bound) - Number(this.run(["LLEN", pool]));
+          return keys.map((k) => {
+            if (room <= 0) return Number(this.run(["SISMEMBER", all, k])) - 1;
+            if (this.run(["SADD", all, k]) !== 1) return 0;
+            this.run(["RPUSH", pool, k]);
+            room -= 1;
+            return 1;
+          });
         }
         // lib/winback-send.ts WINBACK_CLAIM: a come-back offer's once-mark, only while the address has no deletion print.
         if (key.startsWith("-- marktmorgen:winback-claim:v2\n") && args[0] === "2" && args.length === 6) {

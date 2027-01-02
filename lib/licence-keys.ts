@@ -232,17 +232,26 @@ async function swapSale(store: Store, product: Pick<Listing, "id">, reference: s
 const BATCH = 1_000;
 
 /**
- * Pushes new keys onto a product's pool while it is under its bound, in one step (Claude 7's race hunt): the room is
- * read and taken with the push, so two uploads at once never both take the same room and pass MAX_POOL_KEYS. KEYS[1]
- * the pool; ARGV[1] the bound; ARGV[2..] the keys, in order. Answers how many it pushed: always the first ones.
+ * Takes in keys for a product, in one step: a key it never had is written in the set of every key it ever had and pushed
+ * onto its pool, both or neither (#6264), while the pool is under its bound, so two uploads at once never pass it
+ * (Claude 7's race hunt). KEYS[1] the set, KEYS[2] the pool; ARGV[1] the bound; ARGV[2..] the keys, in order. Answers
+ * for each key, in order: 1 taken in, 0 had before, -1 no room, and then nothing of it is kept.
  */
-export const POOL_PUSH = `-- marktmorgen:license-pool-push:v1
-local n = #ARGV - 1
-local room = tonumber(ARGV[1]) - redis.call('LLEN', KEYS[1])
-if room < n then n = room end
-if n <= 0 then return 0 end
-for i = 2, n + 1 do redis.call('RPUSH', KEYS[1], ARGV[i]) end
-return n`;
+export const POOL_PUSH = `-- marktmorgen:license-pool-push:v2
+local room = tonumber(ARGV[1]) - redis.call('LLEN', KEYS[2])
+local said = {}
+for i = 2, #ARGV do
+  if room <= 0 then
+    said[i - 1] = redis.call('SISMEMBER', KEYS[1], ARGV[i]) - 1
+  elseif redis.call('SADD', KEYS[1], ARGV[i]) == 1 then
+    redis.call('RPUSH', KEYS[2], ARGV[i])
+    room = room - 1
+    said[i - 1] = 1
+  else
+    said[i - 1] = 0
+  end
+end
+return said`;
 
 
 
@@ -495,30 +504,16 @@ export async function addKeys(store: Store, product: Listing, keys: string[], or
   const notKept: string[] = [];
   for (let i = 0; i < keys.length; i += BATCH) {
     const batch = keys.slice(i, i + BATCH);
-    // One key at a time into the set, so the answer says which ones are new.
-    const fresh = await redisPipeline(batch.map((key) => ["SADD", allKey(store, product), key]));
-    const offered: string[] = [];
+    // Read exactly (CX-123 rule 24): an answer that is not one of the three for each key throws, never "all of them
+    // fitted" or "none did".
+    const said = repliesFor(repliesFor(await redisPipeline([["EVAL", POOL_PUSH, 2, allKey(store, product), poolKey(store, product), MAX_POOL_KEYS, ...batch]]), 1)?.[0], batch.length);
+    if (!said || !said.every((one) => one === 1 || one === 0 || one === -1)) throw new UnknownReplyError("the key pool's room");
     batch.forEach((key, j) => {
-      if (Number(fresh[j]) !== 1) {
-        known += 1;
-        notKept.push(key);
-        return;
-      }
-      offered.push(key);
+      if (said[j] === 1) added += 1;
+      else notKept.push(key);
+      if (said[j] === 0) known += 1;
+      if (said[j] === -1) overflow += 1;
     });
-    if (!offered.length) continue;
-    // The room is taken with the push (POOL_PUSH): what did not fit is left out. Read exactly (CX-123 rule 24): an
-    // answer that is not a count of the keys offered throws, never "all of them fitted" or "none did".
-    const [pushedReply] = await redisPipeline([["EVAL", POOL_PUSH, 1, poolKey(store, product), MAX_POOL_KEYS, ...offered]]);
-    const pushed = typeof pushedReply === "number" && Number.isSafeInteger(pushedReply) && pushedReply >= 0 && pushedReply <= offered.length ? pushedReply : null;
-    if (pushed === null) throw new UnknownReplyError("the key pool's room");
-    const giveBack = offered.slice(pushed);
-    if (giveBack.length) {
-      overflow += giveBack.length;
-      notKept.push(...giveBack);
-      await redisPipeline([["SREM", allKey(store, product), ...giveBack]]);
-    }
-    added += pushed;
   }
   if (notKept.length) await giveData(store, [{ slot, bytes: weigh(notKept) }]);
   // A top-up means the next low pool is worth another warning.

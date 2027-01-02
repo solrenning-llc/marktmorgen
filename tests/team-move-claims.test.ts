@@ -74,7 +74,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 
 /** How a step ends: run, run with its answer lost, or never run. */
 type Fate = "lost" | "never";
-type Step = "claim" | "keep" | "move" | "diary";
+type Step = "claim" | "keep" | "move" | "diary" | "go";
 /** The fate of the next command of each kind, and what another store does just before it. */
 const fate: { [K in Step]?: Fate } = {};
 const before: { [K in Step]?: () => Promise<void> } = {};
@@ -85,6 +85,7 @@ const kindOf = (c: (string | number)[]): Step | null => {
   if (c[1] === CLAIM_HOST_TIMES) return "claim";
   // The claim kept for good, and what reads it back.
   if ((c[0] === "EVAL" && String(c[1]).startsWith("-- marktmorgen:host-confirm:")) || (c[0] === "HGET" && String(c[1]).startsWith("nl:host:claims:"))) return "keep";
+  if (c[0] === "HDEL" && String(c[1]).startsWith("nl:host:claims:")) return "go";
   if (c[0] === "SET" && String(c[1]).startsWith("nl:call:moved:")) return "move";
   return JSON.stringify(c).includes('nl:call:busy:') && JSON.stringify(c).includes('"HSET"') ? "diary" : null;
 };
@@ -274,6 +275,20 @@ async function main(): Promise<void> {
   fate.claim = "lost";
   is("the new time taken, its answer lost: refused, and it is held only as long as a checkout", [await move(session, M, M + 2 * HOUR), await times(M)], ["taken", [["0", "2 held"], ["0", "2 held"]]]);
   is("asked again, it is moved", [await move(session, M, M + 2 * HOUR), await times(M)], [[2, 1], [["2"], ["2"]]]);
+
+  part("The hosts' other bookings stay, whatever becomes of this one");
+  await writeTeam(store, call.id, team(4));
+  session = await fresh(M);
+  await book(M + 2 * HOUR);
+  await claimHosts({ hosts: [ANA, BEN].map((email) => ({ id: hostId(email), gapMs: 0, day: [0, 0] as [number, number], cap: 1 })), start: M + 6 * HOUR, end: M + 7 * HOUR, claim: newClaimId(), until: 0, ref: "callsB:p9" });
+  is("moved beside them", [await move(session, M, M + 4 * HOUR), await times(M)], [[4, 1], [["2", "4", "6"], ["2", "4", "6"]]]);
+  await refund(session);
+  is("and refunded", await times(M), [["2", "6"], ["2", "6"]]);
+  session = await fresh(M);
+  fate.go = "never";
+  is("the old time not let go: moved all the same", [await move(session, M, M + 2 * HOUR), await times(M)], [[2, 1], [["0", "2"], ["0", "2"]]]);
+  is("and the next move lets it go", [await move(session, M, M + 4 * HOUR), await times(M)], [[4, 2], [["4"], ["4"]]]);
+  await writeTeam(store, call.id, team());
 
   part("The new time is one host's no more: refused, and nothing changes for the other");
   session = await fresh(M);

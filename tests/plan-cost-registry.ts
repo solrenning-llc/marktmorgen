@@ -2050,7 +2050,7 @@ export function walkRead(commands: number, bytes: number): number {
 // re-sends) and its lock under a value of its own, let go by compare-and-delete (HOST_LOCK_OWNER_COMMANDS):
 // 7 + 2 + 2 = 11 commands (lib/host-calendar.ts).
 export const TEAM_READING = (7 + HOST_READING_FENCE_COMMANDS + HOST_LOCK_OWNER_COMMANDS) * COMMAND + HOST_READING_FENCE_BYTES * DB_BYTE + 1 * MEMORY_SECOND + 0.05 * CPU_SECOND;
-/** What a move of a team call sends for each host besides taking the time: the new time kept for good, with answers lost, the host's list read, and a claim at another time let go (lib/calls.ts moveBooking, releaseBooking; #5990). Each claim is made by one move, or by the sale, and let go once, so one a move covers them all. */
+/** What a move of a team call sends for each host besides taking the time: the new time kept for good, with answers lost, the host's list read, and a claim at another time let go (lib/calls.ts moveBooking, releaseBooking; #5990). Each move, and the sale, makes one claim that a later move may have to let go, so one a move covers them all. */
 export const TEAM_MOVE_KEEP_COMMANDS_PER_HOST = CONFIRM_HOST_COMMANDS_MOST + 2;
 /** The moves a store's buyers can ask for in a window, made or refused: each takes a reading of the times out of its requests first (app/api/store/book/move, payBookTimes; review of #6034). */
 export const TEAM_MOVES_ASKED = (tier: Tier): number => Math.floor((REQUESTS_PER_VISIT * VISITS_INCLUDED[tier] + EXTRA_REQUESTS[tier]) / BOOK_TIMES_BASE_UNITS);

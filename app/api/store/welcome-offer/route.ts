@@ -3,7 +3,7 @@ import { setWelcomeOffer, storeForEmail } from "@/lib/store";
 import { MAX_WELCOME_ADDRESS, NO_WELCOME_OFFER, WELCOME_HOURS, WELCOME_PERCENTS } from "@/lib/welcome-offer";
 import { canOfferWelcome } from "@/lib/welcome-offer-send";
 import { readListing } from "@/lib/catalog";
-import { makeSaveCoupon } from "@/lib/save-offer-coupon";
+import { OtherCouponError, makeSaveCoupon } from "@/lib/save-offer-coupon";
 import { StripeError } from "@/lib/stripe-account";
 import { guardStoreWrite } from "@/lib/store-request";
 
@@ -49,6 +49,7 @@ export async function POST(request: NextRequest) {
       return fail("stripe_refused", 502);
     }
     console.error("saving the welcome offer failed", error);
+    if (error instanceof OtherCouponError) return fail("other_coupon", 502);
     return fail("server_error", 500);
   }
 }

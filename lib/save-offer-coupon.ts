@@ -7,6 +7,9 @@
 import { onAccount } from "@/lib/stripe-account";
 import type { Store } from "@/lib/store";
 
+/** Stripe answered, and not with the coupon that was asked for: it is not kept, and the page says so (#4697). */
+export class OtherCouponError extends Error {}
+
 const COUPON_PATTERN = /^[A-Za-z0-9_-]{3,64}$/;
 
 /**
@@ -40,9 +43,25 @@ export async function makeSaveCoupon(
       name: `${purpose === "win-back" ? "Come-back offer" : purpose === "welcome" ? "Welcome offer" : "Stay offer"}: ${percent}% off`.slice(0, 40),
       "metadata[made_by]": "nimbus-labs",
       "metadata[purpose]": purpose,
+      // The products it is only for, which Stripe sends only when asked.
+      "expand[]": "applies_to",
     }),
   );
   const id = typeof made.id === "string" ? made.id : "";
   if (!COUPON_PATTERN.test(id)) throw new Error("Stripe returned no coupon");
+  // Kept only when Stripe's answer has the terms asked for (#4697): a coupon with another percent, an amount off, another
+  // duration or number of months, a limit or products that were not asked for, or one that is not valid would be announced as the
+  // offer the creator chose.
+  if (!isAskedCoupon(made, percent, months)) throw new OtherCouponError("Stripe returned a coupon with other terms");
   return id;
+}
+
+/** Whether Stripe's answer is a valid coupon of exactly `percent`% off for `months` payments, for any number of buyers,
+ *  at any time, on everything, as asked for above. */
+function isAskedCoupon(made: Record<string, unknown>, percent: number, months: number): boolean {
+  if (made.object !== "coupon" || made.valid !== true || made.deleted === true) return false;
+  if ([made.max_redemptions, made.redeem_by, made.applies_to].some((limit) => limit !== undefined && limit !== null)) return false;
+  if (made.percent_off !== percent || (made.amount_off !== undefined && made.amount_off !== null)) return false;
+  if (months === 1) return made.duration === "once" && (made.duration_in_months === undefined || made.duration_in_months === null);
+  return made.duration === "repeating" && made.duration_in_months === months;
 }

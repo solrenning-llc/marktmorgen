@@ -377,7 +377,11 @@ export async function startServices(port) {
       if (req.method === "POST" && path === "/v1/coupons") {
         const body = new URLSearchParams(await read(req));
         coupons.push(Object.fromEntries(body));
-        return json(res, 200, { id: body.get("id") ?? `coupon_${coupons.length}`, object: "coupon", percent_off: Number(body.get("percent_off")) });
+        const whole = (field) => (body.get(field) === null ? null : Number(body.get(field)));
+        return json(res, 200, {
+          id: body.get("id") ?? `coupon_${coupons.length}`, object: "coupon", valid: true, percent_off: whole("percent_off"), amount_off: whole("amount_off"),
+          duration: body.get("duration") ?? "once", duration_in_months: whole("duration_in_months"), max_redemptions: whole("max_redemptions"), redeem_by: whole("redeem_by"),
+        });
       }
       const one = path.match(/^\/v1\/checkout\/sessions\/(cs_[A-Za-z0-9_]+)$/);
       if (req.method === "GET" && one) {

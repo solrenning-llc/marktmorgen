@@ -114,11 +114,13 @@ async function main() {
       is(`a balance of ${left}: still found, with no amount`, [found?.invoice, found?.amountCents], ["in_part000003inv", null]);
     }
     is("nothing left to pay: not found", failedPlan(sub("sub_part000005", {}, { amount_remaining: 0 })), null);
-    for (const due of [undefined, null, "2900", 0]) {
+    for (const due of [undefined, null, "2900"]) {
       const found = failedPlan(sub("sub_part000006", {}, { amount_due: due, amount_remaining: 1900 }));
       is(`$19 left of ${due}: found, with no amount`, [found?.invoice, found?.amountCents], ["in_part000006inv", null]);
     }
-    is("neither figure reads: not found", failedPlan(sub("sub_part000007", {}, { amount_due: undefined, amount_remaining: undefined })), null);
+    for (const [due, left] of [[0, 1900], [0, undefined], [-1, 1900], [undefined, 0], [undefined, undefined], [undefined, null], [undefined, "1900"], [undefined, 19.5], [undefined, -1]]) {
+      is(`${left} left of ${due}: not found`, failedPlan(sub("sub_part000007", {}, { amount_due: due, amount_remaining: left })), null);
+    }
     is("not one with no page to pay on", failedPlan(sub("sub_nopage0001", {}, { hosted_invoice_url: null })), null);
     is("not one with no address", failedPlan(sub("sub_noaddr0001", { customer: { email: "" } })), null);
     is("not a subscription that is not past due", failedPlan(sub("sub_active0001", { status: "active" })), null);

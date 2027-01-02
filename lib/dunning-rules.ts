@@ -54,13 +54,13 @@ export function reminderDue(reminders: ReminderCount, firstAt: number, sent: num
 }
 
 /**
- * Whether an open invoice has money on it still to pay. By what is left, when it says zero or more than zero; by what
- * it was for, when what is left does not read.
+ * Whether an open invoice is one to ask for money on. Never when it says that nothing is left. Otherwise by what was
+ * due, or by what is left when what was due does not read.
  */
 export function owes(invoice: { amount_due?: unknown; amount_remaining?: unknown } | null): boolean {
-  const left = invoice?.amount_remaining;
-  if (Number.isSafeInteger(left) && (left as number) >= 0) return left !== 0;
-  return typeof invoice?.amount_due === "number" && invoice.amount_due > 0;
+  const { amount_due: due, amount_remaining: left } = invoice ?? {};
+  if (left === 0) return false;
+  return typeof due === "number" ? due > 0 : Number.isSafeInteger(left) && (left as number) > 0;
 }
 
 /**

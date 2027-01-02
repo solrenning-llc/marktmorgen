@@ -11,9 +11,10 @@
  *     at Stripe on such a row; the email goes on the next whole row;
  *   - an invoice paid in part owes what is left of it (`amount_remaining`),
  *     which is what the page to pay on asks for (#4419): the email names that
- *     balance, not the whole invoice. A balance that does not read, of zero,
- *     or above what was due, only leaves the amount out: the member is still
- *     written to, as often as the creator chose;
+ *     balance, not the whole invoice. A balance that does not read, or is
+ *     above what was due, only leaves the amount out: the member is still
+ *     written to, as often as the creator chose. With a balance of zero
+ *     nothing is owed, and nothing is sent;
  *   - a running membership says whether it is ending or paused
  *     (`cancel_at_period_end`, `cancel_at`, `pause_collection`, each null or
  *     false when not). Missing or of another shape, it was read as "running,

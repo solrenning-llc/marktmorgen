@@ -1794,13 +1794,13 @@ export const NUMBERS_SUMMARY_RETRY_COMMANDS = NUMBERS_SUMMARY_RETRY.triesPerPeri
  * bound and found it spent by returns at the same moment, or, when it read the count already spent, a ZSCORE of
  * pending and a GET of the paid record in one round trip, to tell a capture under watch from tries that were all
  * refused (Codex X2's MEDIUM 1, Claude 5's LEVE). That is a cost per return, not per order, like the reads every
- * return already sends (the paid record's GET, then the order's record and its count in one round trip), under the
+ * return already sends (the paid record's GET, then one MGET of the order's record and its count), under the
  * route's own limit per connection and store ("paypal-return", line orders). What the record and the count keep for
  * those thirty days is in tests/store-data-registry.ts (nl:ppsell:o:, nl:ppsell:try:).
  * Each return that finds the count under the bound also reads the product's record, for what its bundle holds
  * (bundleReadsPerReturnAtMost; none when the store's own record has it; #4351), before its try is counted: one that
  * finds the bundle changed then reads where the order stands, two commands, and writes nothing. A cost per return too,
- * under the same limit, whatever the order's state (tests/paypal-bundle-changed.test.ts).
+ * under the same limit, and no more commands than before it: the MGET was two GETs (tests/paypal-bundle-changed.test.ts).
  */
 export const PAYPAL_CAPTURE_WATCH = { countCommandsPerTry: 2, watchCommandsPerCaptureAsked: 2, commandsPerCaptureAsked: 4, capturesAskedPerOrderAtMost: 3, commandsPerRefusedReturnAtMost: 2, bundleReadsPerReturnAtMost: 1 } as const;
 /**

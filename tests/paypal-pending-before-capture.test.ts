@@ -530,7 +530,7 @@ async function main(): Promise<void> {
     const waiting: (() => void)[] = [];
     let read = 0;
     const isRead = (commands: Commands) =>
-      commands.length === 2 && commands[0][0] === "GET" && commands[0][1] === `nl:ppsell:o:${order}` && commands[1][0] === "GET" && commands[1][1] === `nl:ppsell:try:${order}`;
+      commands.length === 1 && commands[0][0] === "MGET" && commands[0][1] === `nl:ppsell:o:${order}` && commands[0][2] === `nl:ppsell:try:${order}`;
     redis.pipeline = (async (commands: Commands) => {
       // The admitted return's write of the order to pending fails before Redis has it (Codex X5 on #3411).
       if (losePendingWrite && commands.some((c) => c[0] === "ZADD" && String(c[1]).startsWith("nl:ppsell:pending:")) && !commands.some((c) => c[0] === "SET" && String(c[1]).startsWith("nl:ppsell:o:"))) {

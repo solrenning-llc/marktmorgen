@@ -251,18 +251,36 @@ async function main(): Promise<void> {
   order = await press(far);
   const away = (command: (string | number)[]) => command[0] === "GET" && String(command[1]).endsWith(`:l:${far}`);
   let wrong: unknown;
+  let during: (() => Promise<void>) | undefined;
   let sent: string[] = [];
   redis.pipeline = (async (commands: (string | number)[][]) => {
+    const go = commands.some(away) ? during : undefined;
+    if (go) during = undefined;
+    await go?.();
     const replies = await plain(commands);
     sent.push(...commands.map((command) => (away(command) ? "the bundle" : String(command[1]).split(":").slice(0, 3).join(":"))));
     return replies.map((reply, i) => (wrong !== undefined && away(commands[i]) ? wrong : reply));
   }) as typeof redis.pipeline;
   for (wrong of [7, "", "{}"]) is(`its record answers ${JSON.stringify(wrong)}`, await back(order, far), { said: "paypal-error", asked: 0, given: "nothing" });
-  is("none of the three counted as a try", sent.filter((key) => key === "nl:ppsell:try").length, 3); // each only read the count
+  is("none of the three counted as a try", sent.filter((key) => key === "nl:ppsell:try").length, 0);
   wrong = undefined;
   sent = [];
   is("the next, which reads: paid", await back(order, far), { said: "thanks", asked: 1, given: [a, b] });
-  is("the bundle read before PayPal was asked", sent.filter((key) => key === "the bundle").length >= PAYPAL_CAPTURE_WATCH.bundleReadsPerReturnAtMost, true);
+  is("the bundle read once before its try was counted", sent.slice(0, sent.indexOf("nl:ppsell:try")).filter((key) => key === "the bundle").length, PAYPAL_CAPTURE_WATCH.bundleReadsPerReturnAtMost);
+  order = await press(far);
+  lost = true;
+  await back(order, far);
+  lost = false;
+  wrong = 7;
+  is("waiting on PayPal, and then the product does not read: still waiting", await back(order, far), { said: "thanks", asked: 0, given: "nothing" });
+  wrong = undefined;
+  order = await press(far);
+  during = async () => {
+    await back(order, far);
+    wrong = 7;
+  };
+  is("another return is paid while this one's product does not read: paid is what this one says", await back(order, far), { said: "thanks", asked: 1, given: [a, b] });
+  wrong = undefined;
   redis.pipeline = plain;
   order = await press(far);
   await sell([a, c]);
@@ -273,7 +291,7 @@ async function main(): Promise<void> {
   sent = [];
   is("it changed", await back(order, far), refused);
   redis.pipeline = plain;
-  is("the order's commands: whether it is paid, its record and count, the bundle, and where it stands", sent.filter((one) => one === "the bundle" || one.includes(" nl:ppsell:")), ["GET nl:ppsell:paid", "GET nl:ppsell:o", "GET nl:ppsell:try", "the bundle", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid"]);
+  is("the order's commands: whether it is paid, its record and count, the bundle, and where it stands", sent.filter((one) => one === "the bundle" || one.includes(" nl:ppsell:")), ["GET nl:ppsell:paid", "MGET nl:ppsell:o", "the bundle", "ZSCORE nl:ppsell:pending", "GET nl:ppsell:paid"]);
   done();
 }
 

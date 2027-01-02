@@ -926,12 +926,13 @@ async function readOpened(order: string): Promise<Opened | null | "unknown"> {
 }
 
 /**
- * An order's record and how many times its capture was asked for (watchFirst), in one round trip, for captureOrder:
+ * An order's record and how many times its capture was asked for (watchFirst), in one command, for captureOrder:
  * a return past CAPTURE_TRIES_PER_ORDER then writes nothing at all. The count read exactly (rule 24): none is 0, a
  * string of digits is that number; anything else, or no answer, is "unknown", never 0.
  */
 async function readOpenedAndTries(order: string): Promise<{ opened: Opened | null | "unknown"; tries: number | "unknown" }> {
-  const read = repliesFor(await redisPipeline([["GET", orderKey(order)], ["GET", tryKey(order)]]), 2);
+  const [both] = await redisPipeline([["MGET", orderKey(order), tryKey(order)]]);
+  const read = repliesFor(both, 2);
   if (!read) return { opened: "unknown", tries: "unknown" };
   const count = read[1];
   const tries = count === null ? 0 : typeof count === "string" && /^[0-9]{1,15}$/.test(count) ? Number(count) : "unknown";
@@ -1226,15 +1227,18 @@ export async function captureOrder(store: Store, order: string): Promise<Capture
   };
   if (tries >= CAPTURE_TRIES_PER_ORDER) return standing(order, opened).catch((error) => unread(error, "standing"));
   // Before a try is counted, so an answer that does not read spends none. An earlier try, or another return at this
-  // moment, may have taken the payment: paid, or waiting on PayPal, is said as it is.
-  try {
-    if (await bundleChanged(store, opened)) {
-      const now = await standing(order, opened);
-      return !now.ok && now.reason === "unknown" ? { ok: false, reason: "changed" } : now;
-    }
-  } catch (error) {
+  // moment, may have taken the payment: paid, or waiting on PayPal, is said as it is, also when the product did not read.
+  const changed = await bundleChanged(store, opened).catch((error: unknown) => {
     console.error("whether a PayPal order's bundle changed could not be read", order, error);
-    return { ok: false, reason: "unknown" };
+    return "unread" as const;
+  });
+  if (changed) {
+    const now = await standing(order, opened).catch((error: unknown) => {
+      console.error("where a PayPal order stands could not be read", order, error);
+      return null;
+    });
+    if (now && (now.ok || now.reason !== "unknown")) return now;
+    return { ok: false, reason: now && changed === true ? "changed" : "unknown" };
   }
   // Watched first: no capture is asked for an order the sweep could not find (watchFirst throws on anything unknown,
   // and a record ended since it was read, or less than a day from thirty past its opening, is no order to take a payment

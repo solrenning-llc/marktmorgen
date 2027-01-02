@@ -23,7 +23,8 @@ import { doneLessons, emailKey } from "@/lib/learn";
 import { lessonsInOrder, readCourse } from "@/lib/course";
 import { enroll } from "@/lib/flows";
 import { exactReplies, UnknownReply } from "@/lib/redis-exact";
-import type { Store } from "@/lib/store";
+import { ensureListId, storeRef, type Store } from "@/lib/store";
+import { isSuppressed } from "@/lib/suppression";
 import { FINISH_KEEP_SECONDS } from "@/lib/course-finish-rules";
 
 export { FINISH_KEEP_SECONDS };
@@ -52,12 +53,15 @@ const CLAIM_SECONDS = 3_600;
  * Takes a moment's mark for this invocation, starts its sequences and keeps the mark for good only when they started.
  * When starting failed, the mark goes; if that DEL is not confirmed, the short claim lets the mark lapse within the hour.
  */
-async function claimAndStart(key: string, start: () => Promise<boolean>): Promise<boolean> {
+async function claimAndStart(store: Store, email: string, key: string, start: () => Promise<boolean>): Promise<boolean> {
   const claim = await redisPipeline([["SET", key, "1", "NX", "EX", CLAIM_SECONDS]]);
   if (!confirmedClaim(claim)) return false;
   // Starting the sequences failed on its way (enroll logged it): the mark goes, so the moment can start them when it
   // comes again; a start is claimed per person and sequence, never twice (lib/flows.ts startFlows).
-  if (!(await start())) {
+  // Nor for somebody deleted from the store meanwhile (#4467), or not known not to be: looked at once the mark is there,
+  // so a deletion that begins after this finds it, since it writes their print before it takes the marks.
+  const deleted = await isDeleted(store, email).catch(() => true);
+  if (deleted || !(await start())) {
     await redisPipeline([["DEL", key]]);
     return false;
   }
@@ -65,6 +69,12 @@ async function claimAndStart(key: string, start: () => Promise<boolean>): Promis
   // same moment finds every sequence already claimed for this person and starts nothing twice.
   await redisPipeline([["EXPIRE", key, KEPT_SECONDS]]);
   return true;
+}
+
+/** Whether this person was deleted from the store. A store with no list yet is given one, as a deletion gives one. */
+async function isDeleted(store: Store, email: string): Promise<boolean> {
+  const listId = store.listId ?? (await ensureListId(storeRef(store)))?.listId;
+  return !listId || (await isSuppressed(listId, email));
 }
 
 /** Only a complete, own acknowledgement confirms this invocation took the claim. */
@@ -82,7 +92,7 @@ function confirmedClaim(reply: unknown): boolean {
 export async function noteIfOpened(store: Store, productId: string, courseId: string, email: string): Promise<boolean> {
   try {
     if (!email || !isRedisConfigured()) return false;
-    return await claimAndStart(openedKey(courseId, email), () => enroll(store, email, { joined: false, started: productId }));
+    return await claimAndStart(store, email, openedKey(courseId, email), () => enroll(store, email, { joined: false, started: productId }));
   } catch (error) {
     console.error("noting an opened course failed", error);
     return false;
@@ -102,7 +112,7 @@ export async function noteIfFinished(store: Store, productId: string, courseId: 
     if (!lessons.length) return false;
     const done = await doneLessons(courseId, email);
     if (!lessons.every((id) => done.has(id))) return false;
-    return await claimAndStart(finishedKey(courseId, email), () => enroll(store, email, { joined: false, finished: productId }));
+    return await claimAndStart(store, email, finishedKey(courseId, email), () => enroll(store, email, { joined: false, finished: productId }));
   } catch (error) {
     console.error("noting a finished course failed", error);
     return false;

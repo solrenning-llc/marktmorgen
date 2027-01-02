@@ -2,8 +2,9 @@
  * Once-only emails read their Redis answers exactly (CX-123 rule 24).
  *
  * 1. The affiliate payday email (lib/affiliate-payday.ts): the store's month
- *    is claimed with SET NX before it goes. A claim answered in any other shape
- *    than "OK" or nil is never read as ours: the store is not written to on it.
+ *    is claimed in one script before it goes, while the store is live. A claim
+ *    answered in any other shape than its script's own is never read as ours:
+ *    the store is not written to on it.
  * 2. The usage watch's over-allowance notice (app/api/cron/usage/route.ts):
  *    the list of stores already told is read before anybody is written to. A
  *    list that is not nil or a JSON list of names is never read as "nobody

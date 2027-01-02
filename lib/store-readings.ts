@@ -339,7 +339,7 @@ export async function keptSales(store: Store, now = Date.now(), fresh = false): 
     return withoutErasedBuyers({ listId: guard.listId ?? null }, sales);
     // One added up in another currency is none at all (#4707). One from before the currency was written down says none
     // and is taken as it was: the last of them goes in a day (READING_KEEP_SECONDS).
-  }, now, fresh, guard, (value) => [undefined, store.currency].includes((value as SalesStats | null)?.currency));
+  }, now, fresh, guard, (value) => ((value as SalesStats | null)?.currency ?? store.currency) === store.currency);
   if (!kept) throw new ReadingsUsed();
   return kept;
 }

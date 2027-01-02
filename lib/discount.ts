@@ -200,7 +200,7 @@ export async function findCode(account: string, id: string): Promise<FoundCode> 
 
 export type MadeCode =
   | { ok: true; code: DiscountCode }
-  | { ok: false; reason: "taken" | "stripe" };
+  | { ok: false; reason: "taken" | "stripe" | "unknown" };
 
 /**
  * Makes a code: one coupon, and one promotion code pointing at it.
@@ -209,6 +209,10 @@ export type MadeCode =
  * second call fails, a coupon is left behind with nothing pointing at it — it
  * charges nobody anything and the creator never sees it, which is a better
  * failure than a live code whose discount we could not finish writing.
+ *
+ * "stripe" is only said of a code that was not made. Once the code itself was
+ * asked for, no answer, a server error or an answer that cannot be read is
+ * "unknown": Stripe may have made it (#3969).
  */
 export async function createCode(
   account: string,
@@ -245,6 +249,7 @@ export async function createCode(
     coupon.set("max_redemptions", String(maxRedemptions));
   }
 
+  let asked = false;
   try {
     const made = await onAccount(
       "POST",
@@ -272,6 +277,7 @@ export async function createCode(
       promotion.set("expires_at", String(later.expiresAt));
     }
 
+    asked = true;
     const row = await onAccount(
       "POST",
       account,
@@ -284,7 +290,7 @@ export async function createCode(
     // in from what we just asked for — the same numbers, one call sooner.
     return read
       ? { ok: true, code: { ...read, off: read.off ?? off, duration: read.duration ?? { kind: "once" } } }
-      : { ok: false, reason: "stripe" };
+      : { ok: false, reason: "unknown" };
   } catch (error) {
     // Stripe refuses a second live code with the same word. That is the one
     // failure a creator can act on, so it gets its own answer.
@@ -295,7 +301,8 @@ export async function createCode(
       return { ok: false, reason: "taken" };
     }
     console.error("creating a discount code failed", error);
-    return { ok: false, reason: "stripe" };
+    // Below 500, Stripe itself said no.
+    return { ok: false, reason: asked && !(error instanceof StripeError && error.status < 500) ? "unknown" : "stripe" };
   }
 }
 

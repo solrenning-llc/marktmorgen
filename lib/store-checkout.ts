@@ -1447,8 +1447,9 @@ export async function listSales(store: Store): Promise<SaleList> {
           known?.title ||
           "A product that is no longer listed",
         // Only a whole number of the smallest unit, at least zero, is an amount; anything
-        // else Stripe gave is unknown, never $0.00 nor the odd figure.
-        amount: Number.isSafeInteger(row.amount_total) && (row.amount_total as number) >= 0 ? (row.amount_total as number) : null,
+        // else Stripe gave is unknown, never $0.00 nor the odd figure. So is one whose money does
+        // not read: it is never said to be in dollars (#5189).
+        amount: /^[a-z]{3}$/.test(typeof row.currency === "string" ? row.currency : "") && Number.isSafeInteger(row.amount_total) && (row.amount_total as number) >= 0 ? (row.amount_total as number) : null,
         currency: typeof row.currency === "string" && row.currency ? row.currency : "usd",
         email: typeof email === "string" && email ? email : null,
         paidAt,

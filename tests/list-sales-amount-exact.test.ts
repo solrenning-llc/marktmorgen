@@ -84,6 +84,16 @@ async function main(): Promise<void> {
       is(`${label}: the known sale beside it keeps its exact amount`, neighbor?.amount === 2500, true);
     }
 
+    part("A sale whose money does not read has an unknown amount, and is never said to be in dollars (#5189)");
+    for (const [label, currency] of [["missing", MISSING], ["null", null], ["empty", ""], ["a number", 840], ["a name", "dollars"], ["in capitals", "USD"]] as [string, unknown][]) {
+      const odd: Record<string, unknown> = { ...row("cs_odd_money", 1200, now - 1), currency };
+      if (currency === MISSING) delete odd.currency;
+      rows = [odd, { ...row("cs_known_euro", 2500, now - 2), currency: "eur" }];
+      const list = await listSales(store);
+      is(`${label}: both sales are listed, and only the other one has an amount`, list.state === "ok" && list.sales.map((s) => [s.reference, s.amount]), [["cs_odd_money", null], ["cs_known_euro", 2500]]);
+      is(`${label}: the other one keeps its money`, list.state === "ok" && list.sales[1]?.currency, "eur");
+    }
+
     part("Both screens say an unknown amount is unknown, in a status region, and never format it");
     for (const file of ["app/studio/page.tsx", "app/studio/people/page.tsx"]) {
       const source = readFileSync(file, "utf8");

@@ -35,15 +35,19 @@ export async function tasksKept(statsId: string | null): Promise<number> {
 /**
  * Counts reading the store's buyers, with the studio requests buyerLedger
  * asks for; `said` keeps the sentence of a refusal (the requests used up),
- * so the page says it instead of "could not be read".
+ * so the page says it instead of "could not be read",
+ * and `unsure` that no count was confirmed: it may have been made all the same.
  */
-export function countLedger(store: Store): { count: (units: number) => Promise<boolean>; said: { message: string } } {
-  const said = { message: "" };
+export function countLedger(store: Store): { count: (units: number) => Promise<boolean>; said: { message: string; unsure?: boolean } } {
+  const said: { message: string; unsure?: boolean } = { message: "" };
   return {
     said,
     count: async (units) => {
       const counted = await countUnits(store, units);
-      if (!counted.ok) said.message = counted.message;
+      if (!counted.ok) {
+        said.message = counted.message;
+        said.unsure = counted.reason === "unknown";
+      }
       return counted.ok;
     },
   };

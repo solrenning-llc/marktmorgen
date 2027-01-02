@@ -93,12 +93,30 @@ async function main(): Promise<void> {
   await redisPipeline([["SET", studioKey()!, String(allowanceFor(store, "studio") - 10)], ["SET", ...large]]);
   stripeCalls = 0;
   const partly = await draw();
-  is("the copy's 3 are counted, Stripe is not read, and both are said", [stripeCalls, await used(), partly.includes(`This needs ${BUYER_LEDGER_UNITS} of your studio requests, and only 7 are left.`), partly.includes("This try used 3 of your studio requests")], [0, allowanceFor(store, "studio") - 7, true, true]);
+  is("the copy's 3 are counted, Stripe is not read, and both are said", [stripeCalls, await used(), partly.includes(`This needs ${BUYER_LEDGER_UNITS} of your studio requests, and only 7 are left.`), partly.includes("This try used at least 3 of your studio requests")], [0, allowanceFor(store, "studio") - 7, true, true]);
   await redisPipeline([["SET", studioKey()!, "1"], ["SET", ...large]]);
   stripeDown = true;
   const both = await draw();
   is("with enough left and Stripe failing, the two counts are said together", [await used(), both.includes(`This try used ${3 + BUYER_LEDGER_UNITS} of your studio requests`)], [1 + 3 + BUYER_LEDGER_UNITS, true]);
   stripeDown = false;
+  await forgetCopy();
+
+  part("When the count is made but its answer is lost");
+  const whole = redis.pipeline;
+  for (const [what, copy, took] of [["with no copy", [], "This try may still have used some of your studio requests."], ["after a large copy was counted", [["SET", ...large]], "This try used at least 3 of your studio requests, and opening this page again can use as many or more."]] as const) {
+    await forgetCopy();
+    await redisPipeline([["SET", studioKey()!, "1"], ...copy.map((c) => [...c])]);
+    stripeCalls = 0;
+    redis.pipeline = (async (commands: (string | number)[][]) => {
+      const answer = await whole.call(redis, commands);
+      // The count of the reading from Stripe alone: the page's other counts are smaller.
+      if (commands.some((c) => c.some((part) => String(part).startsWith("nl:allow:studio:")) && c.some((part) => String(part) === String(BUYER_LEDGER_UNITS)))) throw new Error("the answer was lost");
+      return answer;
+    }) as typeof redis.pipeline;
+    const lost = await draw();
+    redis.pipeline = whole;
+    is(`${what}: Stripe is not read, the count stays, and what is not known is said`, [stripeCalls, await used(), lost.includes("This can&#x27;t be counted right now."), lost.includes(took)], [0, 1 + (copy.length ? 3 : 0) + BUYER_LEDGER_UNITS, true, true]);
+  }
   await forgetCopy();
 
   part("When the size of the buyers' copy cannot be read, so nothing was counted");

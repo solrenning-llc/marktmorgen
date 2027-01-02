@@ -29,7 +29,7 @@ export async function DealChannelsLoader({ store, deals, stages }: { store: Stor
   };
   const ledger = await buyerLedger(store, count).catch(() => null);
   const result = ledger ? dealsByChannel(deals, stages, (email) => ledger.buyers.get(email)?.channel ?? null, ledger.partial) : null;
-  return <DealChannelsTable result={result} currency={store.currency} note={counting.said.message} took={took.units} />;
+  return <DealChannelsTable result={result} currency={store.currency} note={counting.said.message} took={took.units} unsure={counting.said.unsure} />;
 }
 
 /** What the page shows while the ledger is read. */
@@ -53,8 +53,11 @@ export function DealChannelsWaiting() {
  * reader says each figure with its channel and its kind; the words say what
  * the numbers are and are not.
  */
-export function DealChannelsTable({ result, currency, note, took = 0 }: { result: DealChannels | null; currency: string; note?: string; took?: number }) {
-  const used = took > 0 ? ` This try used ${took} of your studio requests, and opening this page again can use as many or more.` : "";
+export function DealChannelsTable({ result, currency, note, took = 0, unsure = false }: { result: DealChannels | null; currency: string; note?: string; took?: number; unsure?: boolean }) {
+  // After a count that was refused or not confirmed (`note`), more than `took` may have stayed counted.
+  const used = took > 0
+    ? ` This try used ${note ? "at least " : ""}${took} of your studio requests, and opening this page again can use as many or more.`
+    : unsure ? " This try may still have used some of your studio requests." : "";
   return (
     <section aria-labelledby="deal-channels-title" className="mt-10">
       <h2 id="deal-channels-title" className="t-h3">

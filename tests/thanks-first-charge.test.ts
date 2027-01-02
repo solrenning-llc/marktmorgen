@@ -32,11 +32,11 @@ async function main(): Promise<void> {
   const now = Math.floor(Date.now() / 1000);
 
   /** Which of the four prices the page names, for an order with this metadata. */
-  const named = async (metadata: Record<string, string>, more: object): Promise<string[]> => {
+  const named = async (metadata: Record<string, string>, more: object, subscription: unknown = "sub_kilnmember01"): Promise<string[]> => {
     answerOrder({
       state: "paid", product, option: null, file: null, link: null, amount: 0, email: "buyer@example.com", secondsLeft: 86_400, call: null,
       bumps: [], items: null, created: now, upsellKey: null, plan: null, buyerKey: null, news: false, clicks: false,
-      trialDays: 0, firstChargeAt: 0, endsAfter: 0, answers: [], record: { id: SESSION, metadata }, membership: null, reference: SESSION,
+      trialDays: 0, firstChargeAt: 0, endsAfter: 0, answers: [], record: { id: SESSION, metadata, subscription }, membership: null, reference: SESSION,
       gift: null, group: null, preorder: false, currency: "usd", reusable: false, ...more,
     } as never);
     answering(new Request(`https://marktmorgen.com/@kiln/thanks?session_id=${SESSION}`, { headers: { "x-forwarded-for": "203.0.113.9" } }));
@@ -54,6 +54,14 @@ async function main(): Promise<void> {
   is("paid yearly: the $200 of its checkout", await named({ trial_days: "7", every: "year", first_cents: "20000" }, trial), ["$200"]);
   is("paid monthly: the $20 of its checkout", await named({ trial_days: "7", first_cents: "2000" }, trial), ["$20"]);
   is("an order that keeps no figure names none", await named({ trial_days: "7", every: "year" }, trial), []);
+
+  part("The subscription sent with the order");
+  const at = (...amounts: unknown[]) => ({ id: "sub_kilnmember01", items: { data: amounts.map((unit_amount) => ({ price: { unit_amount } })) } });
+  const bought = { trial_days: "7", first_cents: "2000" };
+  is("still as it was bought: $20", await named(bought, trial, at(2000)), ["$20"]);
+  is("switched in its free trial: the $200 it has now, not the $20 it was bought at", await named(bought, trial, at(20000)), ["$200"]);
+  for (const price of [undefined, null, 0, -2000, 2000.5, "2000"]) is(`a price of ${JSON.stringify(price)}: none is named`, await named(bought, trial, at(price)), []);
+  is("no price at all: none is named", [await named(bought, trial, at()), await named(bought, trial, { id: "sub_kilnmember01" })], [[], []]);
 
   part("Moved from another platform");
   const moved = { firstChargeAt: now + 20 * 86_400 };

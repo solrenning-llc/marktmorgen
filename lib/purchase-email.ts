@@ -451,7 +451,7 @@ function renderConfirmation(store: Store, session: SessionRecord, nowSeconds: nu
 
   if (product.recurring) {
     // The first charge is what the checkout made it, whatever the product costs now (lib/yearly-price.ts).
-    const firstCents = firstChargeCents(session.metadata);
+    const firstCents = firstChargeCents(session.metadata, session.subscription);
     if (firstChargeAt) {
       if (firstCents !== null) lines.push("", words.movedCharge(said.money(firstCents), store.tax.enabled && !store.tax.included, said.date(firstChargeAt * 1000)));
     } else if (trialDays > 0 && firstCents !== null) {

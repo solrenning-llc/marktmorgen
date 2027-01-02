@@ -70,11 +70,16 @@ export function yearlySaving(monthlyCents: number, yearly: Yearly): number {
 export const FIRST_CENTS_KEY = "first_cents";
 
 /**
- * The price of the first charge after a membership's free trial, or on the day a moved one renews: the one its checkout
- * was made with, kept on the order (#4644, #4723), never the one the product has now. Null when the order keeps none that
- * reads: the amount is then left unsaid.
+ * The price of the first charge after a membership's free trial, or on the day a moved one renews: the one that its
+ * subscription has, where Stripe sent it with the order, since the member may have switched in the trial; otherwise the
+ * one its checkout was made with, kept on the order. Never the one the product has now (#4644, #4723). Null when it does
+ * not read: the amount is then left unsaid.
  */
-export function firstChargeCents(metadata: unknown): number | null {
+export function firstChargeCents(metadata: unknown, subscription: unknown): number | null {
+  if (subscription && typeof subscription === "object") {
+    const price = (subscription as { items?: { data?: { price?: { unit_amount?: unknown } | null }[] } }).items?.data?.[0]?.price?.unit_amount;
+    return typeof price === "number" && Number.isSafeInteger(price) && price > 0 ? price : null;
+  }
   const kept = (metadata as Record<string, unknown> | null | undefined)?.[FIRST_CENTS_KEY];
   return typeof kept === "string" && /^[1-9][0-9]{0,11}$/.test(kept) ? Number(kept) : null;
 }

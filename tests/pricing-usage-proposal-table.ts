@@ -74,8 +74,9 @@ export function figuresBefore553(tier: Tier): Record<Printed, number[]> {
 export const PRICE_POINTS: Record<Tier, number[]> = {
   // 7_900 to 19_900 since 4 November 2026 (C4-4): with the private calendar feed's and the store readings' own cost lines, no point up to $69 reaches the share; looked at only, nothing proposed is in force.
   creator: [2_900, 3_500, 3_900, 4_900, 5_900, 6_900, 7_900, 8_900, 9_900, 12_900, 14_900, 16_900, 19_900],
-  pro: [9_900, 12_900, 14_900, 19_900, 24_900, 29_900, 44_900],
-  scale: [19_900, 24_900, 29_900, 34_900, 39_900, 49_900, 99_900],
+  // 54_900 up and 119_900 up since 24 December 2026: every cost line a correction adds (what a deletion or a claim now does) lowers the share at each point, Studio's list was close to having none and Scale's was next, both with only today's price left on them.
+  pro: [9_900, 12_900, 14_900, 19_900, 24_900, 29_900, 44_900, 54_900, 64_900, 79_900],
+  scale: [19_900, 24_900, 29_900, 34_900, 39_900, 49_900, 99_900, 119_900, 149_900],
 };
 /** The year at ten monthly payments. */
 export const yearOf = (monthCents: number) => monthCents * 10;
@@ -139,6 +140,17 @@ export type PlanPoint = {
   month: UnitResult | null;
   year: UnitResult | null;
 };
+/** What each plan would include at a competitor's price; one that cannot keep the floor with its room there, with no per-use figure but its video hours, is said so, never as 0.0%. */
+function atAnchor(anchor: Record<Tier, number>): string {
+  const points = TIERS.map((t) => ({ name: PLAN_TITLES[t], share: pointAt(t, anchor[t]).share }));
+  const can = points.filter((one) => one.share !== null).map((one) => `${one.name} ${((one.share ?? 0) * 100).toFixed(1)}%`);
+  const cannot = points.filter((one) => one.share === null).map((one) => one.name);
+  return [
+    can.length ? `of #553's per-use figures the plans would include: ${can.join(", ")}. The rest would be bought in packs, which is HighLevel's own shape (its plans include no email at all)` : "",
+    cannot.length ? `with the video hours included and no other per-use figure, 60% with the room this page asks for is not kept on: ${cannot.join(", ")}` : "",
+  ].filter(Boolean).join("; ");
+}
+
 /** At a monthly price: the largest uniform share of every #553 per-use figure that keeps 60% with room on the month and the year at ten. */
 export function pointAt(tier: Tier, monthCents: number): PlanPoint {
   const none = includedAt(tier, 0);
@@ -303,8 +315,13 @@ export function renderPricingUsageProposal(): string {
   push("");
   push("## What it changes, in one paragraph");
   push("");
-  push(`Today (PR #553) each plan is priced so that every allowance used in full keeps 60%: Store ${usd(PLAN_PRICES.creator.month)}, Studio ${usd(PLAN_PRICES.pro.month)}, Scale ${usd(PLAN_PRICES.scale.month)} a month, two to four and a half times the competitor plan a buyer sets it beside. The model proposed here, after HighLevel's (a base price, usage charged on top): each plan at an entry price, a smaller included amount of the eight resources that cost money per use (visits, orders, list emails, AI, storage, video hours, access emails, store emails), and every unit above it sold in prepaid packs, each of which keeps 60% on its own. Every limit that costs nothing per use (products, lessons, forms, team, pipelines, 0% of a sale) is kept. **The included amounts are cut, which the owner's rule of 18 October 2026 (\"não remover limites visíveis\") does not allow without his decision**: the limit is not removed (a pack raises it in the same window), but the figure printed as included is lower than #553's.`);
+  push(`When this was written (PR #553) each plan was priced so that every allowance used in full kept 60% at the costs of that day: Store ${usd(PLAN_PRICES.creator.month)}, Studio ${usd(PLAN_PRICES.pro.month)}, Scale ${usd(PLAN_PRICES.scale.month)} a month, two to four and a half times the competitor plan a buyer sets it beside. The model proposed here, after HighLevel's (a base price, usage charged on top): each plan at an entry price, a smaller included amount of the eight resources that cost money per use (visits, orders, list emails, AI, storage, video hours, access emails, store emails), and every unit above it sold in prepaid packs, each of which keeps 60% on its own. Every limit that costs nothing per use (products, lessons, forms, team, pipelines, 0% of a sale) is kept. **The included amounts are cut, which the owner's rule of 18 October 2026 (\"não remover limites visíveis\") does not allow without his decision**: the limit is not removed (a pack raises it in the same window), but the figure printed as included is lower than #553's.`);
   push("");
+  const notLower = TIERS.filter((t) => recommended(t).monthCents >= PLAN_PRICES[t].month);
+  if (notLower.length) {
+    push(`**At today's costs, no price tried here below the one in force keeps this page's 60% for ${notLower.map((t) => PLAN_TITLES[t]).join(", ")}.** That 60% for each customer is the rule this proposal was written under. The rule in force since 27 October 2026 asks that no customer be served at a loss, and this page does not say whether a lower price does that. Of the prices this page tries, the lowest that keeps the floor and includes ${MIN_INCLUDED_SHARE * 100}% of the per-use figures is now at or above the price in force: ${notLower.map((t) => `${PLAN_TITLES[t]} ${usd(recommended(t).monthCents)} against ${usd(PLAN_PRICES[t].month)}`).join(", ")}. A price between two of them was not tried, and may keep it. Where this page says "entry price", "lower price" or "recommended", read it with that.`);
+    push("");
+  }
   push("## The structure that decides every figure");
   push("");
   const r29 = unitUnder(2_900, 0, SIZING_READING, true);
@@ -330,7 +347,7 @@ export function renderPricingUsageProposal(): string {
     push("| Monthly / yearly price | Share of #553's per-use figures included | Net, monthly | Net, yearly | Net a customer, a month | To equal one #553 customer |");
     push("| --- | --- | --- | --- | --- | --- |");
     for (const p of grid(t)) {
-      if (p.share === null) { push(`| ${usd(p.monthCents)} / ${usd(yearOf(p.monthCents))} | cannot keep 60% with only the video hours included | — | — | — | — |`); continue; }
+      if (p.share === null) { push(`| ${usd(p.monthCents)} / ${usd(yearOf(p.monthCents))} | cannot keep 60% with its room, with only the video hours included | — | — | — | — |`); continue; }
       push(`| ${usd(p.monthCents)} / ${usd(yearOf(p.monthCents))}${p.monthCents === recommended(t).monthCents ? " **(recommended)**" : ""} | ${(p.share * 100).toFixed(1)}% | ${pctOf(p.month!.netBps)} | ${pctOf(p.year!.netBps)} | ${usd2(p.month!.netCents)} | ${(today.netCents / p.month!.netCents).toFixed(2)} |`);
     }
     push("");
@@ -338,7 +355,7 @@ export function renderPricingUsageProposal(): string {
   push(`**The rule for the recommended point**: the lowest price on the list at which every per-use figure is at least ${MIN_INCLUDED_SHARE * 100}% of #553's (before rounding down) on both intervals. A lower price wins the comparison beside the competitor's card; below ${MIN_INCLUDED_SHARE * 100}% the plan includes too little to read as a plan; everything above the included amount is sold in packs at 60% or more, so a heavy user pays for what they use. This is a rule, not a measurement: the price that maximizes profit depends on how many creators buy at each price, which is unknown until sales open. The table above gives the owner the figure to judge it by (customers needed to equal one #553 customer).`);
   push("");
   const anchor: Record<Tier, number> = { creator: 3_500, pro: 9_900, scale: 24_900 };
-  push(`At the competitor's own price instead (Store ${usd(anchor.creator)}, the lowest that keeps 60% at all, Stan being $29; Studio ${usd(anchor.pro)}, Stan Creator Pro's; Scale ${usd(anchor.scale)}, Kajabi Growth's), each plan would include ${TIERS.map((t) => `${PLAN_TITLES[t]} ${((pointAt(t, anchor[t]).share ?? 0) * 100).toFixed(1)}%`).join(", ")} of #553's per-use figures: nearly everything would be bought in packs, which is HighLevel's own shape (its plans include no email at all).`);
+  push(`Beside the competitors' own prices instead (Store ${usd(anchor.creator)}, which is above Stan's $29; Studio ${usd(anchor.pro)}, Stan Creator Pro's; Scale ${usd(anchor.scale)}, Kajabi Growth's), ${atAnchor(anchor)}.`);
   push("");
   push("## The proposed plans");
   push("");

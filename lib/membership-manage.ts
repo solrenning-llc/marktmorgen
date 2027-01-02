@@ -688,12 +688,13 @@ export function endsAtOf(sub: SubRow): number | null {
  * that is not whole cannot say one is not there: the page then shows Stripe's
  * own page to manage them, and an action ends in its error, never in "gone".
  */
-export async function subsOf(store: Store, grant: Grant): Promise<SubRow[]> {
+export async function subsOf(store: Store, grant: Grant, mostBytes = 0): Promise<SubRow[]> {
   const handles = saleHandles(store);
   const listed: unknown = await onAccount(
     "GET",
     grant.a,
     `/subscriptions?customer=${encodeURIComponent(grant.c)}&status=all&limit=20`,
+    undefined, undefined, undefined, undefined, mostBytes,
   );
   const page = readStripePage(
     listed,
@@ -725,10 +726,10 @@ export type OwnedSub = { sub: SubRow; grant: Grant };
  * could not be read is answered as `unread` (the first failure), never as no membership; `more` when the link
  * says customers past its record may hold more.
  */
-export async function ownedSubsOf(store: Store, grant: Grant): Promise<{ subs: OwnedSub[]; unread: unknown; more: boolean }> {
+export async function ownedSubsOf(store: Store, grant: Grant, mostBytes = 0): Promise<{ subs: OwnedSub[]; unread: unknown; more: boolean }> {
   const lists = await Promise.allSettled(customersOf(grant).map(async (customer) => {
     const own: Grant = { a: grant.a, c: customer, h: grant.h };
-    return (await subsOf(store, own)).map((sub) => ({ sub, grant: own }));
+    return (await subsOf(store, own, mostBytes)).map((sub) => ({ sub, grant: own }));
   }));
   const failed = lists.find((list) => list.status === "rejected");
   return {
@@ -742,9 +743,10 @@ export async function ownedSubsOf(store: Store, grant: Grant): Promise<{ subs: O
  * One membership of the link's, with the customer who holds it; null only when every customer the link manages
  * was read whole and none holds it. A membership not found while one of them could not be read, or while the
  * link says there may be more, throws, so an action ends in its error and never in "not yours" or "gone".
+ * `mostBytes`: a customer's list heavier than this is not read whole, as one that could not be read (0: no such limit).
  */
-export async function ownedSub(store: Store, grant: Grant, subscription: string): Promise<OwnedSub | null> {
-  const { subs, unread, more } = await ownedSubsOf(store, grant);
+export async function ownedSub(store: Store, grant: Grant, subscription: string, mostBytes = 0): Promise<OwnedSub | null> {
+  const { subs, unread, more } = await ownedSubsOf(store, grant, mostBytes);
   const found = subs.find((owned) => owned.sub.id === subscription);
   if (found) return found;
   if (unread) throw unread;

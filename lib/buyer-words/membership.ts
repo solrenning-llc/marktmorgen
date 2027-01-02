@@ -43,6 +43,10 @@ const en = {
       title: "Something went wrong on our side",
       body: "Nothing was changed. Try again in a moment.",
     },
+    "switch-limited": {
+      title: "The switch was not made",
+      body: "Nothing was changed. This store cannot take this request right now. Try again later. If it still does not go through, reply to your order confirmation email and it reaches the store.",
+    },
     unconfirmed: {
       title: "We could not confirm the switch",
       body: "Stripe's answer did not say whether it went through. Look at your membership below before you try again: it shows the plan you are on now.",
@@ -432,6 +436,10 @@ const es: MembershipWords = {
       title: "Algo salió mal por nuestra parte",
       body: "No se cambió nada. Vuelve a intentarlo en un momento.",
     },
+    "switch-limited": {
+      title: "No se hizo el cambio",
+      body: "No se cambió nada. Esta tienda no puede aceptar esta solicitud en este momento. Vuelve a intentarlo más tarde. Si sigue sin funcionar, responde al email de confirmación de tu pedido y le llegará a la tienda.",
+    },
     unconfirmed: {
       title: "No pudimos confirmar el cambio",
       body: "La respuesta de Stripe no dijo si se hizo. Mira tu membresía abajo antes de intentarlo de nuevo: muestra el plan que tienes ahora.",
@@ -798,6 +806,10 @@ const fr: MembershipWords = {
     error: {
       title: "Un problème est survenu de notre côté",
       body: "Rien n'a été modifié. Réessayez dans un instant.",
+    },
+    "switch-limited": {
+      title: "Le changement n'a pas été fait",
+      body: "Rien n'a été modifié. Cette boutique ne peut pas accepter cette demande pour le moment. Réessayez plus tard. Si cela ne fonctionne toujours pas, répondez à l'e-mail de confirmation de votre commande et il parviendra à la boutique.",
     },
     unconfirmed: {
       title: "Nous n'avons pas pu confirmer le changement",
@@ -1175,6 +1187,10 @@ const de: MembershipWords = {
     error: {
       title: "Bei uns ist etwas schiefgelaufen",
       body: "Es wurde nichts geändert. Versuchen Sie es gleich noch einmal.",
+    },
+    "switch-limited": {
+      title: "Der Wechsel wurde nicht ausgeführt",
+      body: "Es wurde nichts geändert. Dieser Shop kann diese Anfrage gerade nicht annehmen. Versuchen Sie es später noch einmal. Wenn es dann immer noch nicht klappt, antworten Sie auf die E-Mail mit Ihrer Bestellbestätigung, dann erreicht Ihre Nachricht den Shop.",
     },
     unconfirmed: {
       title: "Wir konnten den Wechsel nicht bestätigen",
@@ -1564,6 +1580,10 @@ const it: MembershipWords = {
       title: "Qualcosa è andato storto da parte nostra",
       body: "Non è stato modificato nulla. Riprova tra un momento.",
     },
+    "switch-limited": {
+      title: "Il cambio non è stato fatto",
+      body: "Non è stato modificato nulla. Questo negozio non può accettare questa richiesta in questo momento. Riprova più tardi. Se ancora non funziona, rispondi all'email di conferma del tuo ordine e arriverà al negozio.",
+    },
     unconfirmed: {
       title: "Non abbiamo potuto confermare il cambio",
       body: "La risposta di Stripe non diceva se è andato a buon fine. Guarda la tua iscrizione qui sotto prima di riprovare: mostra il piano che hai adesso.",
@@ -1937,6 +1957,10 @@ const nl: MembershipWords = {
       title: "Er ging bij ons iets mis",
       body: "Er is niets gewijzigd. Probeer het zo opnieuw.",
     },
+    "switch-limited": {
+      title: "De overstap is niet gedaan",
+      body: "Er is niets gewijzigd. Deze winkel kan deze aanvraag nu niet aannemen. Probeer het later opnieuw. Lukt het dan nog niet, beantwoord dan de bevestigingsmail van je bestelling, dan komt je bericht bij de winkel aan.",
+    },
     unconfirmed: {
       title: "We konden de wissel niet bevestigen",
       body: "Het antwoord van Stripe zei niet of die gelukt is. Kijk hieronder naar je lidmaatschap voordat je het opnieuw probeert: daar staat het abonnement dat je nu hebt.",
@@ -2306,6 +2330,10 @@ const pt: MembershipWords = {
     error: {
       title: "Algo correu mal do nosso lado",
       body: "Nada foi alterado. Tente novamente daqui a pouco.",
+    },
+    "switch-limited": {
+      title: "A mudança não foi feita",
+      body: "Nada foi alterado. Esta loja não pode aceitar este pedido neste momento. Tente novamente mais tarde. Se ainda assim não funcionar, responda ao email de confirmação da sua encomenda e a mensagem chega à loja.",
     },
     unconfirmed: {
       title: "Não conseguimos confirmar a mudança",

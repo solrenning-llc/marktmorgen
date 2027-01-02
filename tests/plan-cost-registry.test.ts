@@ -56,10 +56,12 @@ import { CRM_VALUE_MOST_BYTES, CRM_VALUE_SAVE_BYTES, CRM_VALUE_SAVE_COMMANDS, CR
 import { MAX_FIELD_OPTION, MAX_FIELD_OPTIONS, MAX_FIELD_VALUE } from "@/lib/crm-rules";
 import { STUDIO_REQUEST_BYTES, flowHistoryUnits, keepVersionBytes, listVersionsBytes, restoreBytes, restoreTryBytes } from "@/lib/flow-versions-rules";
 import { MAX_PERSON_TASKS, MAX_STORE_TASKS } from "@/lib/person-tasks";
-import { ADD_ON_LINES, ASSIST_REMIND_READ, POLL_VOTE_READ, CERTIFICATE_PDF_READ, PRODUCT_CARD_READ, PATH_REMINDER_PUSH, PATH_BOARD_JOIN, PATH_BOARD_PRIVACY, PATH_PAGE, PATH_STUDIO_PAGE, PATH_READ, COST_LINES, EMAIL_SITES, KIND_LINES, NEXT_OFFER_READ, NOT_A_COST, SHELF_READ, OPEN, PER_PAYMENT_LINES, PICTURE_READ, SCOPES, UNIT_COST, nonPayingWorst, request, SHORT_LINK_OPEN_READ } from "./plan-cost-registry";
+import { ADD_ON_LINES, ASSIST_REMIND_READ, switchRead, POLL_VOTE_READ, CERTIFICATE_PDF_READ, PRODUCT_CARD_READ, PATH_REMINDER_PUSH, PATH_BOARD_JOIN, PATH_BOARD_PRIVACY, PATH_PAGE, PATH_STUDIO_PAGE, PATH_READ, COST_LINES, EMAIL_SITES, KIND_LINES, NEXT_OFFER_READ, NOT_A_COST, SHELF_READ, OPEN, PER_PAYMENT_LINES, PICTURE_READ, SCOPES, UNIT_COST, nonPayingWorst, request, SHORT_LINK_OPEN_READ } from "./plan-cost-registry";
 import { SHORT_LINK_OPEN_UNITS } from "@/lib/short-link-open-rules";
 import { MAX_FUNNEL_PAGES } from "@/lib/page-funnel";
 import { NEXT_OFFER_REQUEST_UNITS } from "@/lib/next-offer-rules";
+import { MANAGE_CUSTOMERS_MAX } from "@/lib/membership-manage";
+import { switchRequestUnits } from "@/lib/tier-switch";
 import { CART_OFFER_REQUEST_UNITS } from "@/lib/cart-offers";
 import { RETURNING_CODE_REQUEST_UNITS } from "@/lib/returning-code";
 import { SHELF_REQUEST_UNITS } from "@/lib/course-shelf";
@@ -338,6 +340,13 @@ test("the units a figure is taken in cost at least what they stand for", () => {
     assert.ok(month > 0, `the drip job's month for ${tier} is never zero`);
     assert.equal(COST_LINES.find((line) => line.id === "drip-start-read")?.monthlyUsd(tier), month, `the drip job's start reads are a ${tier} plan line`);
     console.log(`the drip job's start reads for one ${tier} store: $${month.toFixed(4)} a month at most (plan line drip-start-read)`);
+  }
+  // The press that switches a membership is switchRequestUnits public requests, by the link's customers, taken before it begins: more than its
+  // commands, its waits on Stripe and the lists it reads cost.
+  for (let customers = 1; customers <= MANAGE_CUSTOMERS_MAX; customers += 1) {
+    const units = switchRequestUnits(customers), cost = switchRead(customers);
+    assert.ok(units * laterPageCost() >= cost, `${customers} customers: ${units} x ${laterPageCost()} < ${cost}`);
+    if (customers === 1 || customers === MANAGE_CUSTOMERS_MAX) console.log(`a membership switched, ${customers} of the link's customers: $${cost.toFixed(6)} at most, counted as ${units} requests at $${laterPageCost().toFixed(6)}`);
   }
   // Opening a come-back link's checkout reads whether the person has a membership still running (lib/winback-send.ts): WINBACK_OPEN_REQUEST_UNITS
   // public requests, taken before it, more than its calls to the creator's Stripe account cost.

@@ -21,6 +21,9 @@ def script(path, name):
 def main():
     if os.environ.get("MARKTMORGEN_REDIS_INTEGRATION") != "1":
         raise RuntimeError("Run only against dedicated CI Redis on loopback port 16379")
+    # Kept as its own small suite; run by the CI's list through this file.
+    from test_take_whole_redis import main as take_whole_main
+    take_whole_main()
     root = Path(__file__).resolve().parents[1]
     share = script(root / "lib/funnel-share-store.ts", "CREATE_SHARE")
     section = script(root / "lib/saved-block-store.ts", "SAVE_SECTION")

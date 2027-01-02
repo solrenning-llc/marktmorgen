@@ -2115,6 +2115,32 @@ export class MemoryRedis {
           this.run(["SET", receipt, to, "EX", seconds]);
           return 1;
         }
+        // lib/traffic.ts TAKE_WHOLE: units counted in the window and in the connection's share only when both have room for all.
+        if (key.startsWith("-- marktmorgen:take-whole:v1\n") && args[0] === "2" && args.length === 8) {
+          const [, count, shares, units, limit, keep, field, most] = args;
+          const whole = (held: unknown, what: string) => {
+            if (held !== null && (!/^(0|-?[1-9]\d*)$/.test(String(held)) || String(held).length > 15)) throw new Error(`take-whole: ${what}`);
+            return Number(held ?? 0);
+          };
+          this.scriptCalls += 1;
+          const held = this.run(["GET", count]);
+          if (whole(held, "count") + Number(units) > Number(limit)) return -1;
+          if (field !== "") {
+            this.scriptCalls += 1;
+            if (whole(this.run(["HGET", shares, field]), "share") + Number(units) > Number(most)) return -2;
+            this.scriptCalls += 1;
+            this.run(["HINCRBY", shares, field, units]);
+            this.scriptCalls += 1;
+            this.run(["EXPIRE", shares, keep]);
+          }
+          this.scriptCalls += 1;
+          const n = this.run(["INCRBY", count, units]);
+          if (held === null) {
+            this.scriptCalls += 1;
+            this.run(["EXPIRE", count, keep]);
+          }
+          return n;
+        }
         // lib/team.ts KEEP_LOG_IF_LIVE: the reference and erasing fence are checked at the personal write.
         if (key.startsWith("-- marktmorgen:team-log-live:v1\n") && args[0] === "3" && args.length === 8) {
           const [, identity, erasing, log, ref, field, entry, limit] = args;

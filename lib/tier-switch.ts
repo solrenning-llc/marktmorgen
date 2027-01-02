@@ -249,6 +249,20 @@ export function refusedUnapplied(error: unknown): error is StripeError {
 }
 
 /**
+ * What one press of "Switch now" takes of the store's public requests, tiers and yearly alike: its commands,
+ * SWITCH_COMMANDS at the most with every try at a lock somebody else holds, the five seconds of those tries, and up to
+ * SWITCH_STRIPE_WAITS waits on the creator's Stripe account, one after another, each as long as STRIPE_TIMEOUT_MS lets
+ * it be. The lists of the link's customers are read side by side: one wait, and up to SWITCH_LIST_BYTES for each. The
+ * route takes one before it looks at the link, as every button of the member's page does, and the rest once the link
+ * is good, before the switch. Held above that cost in tests/plan-cost-registry.test.ts; the commands and the calls to
+ * Stripe are counted in tests/plan-switch-idempotency.test.ts.
+ */
+export const SWITCH_COMMANDS = 60;
+export const SWITCH_STRIPE_WAITS = 5;
+export const SWITCH_LIST_BYTES = 1_000_000;
+export const switchRequestUnits = (customers: number): number => 16 + Math.ceil(customers / 2);
+
+/**
  * After an unconfirmed switch the membership's lock is held a full 60 seconds from that answer (withLock, keepFullTerm,
  * whatever the reads before the charge took) and left to run out rather than let go: a new preview, whose new second makes a new key, is "busy" while the first
  * request may still be running at Stripe, and is read again afterwards.
@@ -302,7 +316,7 @@ async function find(store: Store, token: string, subscription: string, target: s
   const link = await grantOf(store, token);
   if (!link) return { reason: "expired" };
   // Among every customer the link manages; `grant` is then the one who holds it (R43 F1 on #2985).
-  const owned = await ownedSub(store, link, subscription);
+  const owned = await ownedSub(store, link, subscription, SWITCH_LIST_BYTES);
   const sub = owned?.sub;
   const grant = owned?.grant ?? link;
   // Not this member's, not this store's, or no longer running: one answer for all.

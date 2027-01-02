@@ -24,6 +24,8 @@ let jPreviewPartial = false;
  */
 import { askFits, affiliateMonthsLeft, parseYearlyAsk, yearlyChoice } from "@/lib/yearly-switch-rules";
 import { YEARLY_TARGET, grantFor, mintYearlyLink, previewYearly, switchYearly, yearlyPriceBody } from "@/lib/yearly-switch";
+import { SWITCH_LIST_BYTES, switchRequestUnits } from "@/lib/tier-switch";
+import { requestLimitFor } from "@/lib/traffic-rules";
 import { askStore, yearlyAskEmail, yearlyAsksThisMonth } from "@/lib/yearly-ask";
 import { membershipsFor, requestManageLink } from "@/lib/membership-manage";
 import { upsertContact } from "@/lib/contacts";
@@ -37,7 +39,9 @@ import { TEST_CONSENT, withConsent } from "./digital-consent-fixture";
 import { consentMetaValue } from "@/lib/digital-consent";
 import { NextRequest } from "next/server";
 import { POST as switchRoute } from "@/app/api/store/manage/switch/route";
+import ManagePage from "@/app/[handle]/manage/page";
 import { skipWaits } from "./skip-waits";
+import { LANGUAGES, type LanguageCode } from "@/lib/store-language";
 // The pauses between a held lock's tries and between list batches pass at once, the clock moved on by each (tests/skip-waits.ts).
 skipWaits(["takeLock", "paced"]);
 
@@ -52,6 +56,8 @@ const calls: { method: string; path: string; body: URLSearchParams }[] = [];
 let product = "";
 let subs: Record<string, unknown>[] = [];
 let declined = false;
+/** Presses of other connections: ten in ten minutes is all that one has. */
+let shiftAddress = 0;
 
 const member = (id: string, customer: string, email: string, over: Record<string, unknown> = {}) => ({
   id,
@@ -201,7 +207,7 @@ async function main(): Promise<void> {
     if (consent) withConsent(form);
     return switchRoute(new NextRequest("https://marktmorgen.com/api/store/manage/switch", {
       method: "POST",
-      headers: { Host: "marktmorgen.com", Origin: "https://marktmorgen.com", "Content-Type": "application/x-www-form-urlencoded", "x-forwarded-for": "203.0.113.9" },
+      headers: { Host: "marktmorgen.com", Origin: "https://marktmorgen.com", "Content-Type": "application/x-www-form-urlencoded", "x-forwarded-for": `203.0.113.${9 + shiftAddress}` },
       body: form.toString(),
     }));
   };
@@ -210,6 +216,92 @@ async function main(): Promise<void> {
   const where = new URL(sentBack.headers.get("location") ?? "https://x.invalid/");
   is("the button without the box: back to the same move, the box saying what is missing", [sentBack.status, where.pathname, where.searchParams.get("to"), where.searchParams.get("sub"), where.searchParams.get("consent")], [303, "/@harbor/manage/switch", YEARLY_TARGET, "sub_Dana00000001", "needed"]);
   is("and nothing sent to Stripe", calls.slice(unasked).filter((c) => c.method === "POST").length, 0);
+
+  part("What one press takes of the store's public requests (GPT-6.1 Terra on #6055)");
+  {
+    const real = redis.pipeline.bind(redis);
+    /** What the script that takes them answers in place of its count. */
+    let instead: unknown = undefined;
+    let linksRead = 0, unreadLink = 0;
+    redis.pipeline = (async (batch: Parameters<typeof real>[0]) => {
+      linksRead += batch.filter((command) => command[0] === "GET" && /^nl:(manage|yearly:link):/.test(String(command[1]))).length;
+      if (unreadLink && linksRead >= unreadLink) throw new Error("Redis request timed out");
+      if (!String(batch[0]?.[1]).startsWith("-- marktmorgen:take-whole:") || instead === undefined) return real(batch);
+      if (instead instanceof Error) throw instead;
+      return [instead];
+    }) as typeof redis.pipeline;
+    const counts = () => redis.keys().filter((key) => key.startsWith("nl:traffic:r:"));
+    const counted = async () => { let sum = 0; for (const key of counts()) sum += Number((await real([["GET", key]]))[0]); return sum; };
+    // Too old a figure, so a press that got room is answered "stale" and one that did not is told why before the link is read.
+    const units = switchRequestUnits(1);
+    const press = async (answered?: unknown, over: Record<string, string> = {}) => {
+      instead = answered;
+      const before = calls.length, held = await counted();
+      const answer = await post({ ...fields, at: String(preview.preview.at - 16 * 60), ...over }, true);
+      return [new URL(answer.headers.get("location") ?? "https://x.invalid/").searchParams.get("status"), (await counted()) - held, calls.length - before];
+    };
+    is("the units it is counted for (switchRequestUnits), before the switch", await press(), ["stale", units, 0]);
+    is("control: the link is read where this test counts it", linksRead > 0, true);
+    is("a count that does not read: told that nothing changed, never that it was too many", await press("unread"), ["error", 1, 0]);
+    is("nor when the database does not answer", await press(new Error("Redis request timed out")), ["error", 1, 0]);
+    // A window with room for the press and not for the rest.
+    const [key] = counts();
+    const [was] = await real([["GET", key]]);
+    await real([["SET", key, requestLimitFor(store) - units + 1, "KEEPTTL"]]);
+    is("no room for the rest: told to wait, nothing asked of Stripe, and only the first one counted", await press(), ["switch-limited", 1, 0]);
+    // Made-up links, from one connection after another: each press is one request, as a page is (GPT-6.1 Terra on #6114).
+    await real([["SET", key, String(was), "KEEPTTL"]]);
+    for (const [what, to, says] of [["yearly", YEARLY_TARGET, "offer-expired"], ["another tier", "tier0001", "expired"]] as const) {
+      shiftAddress += 1;
+      is(`a made-up link, ${what}: one request, and Stripe is not asked`, await press(undefined, { token: "e".repeat(64), to }), [says, 1, 0]);
+    }
+    shiftAddress = 0;
+    // Past the ten that a connection has, with all the room there is.
+    await real([["SET", key, String(was), "KEEPTTL"]]);
+    for (let n = 0; n < 12; n += 1) await press("unread");
+    is("the same words for one press after another past the ten a connection has", await press(), ["switch-limited", 0, 0]);
+    linksRead = 0;
+    await press();
+    is("and the link is not read for it", linksRead, 0);
+    is("nor put on the address, which could call it expired", new URL((await post({ ...fields }, true)).headers.get("location") ?? "https://x.invalid/").searchParams.has("token"), false);
+    shiftAddress += 1;
+    /** A press with the link unread from its nth read on: what it says, and whether the link is on the address. */
+    const unread = async (from: number, to: string) => {
+      linksRead = 0;
+      unreadLink = from;
+      const query = new URL((await post({ ...fields, at: String(preview.preview.at - 16 * 60), to }, true)).headers.get("location") ?? "https://x.invalid/").searchParams;
+      unreadLink = 0;
+      return [query.get("status"), query.has("token")];
+    };
+    is("a link that cannot be read: told that nothing changed, never that it expired", await unread(1, YEARLY_TARGET), ["error", false]);
+    is("and for another tier, back to the member's page", await unread(1, "tier0001"), ["error", true]);
+    linksRead = 0;
+    await press();
+    is("one that cannot be read once the switch has answered: that answer, not a broken page", await unread(linksRead, YEARLY_TARGET), ["stale", false]);
+    shiftAddress = 0;
+    // The words of a request for a link by email speak of somebody's inbox, which this press has nothing to do with.
+    const codes = Object.keys(LANGUAGES) as LanguageCode[];
+    is("what it says, in every language: its own, never the email form's", codes.filter((code) => {
+      const { "switch-limited": own, limited } = membershipWords(code).manageNotices;
+      return !own?.title || !own.body || own.body === limited.body;
+    }), []);
+    await real([["SET", key, String(was), "KEEPTTL"]]);
+    redis.pipeline = real;
+  }
+
+  part("A list of memberships heavier than the press is counted for");
+  {
+    const light = { ...subs[0] };
+    const heavy = async (bytes: number) => {
+      subs[0] = { ...light, metadata: { ...(light.metadata as Record<string, string>), note: "x".repeat(bytes) } };
+      const answer = await switchYearly(store, token, "sub_Dana00000001", preview.preview.at - 16 * 60, TEST_CONSENT);
+      const reads = await previewYearly(store, token, "sub_Dana00000001");
+      subs[0] = light;
+      return [answer.ok, reads.ok];
+    };
+    is("it is not read whole, and nothing is switched", await heavy(SWITCH_LIST_BYTES), [false, false]);
+    is("control: one within it is read", await heavy(SWITCH_LIST_BYTES / 2), [false, true]);
+  }
 
   part("The move");
   is("a figure more than 15 minutes old is not used", await switchYearly(store, token, "sub_Dana00000001", preview.preview.at - 16 * 60, TEST_CONSENT), { ok: false, reason: "stale" });
@@ -239,6 +331,35 @@ async function main(): Promise<void> {
   is("this membership", (await grantFor(store, offer, "sub_Dana00000001"))?.emailed, true);
   is("not another", await grantFor(store, offer, "sub_Other0000001"), null);
   is("and not the member's page", await membershipsFor(store, offer), null);
+  {
+    const real = redis.pipeline.bind(redis);
+    const answers = async (link: string, whole: unknown) => {
+      redis.pipeline = (async (batch: Parameters<typeof real>[0]) => {
+        if (String(batch[0]?.[1]).startsWith("-- marktmorgen:take-whole:")) return [whole];
+        return real(batch);
+      }) as typeof redis.pipeline;
+      shiftAddress += 1;
+      const to = new URL((await post({ ...fields, token: link }, true)).headers.get("location") ?? "https://x.invalid/");
+      redis.pipeline = real;
+      const page = await new Response(await renderToReadableStream(await ManagePage({ params: Promise.resolve({ handle: "@harbor" }), searchParams: Promise.resolve(Object.fromEntries(to.searchParams)) }))).text();
+      const said = membershipWords("en").manageNotices;
+      const words = page.split("&#x27;").join("'");
+      return [to.searchParams.get("status"), to.searchParams.has("token"), words.includes(said["switch-limited"].title), words.includes(said.error.title), words.includes(said.expired.title)];
+    };
+    is("no room, from the emailed link: the page says so, never that the link expired", await answers(offer, -1), ["switch-limited", false, true, false, false]);
+    is("nor when the count is not known", await answers(offer, null), ["error", false, false, true, false]);
+    const other = async () => {
+      shiftAddress += 1;
+      const before = calls.length;
+      const to = new URL((await post({ ...fields, token: offer, to: "tier0001" }, true)).headers.get("location") ?? "https://x.invalid/");
+      const taken = redis.keys().filter((name) => name.startsWith("nl:traffic:r:"));
+      return [to.searchParams.get("status"), calls.length - before, taken.length];
+    };
+    const sum = async () => Number((await real([["GET", redis.keys().find((name) => name.startsWith("nl:traffic:r:"))!]]))[0]);
+    const had = await sum();
+    is("it switches to no other tier, and that press is one request", [await other(), (await sum()) - had], [["expired", 0, 1], 1]);
+    is("control: from the member's own page, the link that opens it is kept", await answers(token, -1), ["switch-limited", true, true, false, false]);
+  }
 
   part("J: unreadable yearly preview is not zero");
   jPreviewUnknown=true;

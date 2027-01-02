@@ -1,12 +1,14 @@
 /**
- * EU VAT under art. 9a, part 2 of the build, unit 10c: the one call a checkout route makes before it opens a session.
- * It reads the request's two items of location evidence (lib/eu-vat-evidence.ts: the IP country Vercel's edge sets and
+ * EU VAT under art. 9a, part 2 of the build, unit 10c: whether a sale may go on, asked before a session is opened.
+ * euCheckoutGate reads the request's two items of location evidence (lib/eu-vat-evidence.ts: the IP country Vercel's edge sets and
  * the billing country the buyer chose), what the product is (lib/eu-vat-supply.ts) and the EU record's treatment
  * (lib/eu-vat-checkout.ts), and answers "go on", with the VAT to add when it is collected, or a refusal with the plain
  * sentence the buyer reads. Pure; nothing is opened, written or asked here.
  *
- * Nothing calls it yet: the routes and the billing-country field are wired in a later unit, once the coordinator says
- * so, and sales stay closed by lib/opening.ts regardless (PLANS_ON_SALE false, DEEMED_SUPPLIER_RECORDS empty).
+ * Nothing calls euCheckoutGate yet. consumerGate, below, which refuses and never adds VAT, is what the checkouts ask:
+ * app/api/store/tip, pay-request and paypal/checkout, the offers after a payment (lib/upsell.ts), app/api/store/checkout
+ * for what the buyer added in its boxes, and, through lib/eu-vat-collect.ts, that checkout and the cart. Sales stay closed by lib/opening.ts regardless (PLANS_ON_SALE false,
+ * DEEMED_SUPPLIER_RECORDS empty).
  */
 import { type EuSupplyFields, REFUSED_PLACES, euSupplyOf } from "@/lib/eu-vat-supply";
 import { checkoutEvidence } from "@/lib/eu-vat-evidence";

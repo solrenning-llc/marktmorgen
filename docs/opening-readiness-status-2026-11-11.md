@@ -65,7 +65,7 @@ In the order they unblock opening:
 2. **A real US business address**, never a PO box or the registered agent's address (SR5).
 3. **A US bank account in the LLC's exact name.**
 4. **The US Stripe platform account in the LLC's name**, then dated written or account proof that it can connect creators in the US, Canada, the UK and Europe with direct charges. Keep any message asking for SSN or ITIN (SR5).
-5. **Answer or obtain the Stripe Tax question** (who pays the Stripe Tax fee on direct charges on creators' Standard accounts); until then the dearer reading in `lib/receiving-costs.ts` stays.
+5. **Answer or obtain the Stripe Tax question** (who pays the Stripe Tax fee on direct charges on creators' Standard accounts); until then the dearer reading in `lib/receiving-costs.ts` stays. **(Done: Stripe answered on November 25, 2026 that the connected account that turns Stripe Tax on pays its fee; SR5 in AGENTS.md. The margin model did not change.)**
 6. **Real fixed costs**: contracts and invoices for every LLC fixed cost (Delaware, registered agent, address, domains, tools, GDPR/DSA/UK representatives, and INSS only if the remuneration facts make it due: unresolved, TX point 5 and `lib/llc-fixed-costs.ts`), with monthly and annual ceilings and the reserve review (275 [FX1]).
 7. **Real supplier configuration and rates** for capacity (89 [C2-CAPACITY]): plan, price tier and ceiling of each paid supplier account (Vercel, Upstash, Resend Pro, SES, R2, video, Anthropic).
 8. **Proof of the Resend Pro account** and of real SES sending, needed by 309 [EM1].

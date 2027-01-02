@@ -1,7 +1,8 @@
 /**
  * EU VAT under art. 9a, part 2 of the build, unit 5a: what a checkout does with one sale before it opens
- * (docs/eu-vat-article-9a.md, "The code that would be needed", points 1 to 3). Pure; nothing opens here, and nothing
- * calls it yet: the checkout paths are wired in a later unit, and sales stay closed by lib/opening.ts regardless.
+ * (docs/eu-vat-article-9a.md, "The code that would be needed", points 1 to 3). Pure; nothing opens here. The
+ * checkout routes ask it through euSaleGate (lib/eu-vat-collect.ts), whose switch is off, and lib/opening.ts keeps
+ * sales closed regardless.
  *
  *   outside  the consumer is placed outside the EU by agreeing evidence: no EU VAT (other jurisdictions are their own
  *            records in lib/deemed-supplier.ts);

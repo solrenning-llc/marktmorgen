@@ -2,7 +2,8 @@
  * UK VAT, unit 3 (IVA, 14/11/2026): Marktmorgen as the supplier of what a store sells electronically to a UK consumer
  * (the platform rule in HMRC's digital services guidance), collected on top of the price at the UK rate, with two
  * agreeing items of location evidence, a full VAT invoice, the sale's record and the figures of the VAT Return.
- * Pure: nothing here charges, stores, sends or files, nothing calls it yet, and UK_VAT_COLLECT_REVIEWED keeps it off.
+ * Pure: nothing here charges, stores, sends or files. The checkout routes ask ukCheckout through euSaleGate
+ * (lib/eu-vat-collect.ts), and UK_VAT_COLLECT_REVIEWED keeps it off.
  *
  * Sources, read on 14/11/2026 through the GOV.UK content API (date = the page's public_updated_at):
  *   - VAT rates (gov.uk/vat-rates, 12/12/2014): "The standard VAT rate is 20%".

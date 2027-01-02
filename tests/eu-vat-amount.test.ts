@@ -3,8 +3,8 @@
  * "The owner's design": on top of the buyer's price or from the creator's payout, never from Marktmorgen's commission).
  *
  * A rate is used only from the table with its official source and the day it was read; a country with no rate there is
- * no sale (null), never a guessed or default rate. The table starts empty: no rate is typed from memory, they come with
- * the sources of part 1. The amount is the price times the rate, rounded half up to the currency's smallest unit; the
+ * no sale (null), never a guessed or default rate. No rate is typed from memory: the table's 27 records, one a Member
+ * State, are held to their source by tests/eu-vat-rates-table.test.ts. The amount is the price times the rate, rounded half up to the currency's smallest unit; the
  * price itself and Marktmorgen's share never change. Synthetic only.
  */
 import { strict as assert } from "node:assert";

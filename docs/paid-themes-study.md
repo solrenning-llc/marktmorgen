@@ -138,7 +138,10 @@ Rounding: integer cents; every fee, reserve and tax rounded up as lib/receiving-
 fee rounded down; break-even rounded up to 0.01%; margins rounded to the nearest percent.
 
 Two readings for the marketplace fee, because who bears the Stripe fee, disputes and the Stripe Tax
-fee on direct charges is not confirmed (SR5: Stripe Tax question still unanswered):
+fee on direct charges was taken for not confirmed when this was written (SR5: Stripe Tax question still unanswered).
+**Corrected later (history above):** Stripe answered on November 25, 2026, as it had said on October 28, 2026
+(docs/stripe-platform-eligibility.md), that the connected account that turns Stripe Tax on
+pays its fee (SR5 in AGENTS.md). The two readings and their figures are kept as they were:
 
 - **Reading A (most onerous):** Marktmorgen bears every receiving cost of the whole sale.
 - **Reading B (structure of a direct charge):** fee, disputes and refunds sit on the seller's account;
@@ -164,6 +167,8 @@ The prices in this table are calculation points, not proposals.
 
 - Who pays Stripe's fee, dispute fees and Stripe Tax on a direct charge with an application fee
   (reading A or B); whether application fees exist at all on the chosen route (SR5/SR6).
+  **Corrected later:** Stripe answered on November 25, 2026, as it had said on October 28, 2026, that the connected account that turns Stripe Tax on pays its fee
+  (SR5 in AGENTS.md). The other two are as they were.
 - Storage, transfer, screenshots, automated checks and gallery reads per template, and their caps.
 - Cost of a per-theme AAA audit and of testing with real people (item 202).
 - Demand: number of sellers and buyers; Marktmorgen has no customers yet, so expected marketplace

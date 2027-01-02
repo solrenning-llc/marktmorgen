@@ -1,6 +1,7 @@
 /**
  * EU VAT under art. 9a, part 2 of the build, unit 10a: the two items of location evidence a checkout has before it
- * opens (docs/eu-vat-article-9a.md, "The code that would be needed", point 1). Pure; nothing calls it yet.
+ * opens (docs/eu-vat-article-9a.md, "The code that would be needed", point 1). Pure; the checkout routes
+ * ask for it through lib/eu-vat-gate.ts and lib/eu-vat-collect.ts.
  *
  *   ip       the country of the request's IP address, from the x-vercel-ip-country header Vercel's edge sets (the
  *            header lib/visitor.ts reads; a visitor cannot set it there);

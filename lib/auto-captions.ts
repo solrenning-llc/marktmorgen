@@ -143,7 +143,7 @@ type Owed = {
   looks: number;
   /** Looked at REFUND_LOOKS_MAX times without being confirmed: no more automatic looks. */
   stuck?: true;
-  /** When it was marked so, in ms: the month that it is counted in, also by a look after that one. */
+  /** When it was marked so, in ms: the month that it is counted in, whichever look counts it. */
   stuckAt?: number;
 };
 
@@ -175,8 +175,11 @@ function parseOwed(raw: unknown): Owed | undefined {
   // 0 is a settlement that gives nothing back (every language delivered) whose close did not land: collectRefund closes it.
   const cents = value.cents === null ? null : Number.isSafeInteger(value.cents) && (value.cents as number) >= 0 ? (value.cents as number) : undefined;
   if (cents === undefined || typeof value.key !== "string" || !value.key || typeof value.since !== "number" || !Number.isSafeInteger(value.looks)) return undefined;
-  return { cents, key: value.key, since: value.since, looks: value.looks as number, ...(value.stuck === true ? { stuck: true as const } : {}), ...(Number.isSafeInteger(value.stuckAt) && (value.stuckAt as number) > 0 ? { stuckAt: value.stuckAt } : {}) };
+  return { cents, key: value.key, since: value.since, looks: value.looks as number, ...(value.stuck === true ? { stuck: true as const } : {}), ...(Number.isSafeInteger(value.stuckAt) && (value.stuckAt as number) > 0 && (value.stuckAt as number) <= LAST_MS ? { stuckAt: value.stuckAt } : {}) };
 }
+
+/** The last moment that a date can hold, in ms: one past it names no month. */
+const LAST_MS = 8.64e15;
 
 function readCredit(raw: unknown): Credit {
   const value = raw as Partial<Credit> | null;
@@ -751,7 +754,7 @@ async function unqueue(id: string, left: unknown, now: number): Promise<void> {
  */
 async function collectRefund(id: string, raw: string, pending: Pending, owed: Owed, now: number): Promise<"done" | "waiting"> {
   // Stopped: no more looks. It is listed and counted here, the count once a case however often it is asked.
-  const stop = [["ZREM", QUEUE, id], ...keepListed(pending), ...countKept("refund", Math.min(owed.stuckAt ?? now, now), id, pending.at)];
+  const stop = [["ZREM", QUEUE, id], ...keepListed(pending), ...countKept("refund", owed.stuckAt ?? now, id, pending.at)];
   if (owed.stuck) {
     await redisPipeline(stop);
     return "waiting";

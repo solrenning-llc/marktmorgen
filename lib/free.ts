@@ -231,6 +231,12 @@ export async function requestCopy(input: {
   // Unknown (a paying store whose billing window is not known): none given.
   const counted = await storeOrdersThisMonth(store);
   if (counted === null || counted >= cap) return "unavailable";
+  // Somebody whose deletion may still be running (ERASURE_SECONDS) asks again later: answered before anything is held or kept.
+  const mayBeDeleting = async () => {
+    const ran = Math.max(0, Math.ceil((Date.now() - startedAt) / 1000));
+    return repliesFor(await redisPipeline([erasedWithinCommand(store.listId!, email, ERASURE_SECONDS + ran)]), 1)?.[0] !== 0;
+  };
+  if (await mayBeDeleting()) return "error";
   const admitted = await admitOrders(store, 1);
   if (!admitted.ok) return "unavailable";
 
@@ -246,16 +252,16 @@ export async function requestCopy(input: {
   };
   const claimed = await claimKey(token);
   const note = noteForErasure(store.statsId, email, claimed);
-  await redisPipeline([["SET", claimed, JSON.stringify(claim), "EX", CLAIM_CHECK_SECONDS], ...note]);
   // Kept only while no deletion of the person may still be running (#4683), as a place on a waitlist is (lib/waitlist.ts,
   // ERASURE_SECONDS): a deletion writes its mark first, so one that had passed the claim by is seen here, on Redis's own
   // clock, and one that begins later finds the claim by its note. Until then the claim has a minute to live, so a
-  // request cut short here leaves nothing for longer. Somebody deleted before that may ask again.
-  const ran = Math.max(0, Math.ceil((Date.now() - startedAt) / 1000));
-  const recent = repliesFor(await redisPipeline([erasedWithinCommand(store.listId!, email, ERASURE_SECONDS + ran)]), 1)?.[0];
-  const kept = recent === 0 ? repliesFor(await redisPipeline([["EXPIRE", claimed, CLAIM_TTL_SECONDS]]), 1)?.[0] : 0;
-  if (kept !== 1) {
-    await redisPipeline([["DEL", claimed], ...note.slice(0, 1).map(([, notes]) => ["ZREM", notes, claimed])]);
+  // request cut short here leaves nothing for longer. False also when any of it is not known.
+  const kept = await (async () => {
+    await redisPipeline([["SET", claimed, JSON.stringify(claim), "EX", CLAIM_CHECK_SECONDS], ...note]);
+    return !(await mayBeDeleting()) && repliesFor(await redisPipeline([["EXPIRE", claimed, CLAIM_TTL_SECONDS]]), 1)?.[0] === 1;
+  })().catch((error: unknown) => (console.error("keeping a free copy's request failed", error), false));
+  if (!kept) {
+    await redisPipeline([["DEL", claimed], ...note.slice(0, 1).map(([, notes]) => ["ZREM", notes, claimed])]).catch((error: unknown) => console.error("taking back a free copy's request failed", error));
     await settleAdmitted(store, admitted.hour);
     return "error";
   }

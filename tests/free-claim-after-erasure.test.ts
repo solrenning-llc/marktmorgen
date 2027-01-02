@@ -101,7 +101,12 @@ async function main(): Promise<void> {
     once(isWrite, () => forgetNoted(at.store.statsId, BUYER));
     is("a request that began after the deletion's mark, and before its end: nothing is sent or left", [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
     await mark(at.store, BUYER, ERASURE_SECONDS - 60);
+    let wrote = 0;
+    const scripts = redis.scriptCalls;
+    meet = async (commands) => { wrote += commands.length; if (isWrite(commands)) wrote += 1_000; return undefined; };
     is("they ask while a deletion may still be running: the same", [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
+    meet = null;
+    is("and nothing is held or written for it: ten commands at the most", wrote + redis.scriptCalls - scripts <= 10, true);
     await mark(at.store, BUYER, ERASURE_SECONDS - 10);
     const clock = Date.now;
     once(isWrite, async () => { Date.now = () => clock() + 30_000; });
@@ -112,37 +117,48 @@ async function main(): Promise<void> {
   }
 
   part("An answer that does not come");
-  const lost = async (when: (c: Commands) => boolean) => {
+  const lost = async (when: (c: Commands) => boolean, landed = false) => {
     const at = await shop();
+    let written = false;
     meet = async (commands) => {
-      if (when(commands)) throw new Error("synthetic Redis timeout");
-      return undefined;
+      written ||= isWrite(commands);
+      if (!written || !when(commands)) return undefined;
+      if (landed) await real(commands);
+      throw new Error("synthetic Redis timeout");
     };
     const answer = await ask(at, BUYER);
     meet = null;
     const [claim] = claims();
     const life = claim ? ((await real([["TTL", claim]]))[0] as number) : 0;
-    return [...answer, life <= 60];
+    return [...answer, life, await held()];
   };
-  is("the mark: nothing sent, and the record goes in a minute", await lost(isMark), ["threw", 0, true]);
+  const none = ["error", 0, 0, false];
+  is("to the record's own write: nothing sent or left, and the month's place is given back", await lost(isWrite), none);
+  is("to the same, which was made", await lost(isWrite, true), none);
+  is("to the mark read again", await lost(isMark), none);
+  is("to the keeping of the record", await lost(isKeep), none);
+  is("to the same, which was made", await lost(isKeep, true), none);
   {
-    const at = await shop();
+    let at = await shop();
     for (const answer of [[-1], [null], ["0"], []]) {
+      at = await shop();
       meet = async (commands) => (isMark(commands) ? answer : undefined);
       is(`the mark answered ${JSON.stringify(answer)}: nothing sent or left`, [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
+      let written = false;
+      meet = async (commands) => { written ||= isWrite(commands); return written && isMark(commands) ? answer : undefined; };
+      is("and when it is read again: the same, and the place is given back", [...(await ask(at, BUYER)), claims(), await held()], ["error", 0, [], false]);
     }
     meet = async (commands) => (isKeep(commands) ? real(commands).then(() => [null]) : undefined);
     is("the record kept, and that answered with nothing: nothing sent or left", [...(await ask(at, BUYER)), claims()], ["error", 0, []]);
     meet = null;
   }
-  is("the keeping of the record: the same", await lost(isKeep), ["threw", 0, true]);
   {
     const at = await shop();
     once(isWrite, () => erase(at.store, BUYER).then(() => { meet = async (c) => { if (isDelete(c)) throw new Error("synthetic Redis timeout"); return undefined; }; }));
     const answer = await ask(at, BUYER);
     meet = null;
     const [claim] = claims();
-    is("the deletion of the record: it goes in a minute all the same", [...answer, ((await real([["TTL", claim]]))[0] as number) <= 60], ["threw", 0, true]);
+    is("to taking the record back: it goes in a minute all the same, and the place is given back", [...answer, ((await real([["TTL", claim]]))[0] as number) <= 60, await held()], ["error", 0, true, false]);
   }
 
   part("Nobody deleted meanwhile");

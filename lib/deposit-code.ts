@@ -123,9 +123,9 @@ export function readDepositCodeRow(row: Record<string, unknown>): DepositCode | 
     if (raw && typeof raw === "object") {
       for (const [code, value] of Object.entries(raw as Record<string, unknown>)) {
         const cents = num((value as { amount_off?: unknown } | null)?.amount_off);
-        if (cents === null || !Number.isSafeInteger(cents) || cents <= 0) continue;
-        // Two amounts for one currency: nothing says which is the discount.
-        if ((options[code.toLowerCase()] ?? cents) !== cents) return null;
+        // One that does not read, or two for one currency, the coupon's own among them: nothing says which is the discount.
+        if (cents === null || !Number.isSafeInteger(cents) || cents <= 0) return null;
+        if ((options[code.toLowerCase()] ?? (code.toLowerCase() === coupon.currency.toLowerCase() ? amount : cents)) !== cents) return null;
         options[code.toLowerCase()] = cents;
       }
     }

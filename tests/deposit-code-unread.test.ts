@@ -81,6 +81,12 @@ async function main(): Promise<void> {
   is("(control) and with the same one: used", await outcome(least({ usd: { minimum_amount: 100 } })), "applied: charged 2500, rest 5000");
   const amounts = (EUR: number) => [row({}, { percent_off: null, amount_off: 5_000, currency: "usd", currency_options: { eur: { amount_off: 1_000 }, EUR: { amount_off: EUR } } })];
   is("two amounts off for one currency: not used", await outcome(amounts(9_000), {}, { currency: "eur" }), "refused: no code");
+  const own = (currency_options: unknown) => [row({}, { percent_off: null, amount_off: 5_000, currency: "usd", currency_options })];
+  is("the coupon's own currency again, with another amount off: not used", await outcome(own({ usd: { amount_off: 100 } })), "refused: no code");
+  is("(control) and with the same one: used", await outcome(own({ usd: { amount_off: 5_000 } })), "applied: charged 2500, rest 2500");
+  for (const unread of ["100", null, 0, 10.5]) {
+    is(`one of two amounts for a currency is ${JSON.stringify(unread)}: not used`, await outcome(own({ eur: { amount_off: 9_000 }, EUR: { amount_off: unread } }), {}, { currency: "eur" }), "refused: no code");
+  }
   is("(control) the same amount twice: used", await outcome(amounts(1_000), {}, { currency: "eur" }), "applied: charged 2500, rest 6500");
   const small = [row({}, { percent_off: 0.01 })];
   is("(control) a hundredth of a percent of $100 is a cent", await outcome(small), "applied: charged 2500, rest 7499");

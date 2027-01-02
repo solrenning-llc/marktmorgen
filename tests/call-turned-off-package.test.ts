@@ -89,7 +89,7 @@ async function main(): Promise<void> {
     const product = (await readProduct((await storeForEmail(OWNER))!, id))!;
     return renderToStaticMarkup(createElement(AppRouterContext.Provider, { value: {} as never }, createElement(CallEditor, { product, email: OWNER }))).replace(/<!-- -->/g, "");
   };
-  const says = /<p id="(call-off-[^"]+)"[^>]*>If you stop selling it as a call, its package of sessions is erased too, if it has one\. Buyers who already paid for sessions cannot book the rest until you turn the call back on\. Their last day to book stays the same\.<\/p>/;
+  const says = /<p id="(call-off-[^"]+)"[^>]*>If you stop selling it as a call, its package of sessions is erased too, if it has one\. Buyers who already paid for sessions cannot book the rest until you sell it as a call with weekly hours again\. Their last day to book stays the same\.<\/p>/;
   const told = await screen();
   is("the studio says what goes with it, on the button's own description", [says.test(told), told.includes(`aria-describedby="${says.exec(told)?.[1]}"`)], [true, true]);
 

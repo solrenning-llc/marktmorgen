@@ -671,7 +671,7 @@ export function CallEditor({ product, email, meetings = [] }: { product: Product
         {/* Said of any call that can have a package: one saved since this page opened is in another part of it. */}
         {setup.kind === "weekly" || product.callPackage ? (
           <p id={`call-off-${product.id}`} className="mt-1 text-sm text-ink-soft">
-            If you stop selling it as a call, its package of sessions is erased too, if it has one. Buyers who already paid for sessions cannot book the rest until you turn the call back on. Their last day to book stays the same.
+            If you stop selling it as a call, its package of sessions is erased too, if it has one. Buyers who already paid for sessions cannot book the rest until you sell it as a call with weekly hours again. Their last day to book stays the same.
           </p>
         ) : null}
         <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm font-bold">

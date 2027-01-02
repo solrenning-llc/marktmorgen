@@ -66,9 +66,9 @@ const drawn = (fields: CrmField[], initial: Record<string, string>, boxes: Recor
   mount(PersonFields, { person: "p".repeat(16), fields, initial, mark: "" }, undefined, { attach: () => ({ querySelector: (id: string) => boxes[id.replace("#pf-", "")] ?? null }) });
 
 /** One field's page. `early` is what was typed in it before the page was ready. */
-async function opened(type = "text", initial = "Old name", early = initial) {
+async function opened(type = "text", initial = "Old name", early = initial, shows?: (text: string) => string) {
   sent = [];
-  const page = await drawn([{ ...field, type }] as CrmField[], { company01: initial }, { company01: new HTMLInputElement(early, initial) });
+  const page = await drawn([{ ...field, type }] as CrmField[], { company01: initial }, { company01: new HTMLInputElement(early, initial, false, false, shows) });
   const box = () => nodes(page.tree()).find((n) => n.type === "input")!;
   return {
     page,
@@ -112,6 +112,8 @@ async function main() {
     is("no answer: the entry stays, to be copied, as the message asks", [person.box(), person.text().includes("Keep a copy of your values")], ["New name", true]);
     await person.leave("Newer name", true);
     is("typed again while saving is paused: it stays, and is not sent", [sent, person.box()], [["New name"], "Newer name"]);
+    await person.leave("Newest name");
+    is("and filled in by the browser then: it stays too", [sent, person.box()], [["New name"], "Newest name"]);
     person.page.unmount();
   }
 
@@ -141,6 +143,29 @@ async function main() {
       is(`${was} then, ${is_} now, typed ${heard ? "when" : "before"} the page was ready: the box shows what was kept`, [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [["0012"], kept, true]);
       person.page.unmount();
     }
+  }
+
+  part("A kept form that the box cannot show");
+  for (const heard of [false, true]) {
+    answer = keeps("phone");
+    const typed = `00${PHONE.join("").slice(1)}`;
+    // A box for a number shows no "+": it is empty then.
+    const person = await opened("number", "12", heard ? undefined : typed, (text) => (/^\d*$/.test(text) ? text : ""));
+    await person.leave(typed, heard);
+    is(`a number then, a phone number now, typed ${heard ? "when" : "before"} the page was ready: what was typed stays`, [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [[typed], typed, true]);
+    await person.leave(String(person.box()));
+    is("and the next leaving of the field sends nothing", sent, [typed]);
+    person.page.unmount();
+  }
+
+  part("Put back by the browser to what is saved");
+  {
+    answer = says(400, { ok: false, error: "value" });
+    const person = await opened();
+    await person.leave("New name", true);
+    await person.leave("Old name");
+    is("nothing is sent, and the box holds it", [sent, person.box(), person.text().includes("Contact fields match the last confirmed values.")], [["New name"], "Old name", true]);
+    person.page.unmount();
   }
 
   part("Choices picked in a field that is of another kind by now");

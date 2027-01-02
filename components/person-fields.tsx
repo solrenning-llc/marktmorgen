@@ -23,6 +23,17 @@ function heldEarly(box: Element | null | undefined, options: string[]): string |
 }
 
 /**
+ * What a box shows of a value the store kept: the value, or what was typed when the box cannot show it. Emptied, it would
+ * be sent as nothing when it is left. A list of choices shows only its own, and the next pick is sent with what it shows.
+ */
+function shownIn(box: Element | null | undefined, kept: string, typed: string): string {
+  if (!(box instanceof HTMLInputElement)) return typed;
+  const tried = box.cloneNode() as HTMLInputElement;
+  tried.value = kept;
+  return tried.value === kept ? kept : typed;
+}
+
+/**
  * The store's own fields for one person (lib/crm-rules.ts), each saved as
  * soon as it is changed and left: their company, a date, which offer
  * interests them. Seen only by whoever may read orders. A phone field is
@@ -57,10 +68,10 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
   useLeaveGuard(pending || writeUnconfirmed || changed.length > 0);
 
   async function save(field: CrmField, typed: string) {
+    // What the box holds, though React may not have heard it change: kept there whatever happens next.
+    setValues((v) => ({ ...v, [field.id]: typed }));
     if (writing.current || uncertain.current) return;
     if ((saved[field.id] ?? "") === typed) return;
-    // What the box holds, though React may not have heard it change: kept there whatever the answer is.
-    setValues((v) => ({ ...v, [field.id]: typed }));
     writing.current = true;
     setPending(true);
     setMessage("");
@@ -73,8 +84,7 @@ export function PersonFields({ person, fields, initial, mark }: { person: string
       const answer = crmAnswer(response.ok, await response.json().catch(() => null));
       if (answer.ok) {
         // Shown in the form that the store kept it in, which the server says: the field may have changed since this page.
-        // A list of choices can show only its own: there, what was picked stays, or the next pick would be sent without it.
-        const kept = field.type === "several" || field.type === "choice" ? typed : (answer.value ?? typed);
+        const kept = shownIn(boxes.current?.querySelector(`#pf-${field.id}`), answer.value ?? typed, typed);
         setSaved((s) => ({ ...s, [field.id]: kept }));
         setValues((v) => (v[field.id] === typed ? { ...v, [field.id]: kept } : v));
         toast(`${field.name} saved.`);

@@ -428,7 +428,8 @@ export type Today = {
   /** Null when Stripe is not connected or did not answer. */
   sales: { sales: number; cents: number } | null;
 };
-const todaySalesKey = (statsId: string, day: string) => `nl:stats:${statsId}:today:${day}`;
+/** Under the currency it was added up in (#4707). */
+const todaySalesKey = (statsId: string, day: string, currency: string) => `nl:stats:${statsId}:today:${day}:${currency}`;
 const TODAY_SALES_SECONDS = 120;
 
 export async function readToday(store: Store, now = Date.now()): Promise<Today> {
@@ -441,7 +442,7 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
   const replies = repliesFor(await redisPipeline([
     ["HGETALL", countsKey(statsId, date)],
     ["PFCOUNT", visitorsKey(statsId, date)],
-    ["GET", todaySalesKey(statsId, date)],
+    ["GET", todaySalesKey(statsId, date, store.currency)],
   ]), 3);
   if (!replies) throw new UnknownReplyError("today's numbers");
   const [raw, people, cached] = replies;
@@ -468,7 +469,7 @@ export async function readToday(store: Store, now = Date.now()): Promise<Today> 
         return { sales: own.length, cents: own.reduce((n, sale) => n + sale.cents, 0) };
       })
       .catch(() => null);
-    if (sales) await redisPipeline([["SET", todaySalesKey(statsId, date), JSON.stringify(sales), "EX", TODAY_SALES_SECONDS]]);
+    if (sales) await redisPipeline([["SET", todaySalesKey(statsId, date, store.currency), JSON.stringify(sales), "EX", TODAY_SALES_SECONDS]]);
   }
   return {
     date,
@@ -953,6 +954,8 @@ export type SalesStats = {
    * dollars make a number that means nothing. They are in the CSV.
    */
   elsewhere: number;
+  /** What the totals are in: the store's currency when they were read. Absent on a reading kept from before it was written down. */
+  currency?: string;
   /**
    * What each of the creator's own links brought in, over the same 90 days,
    * biggest first (lib/came-from.ts). Only the store's own currency, for the
@@ -1952,7 +1955,7 @@ export async function readSales(store: Store, now = Date.now()): Promise<SalesSt
     return out;
   };
   const zero = () => ({ sales: 0, cents: 0 });
-  const out: SalesStats = { byDay: {}, byProduct: Object.create(null), totals: { d7: zero(), d30: zero(), d90: zero() }, partial, elsewhere: 0, bySource: [], ...(renewals ? { renewals } : {}) };
+  const out: SalesStats = { byDay: {}, byProduct: Object.create(null), totals: { d7: zero(), d30: zero(), d90: zero() }, partial, elsewhere: 0, currency: store.currency, bySource: [], ...(renewals ? { renewals } : {}) };
   for (const sale of sales) {
     if (sale.currency !== store.currency) {
       // A currency not named is not "another currency": the reading is marked incomplete instead.

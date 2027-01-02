@@ -337,7 +337,8 @@ export async function keptSales(store: Store, now = Date.now(), fresh = false): 
     // with none, the reading is kept and shown naming nobody (keptReading).
     if (!guard.listId && sales?.buyers?.top.length) guard.listId = await listForNaming(store, now);
     return withoutErasedBuyers({ listId: guard.listId ?? null }, sales);
-  }, now, fresh, guard);
+    // One added up in another currency, or that does not say in which, is none at all (#4707).
+  }, now, fresh, guard, (value) => (value as SalesStats | null)?.currency === store.currency);
   if (!kept) throw new ReadingsUsed();
   return kept;
 }

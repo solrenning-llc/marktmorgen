@@ -31,7 +31,7 @@ async function main(): Promise<void> {
   await redisPipeline(cmds);
   const today = await readToday(again);
   is("101 sales today, one page read: not read just now, never 100", today.sales, null);
-  const cached = await redisPipeline([["GET", `nl:stats:${id}:today:${today.date}`]]);
+  const cached = await redisPipeline([["GET", `nl:stats:${id}:today:${today.date}:${again.currency}`]]);
   is("and no partial count is kept for the next two minutes", cached[0] ?? null, null);
   await redisPipeline([["DEL", ...Array.from({ length: 101 }, (_, i) => paidKey(order(i + 1)))], ["DEL", `nl:ppsell:sales:${id}`]]);
   for (let i = 1; i <= 3; i += 1) await redisPipeline([["ZADD", `nl:ppsell:sales:${id}`, String(at), order(i)], ["SET", paidKey(order(i)), record(id, i, at)]]);

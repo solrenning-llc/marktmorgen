@@ -38,7 +38,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
       if (!store || store.statsId !== owner.statsId) throw new FeedGone();
       // Renamed, or settings from before they named the store's calls: written again, so its changes are read from now on.
       await ensureFeedToken(store).catch(() => {});
-      // Who deleted their details from the store is not named, though Stripe keeps the booking (review of #2111).
+      // Who deleted their details from the store is not named, though Stripe keeps the booking (review of #2111), unless
+      // they booked again later (#6018).
       const paid = store.stripeAccountId ? await paidCalls(store) : [];
       // A store from before lists has none to keep deleted people's prints in: tried once a day before anyone is
       // named (lib/store-readings.ts, listForNaming; review of fe4cb5e56). With none, nobody is named: the times stay,

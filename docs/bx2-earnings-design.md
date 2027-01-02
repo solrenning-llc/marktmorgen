@@ -136,7 +136,7 @@ retries can run past four weeks, and lib/card-update.ts pays an old open invoice
 member updates the card, with no time limit while the subscription is not over. An invoice made
 before the reading and paid inside it would never be listed, so a month would be called read
 (even a confirmed zero) without it. So the year reading dates every paid invoice by its invoice's
-`created`, as `readRenewals` and the 7/30/90-day columns do: a month's renewals are those whose
+`created` (the 7/30/90-day columns date them by payment since January 2027, #4371): a month's renewals are those whose
 invoice was made in it and paid by the reading's time, and the page says so ("renewals in the
 month their invoice was made"). The list is then in the order of its own date, so its
 `reachedBack` proves the months after it like every other list, the oldest month included, and
@@ -202,8 +202,8 @@ source and currency only).
    readers is taken as it is. Stripe: the checkout-session and payment-intent lists that
    `readPaidSales` reads, with the same page caps, but never `readPaidSales` itself (it adds the
    store's PayPal sales, which would be counted twice, once as Stripe); every paid invoice of the
-   store's memberships and payment plans but `subscription_create`, dated by its invoice (as
-   `readRenewals` dates them, which keeps only `subscription_cycle`; "Renewal dates"); the refunds; and the disputes that took
+   store's memberships and payment plans but `subscription_create`, dated by its invoice
+   (`readRenewals` keeps only `subscription_cycle`, and dates it by its payment; "Renewal dates"); the refunds; and the disputes that took
    money, from their own balance transactions (never `DISPUTE_TAKES`), or, while that shape is not
    confirmed, disputes said not read with the money given back. PayPal: the same keys as
    `readPayPalSales` and `readPayPalRefundsWithCoverage`, read newest first. In both: a page or

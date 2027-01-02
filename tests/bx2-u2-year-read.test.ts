@@ -15,7 +15,7 @@
  *   - a list that could not be read, or was capped, giving an amount (or a
  *     zero) for a month it did not reach: those months say "unknown";
  *   - a paid invoice dated on an unproved bound of how late it was paid (it is
- *     dated by its invoice, as readRenewals: Claude 3's MÉDIO 2 on #3022), or
+ *     dated by its invoice: Claude 3's MÉDIO 2 on #3022), or
  *     void, open or draft invoices using up the invoices' pages (status=paid);
  *   - a kept copy of one time zone given for another;
  *   - the base's decided rules (#2941, docs/bx2-earnings-design.md "Units" 2)
@@ -458,7 +458,7 @@ async function main(): Promise<void> {
     const shop = makeStore(false);
     stripe["/invoices"] = [invoice("late45", Date.UTC(2031, 2, 1), Date.UTC(2031, 3, 15), 2000)];
     const e = (await readEarningsYear(shop, "UTC", NOW))?.value ?? null;
-    is("an invoice paid 45 days after it was made: dated by its invoice, as readRenewals, in March; no month unread for it", [states(e, "stripe"), (of(e, "2031-03", "stripe") as { lines?: { renewalCents: number }[] })?.lines?.[0]?.renewalCents], [Array(12).fill("read"), 2000]);
+    is("an invoice paid 45 days after it was made: dated by its invoice, in March; no month unread for it", [states(e, "stripe"), (of(e, "2031-03", "stripe") as { lines?: { renewalCents: number }[] })?.lines?.[0]?.renewalCents], [Array(12).fill("read"), 2000]);
     reset();
     const empty = (await readEarningsYear(makeStore(false), "UTC", NOW))?.value ?? null;
     is("renewals listed by the date they are dated by: the oldest month is read, never given up on an unproved window", states(empty, "stripe")[11], "read");

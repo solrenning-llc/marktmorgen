@@ -39,8 +39,9 @@
  * rewritten by a pending refund failing (Codex N1 on #3022). One waiting on
  * the buyer or of a status not documented is a record not understood.
  *
- * Paid invoices are dated by when their invoice was made (`created`), as
- * readRenewals does, the date Stripe lists them by (Claude 3 on #3022): no
+ * Paid invoices are dated by when their invoice was made (`created`), the
+ * date Stripe lists them by, and not by payment as the recent days of
+ * lib/stats.ts are (paidSeconds; Claude 3 on #3022): no
  * bound on how late an invoice is paid is proved (Stripe's retries can run
  * past four weeks, and lib/card-update.ts pays an old open invoice whenever
  * the card is updated), so dated by payment no month could be proved to hold
@@ -155,7 +156,7 @@ function takers(store: Store): Record<keyof typeof EARNINGS_STRIPE_PAGES, (row: 
       const meta = invoiceMetadata(row);
       if (!meta) return null;
       if (!ours(meta)) return "skip";
-      // Dated by its invoice, as readRenewals (Claude 3 on #3022): when it was paid has no proved bound.
+      // Dated by its invoice (Claude 3 on #3022): when it was paid has no proved bound.
       const event = money(row, "amount_paid", created);
       return event && event.cents === 0 ? "skip" : event;
     },

@@ -40,12 +40,13 @@ async function main(): Promise<void> {
   await moveDevices(OLD, NEW);
   is("an address with none: nothing is written, and the new one's list stays", [lists(), redis.keys().includes(key)], [[[2, true]], true]);
   is("carried, its answer lost: asked again", [await moved("SADD", async (batch) => { await send(batch); return lost(); }), lists()], [["done", 2], [[2, true]]]);
-  is("the old list deleted and the new one not written: written again", [await moved("SADD", async (batch) => { await send(batch.slice(2)); return lost(); }), lists()], [["done", 2], [[2, true]]]);
-  is("its end not kept: asked again", [await moved("SADD", async (batch) => [...(await send([batch[0]])), 0, ...(await send([batch[2]]))]), lists()], [["done", 2], [[2, true]]]);
+  is("the new one refused each time: failed, and the old list stays", [await moved("SADD", async (batch) => [null, ...(await send(batch.slice(1)))], 2), lists()], [["failed", 2], [[2, true]]]);
+  is("its end not kept: asked again", [await moved("SADD", async (batch) => [...(await send([batch[0]])), 0]), lists()], [["done", 2], [[2, true]]]);
   is("nothing written, twice: failed, and the old list stays", [await moved("SADD", lost, 2), lists()], [["failed", 2], [[2, true]]]);
-  is("its end not kept, twice: failed", await moved("SADD", async (batch) => [2, 0, 1].slice(0, batch.length), 2), ["failed", 2]);
-  is("the old list not confirmed deleted: asked again", [await moved("SADD", async (batch) => [...(await send(batch.slice(0, 2))), null]), lists()], [["done", 2], [[2, true]]]);
-  is("the new list refused, its end confirmed: asked again", [await moved("SADD", async (batch) => [null, 1, 0].slice(0, batch.length)), lists()], [["done", 2], [[2, true]]]);
+  is("its end not kept, twice: failed, and the old list stays", [await moved("SADD", async () => [2, 0], 2), lists()], [["failed", 2], [[2, true]]]);
+  is("the old list not confirmed deleted: asked again", [await moved("DEL", async () => [null]), lists()], [["done", 2], [[2, true]]]);
+  is("nor the second time: failed, with the browsers known at both", [await moved("DEL", async () => [null], 2), lists()], [["failed", 2], [[2, true], [2, true]]]);
+  is("the new list refused, its end confirmed: asked again", [await moved("SADD", async () => [null, 1]), lists()], [["done", 2], [[2, true]]]);
   redis.clear();
   let asked = 0;
   redis.pipeline = (async (batch: Batch) => (batch[0][0] === "DEL" && (asked += 1) ? lost() : send(batch))) as typeof redis.pipeline;

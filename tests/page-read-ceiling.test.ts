@@ -345,6 +345,8 @@ async function main(): Promise<void> {
   ];
   for (const [name, answer] of answers) {
     redis.run(["DEL", receiptKey]);
+    // Read before the count is written: its life is a whole number of seconds from then, and one may end before TTL is asked.
+    const from = Date.now();
     answerCount = async (list) => answer((await real(list))[0]);
     let cost = 0;
     try {
@@ -356,7 +358,7 @@ async function main(): Promise<void> {
     const last = sent.at(-1)?.[0];
     const ttl = Number(redis.run(["TTL", receiptKey]));
     // The admission alone: within what every token is priced at, counted or not.
-    is(`${name}: nothing counted or written, the count kept to its end, within what a reading is priced at`, [(await readDepth(receipt.statsId, PRODUCT)).visitors, last, ttl > 0 && ttl <= Math.ceil((allowanceWindow(receipt)!.end - Date.now()) / 1000) + 86_400, cost, cost <= COMMANDS.readBeacon], [0, "EVAL", true, 1, true]);
+    is(`${name}: nothing counted or written, the count kept to its end, within what a reading is priced at`, [(await readDepth(receipt.statsId, PRODUCT)).visitors, last, ttl > 0 && ttl <= Math.ceil((allowanceWindow(receipt)!.end - from) / 1000) + 86_400, cost, cost <= COMMANDS.readBeacon], [0, "EVAL", true, 1, true]);
   }
   await sale(slotted(receipt.statsId!, PRODUCT, receipt), "blok0001", 30);
   is("and the next reading answered as sent counts", (await readDepth(receipt.statsId, PRODUCT)).visitors, 1);

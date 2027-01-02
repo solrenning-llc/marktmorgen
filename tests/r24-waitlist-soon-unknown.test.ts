@@ -210,7 +210,7 @@ async function main(): Promise<void> {
 
   part("Every caller: no lenient default left in app, lib or components");
   // Read from the files, not asked of git: a copy of them with no repository runs this too (#6071).
-  const files = ["app", "lib", "components"].flatMap((dir) => readdirSync(dir, { recursive: true, encoding: "utf8" }).map((name) => `${dir}/${name}`)).filter((path) => /\.[cm]?[jt]sx?$/.test(path));
+  const files = ["app", "lib", "components"].flatMap((dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => `${entry.parentPath}/${entry.name}`)).filter((path) => /\.[cm]?[jt]sx?$/.test(path));
   const callers = files.flatMap((path) => readFileSync(path, "utf8").split("\n").flatMap((line, i) => (/\b(isSoon|soonProducts)\(/.test(line) ? [`${path}:${i + 1}:${line}`] : [])));
   is("the callers found (two readers, one join, one view, one page)", callers.length >= 5, true);
   const lenient = callers.filter((line) => /\.catch\(\(\) => (false|new Set|\[\]|\(\{\}\)|\{\})/.test(line));

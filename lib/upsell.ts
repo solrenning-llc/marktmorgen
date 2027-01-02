@@ -832,7 +832,7 @@ async function settleOne(
     const meta = pi.metadata as Record<string, string> | null;
     if (meta?.parent !== session || (meta?.step ?? "") !== slot) return null;
     const id = typeof pi.id === "string" ? pi.id : record.pi;
-    // What follows, then how it went, then off the job's list (#4658): stopped anywhere before the end, the offer is still
+    // What follows, then how it went, then off the job's list (#4658): until the result is written, the offer is still
     // waiting and listed, and the next look does it all again. Each thing that follows is done once for a payment.
     const settle = async (state: "paid" | "failed") => {
       if (await writeUpsell(session, slot, { ...record, pi: id, state })) await unwatchPending(store, session, slot);
